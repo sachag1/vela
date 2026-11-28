@@ -76,6 +76,8 @@ The executable is not code-signed, so SmartScreen will warn on first launch
 ("More info", then "Run anyway").
 
 Your data stays in `%LOCALAPPDATA%\Vela` (session, history, WebView2 profile).
+Vela has no telemetry and no account: see [PRIVACY.md](PRIVACY.md), and
+[SECURITY.md](SECURITY.md) before relying on it.
 
 ### Ad blocker
 
@@ -128,9 +130,10 @@ also need CMake and Ninja, and download CEF (about 600 MB).
 
 ## Known limits
 
-- The interface is in French for now.
+- The interface is in English or French, following Windows (or `{"language": "en"}` in
+  `%LOCALAPPDATA%\Vela\settings.json`). A second launch on the same profile exits.
 - No extension UI yet: uBlock Origin Lite runs with its default lists; its
-  dashboard opens from the command bar ("bloqueur").
+  dashboard opens from the command bar ("ad blocker") or the shield in the sidebar.
 - No split view, folders, tab renaming, reader mode, downloads list, settings
   page, private windows or default-browser registration yet.
 - Saved passwords cannot be listed or imported (a WebView2 limit).
@@ -147,4 +150,9 @@ also need CMake and Ninja, and download CEF (about 600 MB).
 
 ## License
 
-[GPL-3.0](LICENSE). Third-party notices are in [NOTICE.md](NOTICE.md).
+[GPL-3.0](LICENSE), with no warranty. Third-party notices are in
+[NOTICE.md](NOTICE.md) and [THIRD-PARTY.md](THIRD-PARTY.md).
+
+The screenshots show third-party websites; their names, logos and content
+belong to their owners (the Wikipedia article is CC BY-SA 4.0). Vela is not
+affiliated with Orbit, Zen, Arc, Microsoft or any site shown.

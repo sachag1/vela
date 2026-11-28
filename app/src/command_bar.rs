@@ -9,6 +9,7 @@ use std::fs;
 use serde::Deserialize;
 
 use crate::{
+    dev::t,
     engine::TabId,
     keys::{Command, PALETTE},
     store::{self, History},
@@ -61,6 +62,8 @@ pub struct Settings {
     pub ai: Target,
     /// « gh rust » : un mot-clé, puis ce qu'on cherche sur ce site.
     pub keywords: Vec<(String, Target)>,
+    /// « fr » ou « en » ; sans ce réglage, la langue de Windows.
+    pub language: Option<String>,
 }
 
 impl Default for Settings {
@@ -76,8 +79,9 @@ impl Default for Settings {
             keywords: vec![
                 ("gh".into(), target("GitHub", "https://github.com/search?q=%s")),
                 ("yt".into(), target("YouTube", "https://www.youtube.com/results?search_query=%s")),
-                ("w".into(), target("Wikipédia", "https://fr.wikipedia.org/w/index.php?search=%s")),
+                ("w".into(), target("Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s")),
             ],
+            language: None,
         }
     }
 }
@@ -136,7 +140,7 @@ pub fn rows(
         icon: ICON_CALCULATOR,
         title: format!("= {value}"),
         detail: query.to_string(),
-        hint: "Copier".into(),
+        hint: t("Copier", "Copy").into(),
         action: Action::Copy(value),
         new_tab: false,
     });
@@ -156,7 +160,7 @@ pub fn rows(
                     icon: ICON_SEARCH,
                     title: rest.to_string(),
                     detail: String::new(),
-                    hint: format!("Chercher sur {}", target.name),
+                    hint: format!("{} {}", t("Chercher sur", "Search"), target.name),
                     action: Action::Go(target.url.replace("%s", &store::encode(rest))),
                     new_tab: false,
                 });
@@ -169,7 +173,7 @@ pub fn rows(
             icon: ICON_GLOBE,
             title: query.to_string(),
             detail: String::new(),
-            hint: "Ouvrir".into(),
+            hint: t("Ouvrir", "Open").into(),
             action: Action::Go(address),
             new_tab: false,
         });
@@ -179,7 +183,7 @@ pub fn rows(
         icon: ICON_SEARCH,
         title: query.to_string(),
         detail: String::new(),
-        hint: format!("Chercher sur {}", settings.search.name),
+        hint: format!("{} {}", t("Chercher sur", "Search"), settings.search.name),
         action: Action::Go(settings.search_url(query)),
         new_tab: false,
     });
@@ -195,16 +199,17 @@ pub fn rows(
         rows.extend(
             PALETTE
                 .iter()
-                .filter(|(_, name, _)| {
-                    let name = name.to_lowercase();
-                    words.iter().all(|word| name.contains(word))
+                .filter(|(_, french, english, _)| {
+                    // (on trouve une commande dans l'une ou l'autre langue)
+                    let names = format!("{} {}", french.to_lowercase(), english.to_lowercase());
+                    words.iter().all(|word| names.contains(word))
                 })
                 .take(4)
-                .map(|(command, name, shortcut)| Row {
+                .map(|(command, french, english, shortcut)| Row {
                     icon: ICON_COMMAND,
-                    title: name.to_string(),
+                    title: t(french, english).to_string(),
                     detail: String::new(),
-                    hint: shortcut.to_string(),
+                    hint: shortcut.replace("Maj", t("Maj", "Shift")),
                     action: Action::Run(*command),
                     new_tab: false,
                 }),
@@ -269,7 +274,7 @@ fn switch_row(tab: &OpenTab) -> Row {
             tab.title.to_string()
         },
         detail: store::display_host(tab.url).to_string(),
-        hint: "Aller à l'onglet".into(),
+        hint: t("Aller à l'onglet", "Switch to Tab").into(),
         action: Action::Switch(tab.id),
         new_tab: false,
     }
@@ -280,7 +285,7 @@ pub fn ai_row(question: &str, settings: &Settings) -> Row {
         icon: ICON_AI,
         title: question.to_string(),
         detail: String::new(),
-        hint: format!("Demander à {}", settings.ai.name),
+        hint: format!("{} {}", t("Demander à", "Ask"), settings.ai.name),
         action: Action::Go(settings.ai_url(question)),
         new_tab: true,
     }

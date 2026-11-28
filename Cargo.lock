@@ -5530,7 +5530,7 @@ dependencies = [
 
 [[package]]
 name = "vela"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embed-resource",
  "futures",
@@ -5548,7 +5548,7 @@ dependencies = [
 
 [[package]]
 name = "vela-cef"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cef",
  "gpui",
@@ -5558,7 +5558,7 @@ dependencies = [
 
 [[package]]
 name = "vela-shell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gpui",
  "image",
@@ -5568,7 +5568,7 @@ dependencies = [
 
 [[package]]
 name = "vela-wv2"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gpui",
  "vela-shell",

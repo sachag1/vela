@@ -36,6 +36,7 @@ use windows::Win32::{
 };
 
 use crate::{
+    dev::{self, t},
     command_bar::{self, Action, OpenTab, Row, Settings},
     engine::{Cmd, Engine, Event, TabId},
     keys::{self, Command},
@@ -254,7 +255,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| TextInput::new("Rechercher ou saisir une adresse", cx));
+        let input = cx.new(|cx| TextInput::new(t("Rechercher ou saisir une adresse", "Search or enter an address"), cx));
         cx.subscribe_in(&input, window, |this, _, _: &InputChanged, window, cx| {
             this.bar_changed(window, cx);
         })
@@ -356,7 +357,7 @@ impl Browser {
                 can_forward: false,
             })
             .collect();
-        let dev_actions = std::env::var("VELA_DEV_ACTIONS")
+        let dev_actions = dev::var("VELA_DEV_ACTIONS")
             .map(|actions| actions.split(';').map(str::to_string).collect())
             .unwrap_or_default();
 
@@ -628,7 +629,7 @@ impl Browser {
                     };
                     tab.home = tab.url.clone();
                     let pinned = tab.kind == Kind::Pinned;
-                    self.say(if pinned { "Onglet épinglé" } else { "Onglet désépinglé" });
+                    self.say(if pinned { t("Onglet épinglé", "Tab pinned") } else { t("Onglet désépinglé", "Tab unpinned") });
                     self.save();
                 }
             }
@@ -640,7 +641,7 @@ impl Browser {
             Command::CopyUrl => {
                 if let Some(url) = self.active_tab().map(|tab| store::without_trackers(&tab.url)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(url));
-                    self.say("Adresse copiée");
+                    self.say(t("Adresse copiée", "URL copied"));
                 }
             }
             Command::ToggleSidebar => {
@@ -711,7 +712,7 @@ impl Browser {
                 Some(id) => {
                     self.open(format!("chrome-extension://{id}/dashboard.html"), window, cx);
                 }
-                None => self.say("Le bloqueur de publicité n'est pas chargé"),
+                None => self.say(t("Le bloqueur de publicité n'est pas chargé", "The ad blocker is not loaded")),
             },
         }
         cx.notify();
@@ -1096,7 +1097,7 @@ impl Browser {
             Action::Run(command) => self.run(command, window, cx),
             Action::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.say("Copié");
+                self.say(t("Copié", "Copied"));
             }
         }
         cx.notify();
@@ -1164,7 +1165,7 @@ impl Browser {
             return;
         }
         self.updating = true;
-        self.say("Téléchargement de la mise à jour…");
+        self.say(t("Téléchargement de la mise à jour…", "Downloading the update…"));
         let installing = cx.background_spawn(async move { update::install(&release) });
         cx.spawn(async move |this, cx| {
             let result = installing.await;
@@ -1179,7 +1180,7 @@ impl Browser {
                 Err(error) => {
                     mark(&format!("ECHEC mise à jour : {error}"));
                     this.updating = false;
-                    this.say(format!("Mise à jour impossible : {error}"));
+                    this.say(format!("{} : {error}", t("Mise à jour impossible", "Update failed")));
                     cx.notify();
                 }
             });
@@ -1354,7 +1355,7 @@ impl Browser {
         let host = self
             .active_tab()
             .map(|tab| store::display_host(&tab.url).to_string())
-            .unwrap_or_else(|| "Rechercher ou saisir une adresse".into());
+            .unwrap_or_else(|| t("Rechercher ou saisir une adresse", "Search or enter an address").into());
 
         // La barre d'adresse : une capsule de verre, qui ouvre la barre de commande.
         let address = div()
@@ -1449,7 +1450,7 @@ impl Browser {
             .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
             .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTab, window, cx)))
             .child(div().w(px(16.)).font_family(ICONS).text_size(px(12.)).child("\u{E710}"))
-            .child("Nouvel onglet")
+            .child(t("Nouvel onglet", "New Tab"))
             .child(div().flex_1())
             .child(div().pr(px(12.)).text_size(px(11.)).text_color(rgba(TEXT_FAINT)).child("Ctrl+T"));
 
@@ -1495,7 +1496,7 @@ impl Browser {
                         .items_center()
                         .gap(px(10.))
                         .child(div().font_family(ICONS).text_size(px(12.)).child("\u{E896}"))
-                        .child(if self.updating { "Mise à jour en cours…" } else { "Mettre à jour" })
+                        .child(if self.updating { t("Mise à jour en cours…", "Updating…") } else { t("Mettre à jour", "Update") })
                         .child(div().flex_1())
                         .child(
                             div()
@@ -1874,7 +1875,7 @@ impl Render for Browser {
             if !page_visible {
                 let message = match self.active_tab() {
                     Some(tab) => tab.title.clone(),
-                    None => "Ctrl+T pour ouvrir un onglet".to_string(),
+                    None => t("Ctrl+T pour ouvrir un onglet", "Ctrl+T to open a tab").to_string(),
                 };
                 root = root.child(
                     div()

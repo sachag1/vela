@@ -477,9 +477,17 @@ impl State {
             &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     let url = pwstr(|value| unsafe { args.Uri(value) });
-                    unsafe { args.SetHandled(true)? };
-                    if !url.is_empty() {
+                    let mut wanted = BOOL(0);
+                    unsafe {
+                        let _ = args.IsUserInitiated(&mut wanted);
+                        args.SetHandled(true)?;
+                    }
+                    // Une fenêtre que personne n'a demandée (pas de clic) est
+                    // une fenêtre surgissante : elle n'est pas ouverte.
+                    if wanted.as_bool() && !url.is_empty() {
                         state.emit(Event::NewTab { url });
+                    } else {
+                        mark("fenêtre surgissante bloquée");
                     }
                 }
                 Ok(())
@@ -613,7 +621,7 @@ fn read_stream(stream: IStream) -> Option<Vec<u8>> {
 // qui échoue est retenté, et tout est écrit dans le journal.
 impl State {
     fn extensions_folder(&self) -> Option<PathBuf> {
-        std::env::var_os("VELA_EXTENSIONS_DIR")
+        crate::dev::var("VELA_EXTENSIONS_DIR")
             .map(PathBuf::from)
             .or_else(|| self.profile.parent().map(|data| data.join("Extensions")))
     }

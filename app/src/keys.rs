@@ -100,23 +100,24 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
     })
 }
 
-/// Les commandes offertes dans la barre de commande : nom, raccourci affiché.
-pub const PALETTE: &[(Command, &str, &str)] = &[
-    (Command::NewTab, "Nouvel onglet", "Ctrl+T"),
-    (Command::CloseTab, "Fermer l'onglet", "Ctrl+W"),
-    (Command::ReopenTab, "Rouvrir l'onglet fermé", "Ctrl+Maj+T"),
-    (Command::TogglePin, "Épingler / désépingler l'onglet", "Ctrl+D"),
-    (Command::DuplicateTab, "Dupliquer l'onglet", ""),
-    (Command::CopyUrl, "Copier l'adresse (sans traceurs)", "Ctrl+Maj+C"),
-    (Command::ToggleSidebar, "Afficher / masquer la barre latérale", "Ctrl+S"),
-    (Command::ClearUnpinned, "Fermer les onglets non épinglés", "Ctrl+Maj+K"),
-    (Command::NextSpace, "Espace suivant", "Ctrl+Alt+→"),
-    (Command::PreviousSpace, "Espace précédent", "Ctrl+Alt+←"),
-    (Command::Back, "Page précédente", "Alt+←"),
-    (Command::Forward, "Page suivante", "Alt+→"),
-    (Command::Reload, "Recharger", "Ctrl+R"),
-    (Command::HardReload, "Recharger sans le cache", "Ctrl+Maj+R"),
-    (Command::Fullscreen, "Plein écran", "F11"),
-    (Command::DevTools, "Outils de développement", "F12"),
-    (Command::AdBlocker, "Réglages du bloqueur de publicité", ""),
+/// Les commandes offertes dans la barre de commande : nom français, nom
+/// anglais, raccourci (« Maj » y devient « Shift » en anglais).
+pub const PALETTE: &[(Command, &str, &str, &str)] = &[
+    (Command::NewTab, "Nouvel onglet", "New Tab", "Ctrl+T"),
+    (Command::CloseTab, "Fermer l'onglet", "Close Tab", "Ctrl+W"),
+    (Command::ReopenTab, "Rouvrir l'onglet fermé", "Reopen Closed Tab", "Ctrl+Maj+T"),
+    (Command::TogglePin, "Épingler / désépingler l'onglet", "Pin / Unpin Tab", "Ctrl+D"),
+    (Command::DuplicateTab, "Dupliquer l'onglet", "Duplicate Tab", ""),
+    (Command::CopyUrl, "Copier l'adresse (sans traceurs)", "Copy URL (without trackers)", "Ctrl+Maj+C"),
+    (Command::ToggleSidebar, "Afficher / masquer la barre latérale", "Toggle Sidebar", "Ctrl+S"),
+    (Command::ClearUnpinned, "Fermer les onglets non épinglés", "Close Unpinned Tabs", "Ctrl+Maj+K"),
+    (Command::NextSpace, "Espace suivant", "Next Space", "Ctrl+Alt+→"),
+    (Command::PreviousSpace, "Espace précédent", "Previous Space", "Ctrl+Alt+←"),
+    (Command::Back, "Page précédente", "Back", "Alt+←"),
+    (Command::Forward, "Page suivante", "Forward", "Alt+→"),
+    (Command::Reload, "Recharger", "Reload", "Ctrl+R"),
+    (Command::HardReload, "Recharger sans le cache", "Hard Reload", "Ctrl+Maj+R"),
+    (Command::Fullscreen, "Plein écran", "Full Screen", "F11"),
+    (Command::DevTools, "Outils de développement", "Developer Tools", "F12"),
+    (Command::AdBlocker, "Réglages du bloqueur de publicité", "Ad Blocker Settings", ""),
 ];

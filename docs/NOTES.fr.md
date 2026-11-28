@@ -88,6 +88,11 @@ dossier `locales` de `.cef\<version>\cef_windows_x86_64`.
 
 ## Variables pour les essais
 
+Les variables `VELA_DEBUG_PORT`, `VELA_DEV_ACTIONS`, `VELA_FAKE_VERSION`,
+`VELA_UPDATE_REPO` et `VELA_EXTENSIONS_DIR` n'existent que dans un programme
+compilé avec `cargo build --release -p vela --features dev-tools` (c'est ce
+que demandent les outils de `bench/`). Une version publiée les ignore.
+
 | Variable | Effet |
 |---|---|
 | `VELA_DEV_BACKGROUND=1` | La fenêtre s'ouvre hors de l'écran, sans prendre le focus. **À mettre pour tout essai automatique** : sans elle, chaque lancement passe devant ce que fait l'utilisateur. |

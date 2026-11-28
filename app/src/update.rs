@@ -18,11 +18,11 @@ use sha2::{Digest, Sha256};
 /// La version de ce programme.
 pub fn current() -> String {
     // (`VELA_FAKE_VERSION` : pour essayer la mise à jour sans attendre une vraie)
-    std::env::var("VELA_FAKE_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string())
+    crate::dev::var("VELA_FAKE_VERSION").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
 fn repository() -> String {
-    std::env::var("VELA_UPDATE_REPO").unwrap_or_else(|_| "sachag1/vela".to_string())
+    crate::dev::var("VELA_UPDATE_REPO").unwrap_or_else(|| "sachag1/vela".to_string())
 }
 
 #[derive(Clone, Debug)]
@@ -74,9 +74,14 @@ pub fn check() -> Option<Release> {
         .and_then(|digest| digest.as_str())
         .and_then(|digest| digest.strip_prefix("sha256:"))?
         .to_lowercase();
+    // Le fichier ne peut venir que des versions publiées de ce dépôt.
+    let url = asset.get("browser_download_url")?.as_str()?.to_string();
+    if !url.starts_with(&format!("https://github.com/{}/releases/download/", repository())) {
+        return None;
+    }
     Some(Release {
         version,
-        url: asset.get("browser_download_url")?.as_str()?.to_string(),
+        url,
         sha256,
     })
 }
@@ -97,7 +102,11 @@ pub fn install(release: &Release) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())?;
     let found = format!("{:x}", Sha256::digest(&bytes));
     if found != release.sha256 {
-        return Err("le fichier téléchargé ne correspond pas à son empreinte".into());
+        return Err(crate::dev::t(
+            "le fichier téléchargé ne correspond pas à son empreinte",
+            "the downloaded file does not match its checksum",
+        )
+        .into());
     }
     fs::write(&incoming, &bytes).map_err(|error| error.to_string())?;
     swap(&exe, &incoming, &previous)?;

@@ -7,6 +7,7 @@
 
 mod browser;
 mod command_bar;
+mod dev;
 mod engine;
 mod keys;
 mod store;
@@ -49,13 +50,38 @@ fn main() {
         }
     }
     mark(&format!("main (Vela {})", update::current()));
+
+    // Une seule instance par dossier de données : deux Vela sur le même
+    // profil s'écraseraient l'un l'autre leur session.
+    let _instance = {
+        use windows::{
+            core::HSTRING,
+            Win32::{
+                Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+                System::Threading::CreateMutexW,
+            },
+        };
+        let folder = store::data_dir().to_string_lossy().to_lowercase();
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in folder.bytes() {
+            hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+        }
+        let name = HSTRING::from(format!("Local\\Vela-{hash:016x}"));
+        let mutex = unsafe { CreateMutexW(None, true, &name) };
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            mark("déjà ouvert sur ce profil : arrêt");
+            return;
+        }
+        mutex
+    };
+    dev::set_language(command_bar::Settings::load().language.as_deref());
     let session = Session::load();
 
     let mut arguments = Vec::new();
     if std::env::var("VELA_MUTE").is_ok_and(|value| value == "1") {
         arguments.push("--mute-audio".to_string());
     }
-    if let Ok(port) = std::env::var("VELA_DEBUG_PORT") {
+    if let Some(port) = dev::var("VELA_DEBUG_PORT") {
         arguments.push(format!("--remote-debugging-port={port}"));
     }
     if dev_background() {

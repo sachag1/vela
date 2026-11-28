@@ -10,6 +10,7 @@ toute extension décompressée qu'il trouve dans `Extensions`.
 Pour mettre à jour : relancer avec la nouvelle version, Vela fermé.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -26,6 +27,14 @@ TARGET = Path(os.environ["LOCALAPPDATA"]) / "Vela" / "Extensions" / "ublock-orig
 def main():
     with urllib.request.urlopen(URL, timeout=120) as response:
         data = response.read()
+    # L'empreinte que GitHub publie pour ce fichier doit être celle du fichier reçu.
+    api = f"https://api.github.com/repos/uBlockOrigin/uBOL-home/releases/tags/{VERSION}"
+    with urllib.request.urlopen(urllib.request.Request(api, headers={"User-Agent": "vela-browser"}), timeout=60) as response:
+        release = json.loads(response.read())
+    expected = next((asset.get("digest") for asset in release["assets"] if asset["name"] == URL.rsplit("/", 1)[1]), None)
+    found = "sha256:" + hashlib.sha256(data).hexdigest()
+    if not expected or expected != found:
+        raise SystemExit(f"archive refusée : empreinte {found}, attendue {expected}")
     archive = zipfile.ZipFile(io.BytesIO(data))
     names = archive.namelist()
     # Aucun fichier ne doit pouvoir sortir du dossier d'extraction.
