@@ -11,7 +11,7 @@ use crate::{
     blocker,
     dev::t,
     engine::Cmd,
-    import_zen,
+    import::{self, Source},
     keys::Command,
     settings::{self, th, ASSISTANTS, SEARCH_ENGINES, THEMES},
     store, update,
@@ -52,7 +52,7 @@ impl Browser {
     }
 
     /// Un choix parmi plusieurs : une pastille, allumée si c'est le choix actuel.
-    fn pill(
+    pub(super) fn pill(
         &self,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -85,7 +85,7 @@ impl Browser {
     }
 
     /// Une ligne de réglage : son nom, ce qu'il fait, et de quoi le changer.
-    fn setting(title: &'static str, detail: impl Into<SharedString>, controls: Vec<AnyElement>) -> AnyElement {
+    pub(super) fn setting(title: &'static str, detail: impl Into<SharedString>, controls: Vec<AnyElement>) -> AnyElement {
         div()
             .py(px(14.))
             .flex()
@@ -164,14 +164,14 @@ impl Browser {
         .detach();
     }
 
-    /// Reprend de Zen les espaces, les onglets, l'historique et les favoris.
-    pub(super) fn import_from_zen(&mut self, cx: &mut Context<Self>) {
+    /// Reprend d'un autre navigateur ce qu'on sait en lire.
+    pub(super) fn import_from(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.working {
             return;
         }
         self.working = true;
-        self.say(t("Import depuis Zen…", "Importing from Zen…"));
-        let reading = cx.background_spawn(async move { import_zen::run() });
+        self.say(format!("{} {}…", t("Import depuis", "Importing from"), source.name()));
+        let reading = cx.background_spawn(async move { import::run(source) });
         cx.spawn(async move |this, cx| {
             let result = reading.await;
             let _ = this.update(cx, |this, cx| {
@@ -368,13 +368,24 @@ impl Browser {
             }
             Section::Data => {
                 let mut rows = Vec::new();
-                if import_zen::available() {
+                // Un import par navigateur trouvé sur cet ordinateur.
+                for (index, source) in import::detected().into_iter().enumerate() {
+                    let what = match source {
+                        Source::Zen => t("Espaces, Essentials, onglets épinglés et ouverts, historique et favoris.", "Spaces, Essentials, pinned and open tabs, history and bookmarks."),
+                        _ if source.has_tabs() => t("Onglets ouverts et épinglés, historique et favoris.", "Open and pinned tabs, history and bookmarks."),
+                        _ => t("Historique et favoris, pour la barre de commande.", "History and bookmarks, for the command bar."),
+                    };
                     rows.push(Self::setting(
-                        t("Importer depuis Zen", "Import from Zen"),
-                        t("Espaces, Essentials, onglets épinglés et ouverts, historique et favoris. Pas les mots de passe.", "Spaces, Essentials, pinned and open tabs, history and bookmarks. Not passwords."),
-                        vec![self.pill("import-zen", t("Importer", "Import"), true, cx, |this, _, cx| this.import_from_zen(cx))],
+                        source.name(),
+                        what,
+                        vec![self.pill(("import", index), t("Importer", "Import"), false, cx, move |this, _, cx| this.import_from(source, cx))],
                     ));
                 }
+                rows.push(Self::setting(
+                    t("Mots de passe", "Passwords"),
+                    t("Aucun import ne lit vos mots de passe.", "No import reads your passwords."),
+                    Vec::new(),
+                ));
                 rows.push(Self::setting(
                     t("Vos données", "Your data"),
                     t("Tout reste sur cet ordinateur, dans un seul dossier.", "Everything stays on this computer, in one folder."),
@@ -384,14 +395,7 @@ impl Browser {
                 ));
                 rows
             }
-            Section::Account => vec![Self::setting(
-                t("Compte Vela", "Vela account"),
-                t(
-                    "Bientôt : connexion avec Google, GitHub ou un code reçu par e-mail, pour retrouver vos espaces et vos onglets sur vos autres ordinateurs. Aujourd'hui, Vela n'a pas de compte et rien ne quitte cet ordinateur.",
-                    "Coming soon: sign in with Google, GitHub or a code sent by e-mail, to find your spaces and tabs on your other computers. Today Vela has no account and nothing leaves this computer.",
-                ),
-                Vec::new(),
-            )],
+            Section::Account => self.account_rows(cx),
             Section::About => vec![
                 Self::setting(
                     "Vela",

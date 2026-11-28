@@ -23,9 +23,16 @@ Do not rely on it where a failure would have serious consequences. See
 
 ## Your data
 
-Vela has no account and no telemetry; your data stays on your computer. What
-it stores, and the few requests it makes on its own, are described in
+Vela has no telemetry, and your data stays on your computer. What it stores,
+and the few requests it makes on its own, are described in
 [PRIVACY.md](PRIVACY.md). The author receives nothing about your browsing.
+
+An account is optional. If you create one, the names of your spaces, your
+pinned tabs and a few settings are kept on a sync service hosted in the
+European Union so that your other computers can show them; PRIVACY.md lists
+exactly what, and how to erase it. The account is offered free of charge,
+without any commitment of availability: it may be interrupted, limited or
+closed, and an account used to abuse the service may be removed.
 
 ## Third parties
 
@@ -72,8 +79,16 @@ données, incident de sécurité ou dommage indirect (articles 15 et 16 de la
 licence). Vous l'utilisez à vos risques.
 
 Vela est un logiciel jeune et expérimental, qui n'a pas fait l'objet d'un audit
-de sécurité. Vela n'a ni compte ni télémétrie : vos données restent sur votre
+de sécurité. Vela n'a pas de télémétrie : vos données restent sur votre
 ordinateur (voir [PRIVACY.md](PRIVACY.md)).
+
+Un compte est facultatif. Si vous en créez un, le nom de vos espaces, vos
+onglets épinglés et quelques réglages sont gardés sur un service de
+synchronisation hébergé dans l'Union européenne, pour que vos autres
+ordinateurs les retrouvent ; PRIVACY.md en donne la liste exacte et la façon
+de tout effacer. Le compte est offert gratuitement, sans engagement de
+disponibilité : il peut être interrompu, limité ou fermé, et un compte qui
+sert à abuser du service peut être supprimé.
 
 Le moteur de rendu (Microsoft Edge WebView2), le bloqueur de publicité (uBlock
 Origin Lite, téléchargé à votre demande), les sites visités, le moteur de

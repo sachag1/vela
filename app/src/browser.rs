@@ -7,6 +7,7 @@
 //! barre de commande ne redimensionne donc jamais la page : on déplace
 //! seulement le bord du trou et la découpe du cadre, ce qui ne coûte rien.
 
+mod account_view;
 mod settings_view;
 
 use std::{
@@ -41,7 +42,7 @@ use crate::{
     dev::{self, t},
     blocker,
     command_bar::{self, Action, OpenTab, Row},
-    import_zen::Imported,
+    import::Imported,
     settings::{self, th, Settings},
     engine::{Cmd, Engine, Event, TabId},
     keys::{self, Command},
@@ -225,6 +226,8 @@ pub struct Browser {
     update: Option<update::Release>,
     updating: bool,
     toast: Option<(SharedString, Instant)>,
+    /// Le compte Vela et sa synchronisation.
+    account: account_view::AccountState,
     dirty: bool,
     ticks: u64,
     dev_actions: Vec<String>,
@@ -356,8 +359,11 @@ impl Browser {
             .map(|actions| actions.split(';').map(str::to_string).collect())
             .unwrap_or_default();
 
+        let account = account_view::AccountState::new(cx);
+
         Self {
             engine,
+            account,
             framed: Rc::default(),
             hwnd,
             focus: cx.focus_handle(),
@@ -449,9 +455,14 @@ impl Browser {
             if let Some(file) = &tab.icon {
                 files.push((id, file.clone()));
             }
+            let space = if self.spaces.iter().any(|space| space.id == tab.space) {
+                tab.space
+            } else {
+                self.space_id()
+            };
             self.tabs.push(Tab {
                 id,
-                space: tab.space,
+                space,
                 kind: tab.kind,
                 title: tab.title,
                 url: tab.url,
@@ -903,6 +914,7 @@ impl Browser {
                     self.extensions.push((id, name));
                 }
             }
+            Event::SignedIn { id, url } => self.finish_oauth(id, url, window, cx),
         }
         cx.notify();
     }
@@ -1009,6 +1021,7 @@ impl Browser {
         if self.ticks % 1900 == 0 {
             self.history.save_if_dirty();
         }
+        self.account_tick(cx);
 
         // Essais : `VELA_DEV_ACTIONS=peek;bar;type:you` joue ces actions,
         // une toutes les demi-secondes, à partir de 1,5 s.
@@ -1052,9 +1065,17 @@ impl Browser {
                     self.settings.theme = argument.to_string();
                     settings::set_theme(argument);
                     self.glass.borrow_mut().set_palette(th().top, th().bottom);
+                    self.settings.save();
                 }
                 "install-blocker" => self.install_blocker(cx),
-                "import-zen" => self.import_from_zen(cx),
+                "pin" => self.run(Command::TogglePin, window, cx),
+                "sign-in-test" | "sync" | "sign-out" | "first-sync" | "delete-account" | "oauth-test" => self.account_dev_action(name, cx),
+                "import" => {
+                    let source = crate::import::detected().into_iter().find(|source| source.name().eq_ignore_ascii_case(argument));
+                    if let Some(source) = source {
+                        self.import_from(source, cx);
+                    }
+                }
                 _ => {}
             }
             cx.notify();
@@ -1253,6 +1274,9 @@ impl Browser {
         }
         if self.panel.is_some() && key == "escape" {
             return self.close_panel(cx);
+        }
+        if self.panel == Some(settings_view::Section::Account) && key == "enter" {
+            return self.account_enter(window, cx);
         }
         if let Some(command) = keys::command_for(modifiers.control, modifiers.shift, modifiers.alt, key) {
             if self.bar.is_some() {

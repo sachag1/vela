@@ -5,12 +5,13 @@
 //! (près d'une demi-seconde à lui seul). Voir `engine.rs`.
 #![windows_subsystem = "windows"]
 
+mod account;
 mod blocker;
 mod browser;
 mod command_bar;
 mod dev;
 mod engine;
-mod import_zen;
+mod import;
 mod keys;
 mod settings;
 mod store;

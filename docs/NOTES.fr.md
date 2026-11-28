@@ -149,3 +149,24 @@ que demandent les outils de `bench/`). Une version publiée les ignore.
 
 GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
 [liquid-glass-js](https://github.com/dashersw/liquid-glass-js) (MIT).
+
+## Comptes et synchronisation
+
+- Service : un projet Supabase (région Francfort). Tout le côté serveur est
+  dans `backend/schema.sql` : une table `sync` (une ligne par compte, protégée
+  par ligne) et une fonction `delete_account`. À rejouer tel quel dans
+  l'éditeur SQL pour recréer le service.
+- Côté appli : `app/src/account.rs` (réseau, jeton chiffré par Windows, fusion)
+  et `app/src/browser/account_view.rs` (écran Compte, synchronisation).
+- Vela demande au service quelles méthodes de connexion sont ouvertes
+  (`/auth/v1/settings`) : activer Google, GitHub ou l'e-mail dans le tableau
+  de bord suffit à les faire apparaître, sans nouvelle version.
+- Adresse de retour des connexions Google et GitHub : `https://vela.localhost/signed-in`
+  (inscrite dans « Redirect URLs »). Elle n'existe pas : le moteur arrête la
+  navigation et donne le code à la fenêtre.
+- L'e-mail par code demande un service d'envoi (SMTP) branché sur le projet :
+  sans lui, Supabase n'écrit qu'aux membres de l'organisation et n'envoie
+  qu'un lien.
+- Essais : `bench/sync_test.py` joue deux ordinateurs sur un compte anonyme.
+  Il faut activer « Allow anonymous sign-ins » le temps de l'essai, puis le
+  recouper et supprimer les comptes d'essai.

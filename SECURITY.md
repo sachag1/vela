@@ -21,6 +21,14 @@ Vela is an early, personal project. Please read this before relying on it.
   signed with a separate key.
 - **Saved passwords** are stored by WebView2 in your profile, encrypted by
   Windows for your user account. Vela cannot read them.
+- **The optional account** signs you in on the provider's own page, in a tab
+  (OAuth with PKCE, or a one-time code by e-mail): Vela never handles a
+  password. The session is stored in `account.bin`, encrypted by Windows for
+  your user account. On the service, row-level security lets an account read
+  and write only its own row ([`backend/schema.sql`](backend/schema.sql)). The
+  key in `app/src/account.rs` is a publishable key, not a secret: it gives
+  access to nothing without a session. Synced data is not end-to-end
+  encrypted; see [PRIVACY.md](PRIVACY.md).
 - **Pop-up windows** that were not opened by a click are blocked.
 - **Ad blocker**: uBlock Origin Lite is downloaded only when you ask, over
   HTTPS from its official repository, and checked against the SHA-256 GitHub

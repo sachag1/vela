@@ -24,6 +24,7 @@ windows = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -38,7 +39,7 @@ image = { version = "0.25", default-features = false, features = ["png", "ico", 
 # Le champ de texte découpe par graphèmes, comme l'exemple de gpui dont il vient.
 unicode-segmentation = "1"
 # Suggestions du moteur de recherche, hors du fil de l'interface.
-ureq = "2"
+ureq = { version = "2", features = ["json"] }
 # L'empreinte du fichier d'une mise à jour, avant de l'installer.
 sha2 = "0.10"
 # L'import depuis Zen lit sa base (places.sqlite).

@@ -44,8 +44,11 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
 - **Settings** (`Ctrl+,`): theme, glass, language, search engine, assistant,
   ad blocking level, clearing history and site data.
 - **Keyboard first**: Orbit's shortcuts, with `Cmd` becoming `Ctrl`.
-- **Import from Zen**, from Settings: spaces, Essentials, pinned tabs, tabs,
-  icons, history and bookmarks.
+- **Import from your current browser**, from Settings: history and bookmarks
+  from Chrome, Edge, Brave and Vivaldi; tabs too from Firefox; and spaces,
+  Essentials, pinned tabs and icons from Zen. Passwords are never read.
+- **An optional account** to find your spaces, pinned tabs and settings on your
+  other computers. Nothing else is synced, and Vela works the same without it.
 - **Updates**: when a newer release exists, a button appears at the bottom of
   the sidebar. Nothing is downloaded until you click it, and the download is
   checked against its SHA-256 before it replaces anything.
@@ -82,15 +85,15 @@ The executable is not code-signed, so SmartScreen will warn on first launch
 ("More info", then "Run anyway").
 
 Your data stays in `%LOCALAPPDATA%\Vela` (session, history, WebView2 profile).
-Vela has no telemetry and no account: see [PRIVACY.md](PRIVACY.md), and
+Vela has no telemetry, and the account is optional: see [PRIVACY.md](PRIVACY.md), and
 [SECURITY.md](SECURITY.md) before relying on it.
 
 ### Ad blocker and import
 
 Both are in Settings (`Ctrl+,`, or the gear at the bottom of the sidebar):
 **Privacy › Ad blocker › Install** downloads uBlock Origin Lite from its
-official repository, and **Data › Import from Zen** brings your Zen spaces,
-tabs, history and bookmarks. A shield at the bottom of the sidebar lights up
+official repository, and **Data** lists the browsers found on your computer,
+each with an Import button. A shield at the bottom of the sidebar lights up
 when the blocker is active.
 
 No ad blocker catches everything, and sites change constantly: if an ad gets
@@ -129,7 +132,8 @@ also need CMake and Ninja, and download CEF (about 600 MB).
 
 ## Known limits
 
-- No account and no sync between computers yet (planned).
+- The account syncs spaces, pinned tabs and settings only, and its sign-in
+  methods are being opened one at a time.
 - No extension toolbar: uBlock Origin Lite is managed from Settings.
 - No split view, folders, tab renaming, reader mode, downloads list, private
   windows or default-browser registration yet.

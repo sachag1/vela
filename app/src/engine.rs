@@ -109,6 +109,8 @@ pub enum Event {
     Fullscreen { on: bool },
     /// Une extension est chargée dans le profil (le bloqueur de publicité).
     Extension { id: String, name: String },
+    /// Une page est arrivée à l'adresse de retour d'une connexion au compte.
+    SignedIn { id: TabId, url: String },
 }
 
 pub struct Engine {
@@ -477,7 +479,19 @@ impl State {
 
         let state = self.clone();
         webview.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, _| {
+            &NavigationStartingEventHandler::create(Box::new(move |_, arguments| {
+                // Le retour d'une connexion au compte Vela : cette adresse
+                // n'existe pas, on arrête là et on la donne à la fenêtre.
+                if let Some(arguments) = arguments {
+                    let url = pwstr(|value| unsafe { arguments.Uri(value) });
+                    if url.starts_with(crate::account::REDIRECT) {
+                        unsafe {
+                            let _ = arguments.SetCancel(true);
+                        }
+                        state.emit(Event::SignedIn { id, url });
+                        return Ok(());
+                    }
+                }
                 state.emit(Event::Loading { id, loading: true });
                 Ok(())
             })),
