@@ -1,0 +1,20 @@
+[package]
+name = "vela-shell"
+description = "The window around the page: sidebar, tabs, and the native frame the engine draws in"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+raw-window-handle.workspace = true
+# La même version que gpui : ses images en mémoire sont de ce type.
+image = { version = "0.25", default-features = false }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,99 @@
+//! Vela : un navigateur pour Windows, dans l'esprit d'Arc et de Zen.
+//!
+//! Le démarrage est ordonné pour la vitesse : le moteur part en premier, sur
+//! son propre fil, et charge la page active pendant que gpui s'initialise
+//! (près d'une demi-seconde à lui seul). Voir `engine.rs`.
+#![windows_subsystem = "windows"]
+
+mod browser;
+mod command_bar;
+mod engine;
+mod keys;
+mod store;
+mod text_input;
+mod update;
+
+use std::{path::PathBuf, rc::Rc};
+
+use gpui::{prelude::*, App, Application, Focusable};
+use vela_shell::{after_open, dev_background, prepare_window, trace::mark, window_options};
+
+use crate::{
+    browser::Browser,
+    engine::{Cmd, Engine},
+    store::Session,
+};
+
+fn main() {
+    // Un journal par lancement, dans les données : ce qui s'est passé au
+    // démarrage (moteur, extensions) s'y lit après coup.
+    if std::env::var_os("VELA_TRACE").is_none() {
+        let log = store::data_dir().join("vela.log");
+        let _ = std::fs::create_dir_all(store::data_dir());
+        let _ = std::fs::write(&log, "");
+        // (au tout début de `main`, avant qu'aucun autre fil n'existe)
+        unsafe { std::env::set_var("VELA_TRACE", &log) };
+    }
+    // Relancé par une mise à jour : laisser l'ancienne version finir, elle
+    // tient encore le profil.
+    if let Some(pid) = std::env::var("VELA_WAIT_PID").ok().and_then(|pid| pid.parse::<u32>().ok()) {
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        };
+        unsafe {
+            if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                WaitForSingleObject(process, 8000);
+                let _ = CloseHandle(process);
+            }
+        }
+    }
+    mark(&format!("main (Vela {})", update::current()));
+    let session = Session::load();
+
+    let mut arguments = Vec::new();
+    if std::env::var("VELA_MUTE").is_ok_and(|value| value == "1") {
+        arguments.push("--mute-audio".to_string());
+    }
+    if let Ok(port) = std::env::var("VELA_DEBUG_PORT") {
+        arguments.push(format!("--remote-debugging-port={port}"));
+    }
+    if dev_background() {
+        // Hors écran, Chromium croirait la page cachée et cesserait de la dessiner.
+        arguments.push("--disable-features=CalculateNativeWinOcclusion".to_string());
+    }
+    let profile = std::env::var_os("VELA_PROFILE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| store::data_dir().join("Profile"));
+    let (engine, events) = Engine::start(profile, arguments);
+    if let Some(tab) = session
+        .active
+        .and_then(|id| session.tabs.iter().find(|tab| tab.id == id))
+    {
+        engine.send(Cmd::Create {
+            id: tab.id,
+            url: tab.url.clone(),
+        });
+        engine.send(Cmd::Show { id: Some(tab.id) });
+    }
+    mark("moteur lancé");
+
+    let application = Application::new();
+    mark("gpui prêt");
+    application.run(move |cx: &mut App| {
+        text_input::bind_keys(cx);
+        let options = window_options(cx);
+        cx.open_window(options, |window, cx| {
+            let hwnd = prepare_window(window);
+            engine.send(Cmd::Attach { parent: hwnd });
+            let engine = Rc::new(engine);
+            let browser =
+                cx.new(|cx| Browser::new(engine, events, session, hwnd, window, cx));
+            window.focus(&browser.focus_handle(cx));
+            browser
+        })
+        .expect("ouverture de la fenêtre");
+        mark("fenêtre ouverte");
+        after_open(cx);
+    });
+}

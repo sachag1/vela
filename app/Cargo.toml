@@ -1,0 +1,40 @@
+[package]
+name = "vela"
+description = "Vela, un navigateur pour Windows"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "vela"
+path = "src/main.rs"
+
+[dependencies]
+vela-shell = { path = "../crates/vela-shell" }
+gpui.workspace = true
+webview2-com = "0.38"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Les événements du moteur (un autre fil) vers l'interface.
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Icônes des sites : PNG de WebView2, ICO importés de Zen.
+image = { version = "0.25", default-features = false, features = ["png", "ico", "bmp", "jpeg"] }
+# Le champ de texte découpe par graphèmes, comme l'exemple de gpui dont il vient.
+unicode-segmentation = "1"
+# Suggestions du moteur de recherche, hors du fil de l'interface.
+ureq = "2"
+# L'empreinte du fichier d'une mise à jour, avant de l'installer.
+sha2 = "0.10"
+
+[build-dependencies]
+# Compile vela.rc (l'icône) dans l'exécutable.
+embed-resource = "3"

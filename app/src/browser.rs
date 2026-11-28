@@ -1,0 +1,1926 @@
+//! La fenêtre de Vela : la page, qui occupe toute la fenêtre, et ce qui vient
+//! par-dessus quand on le demande : la barre latérale (souris au bord gauche),
+//! le bandeau des boutons de la fenêtre (souris en haut), la barre de commande.
+//!
+//! La page est une fenêtre native (WebView2) posée sous l'interface, visible
+//! par un trou transparent. Faire glisser la barre latérale ou ouvrir la
+//! barre de commande ne redimensionne donc jamais la page : on déplace
+//! seulement le bord du trou et la découpe du cadre, ce qui ne coûte rien.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use futures::{channel::mpsc::UnboundedReceiver, StreamExt};
+use gpui::{
+    canvas, div, img, point, prelude::*, px, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
+    Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, RenderImage, SharedString, Size, Window,
+    WindowControlArea,
+};
+use image::{Frame, RgbaImage};
+use vela_shell::{frame::Cutout, glass, trace::mark, FrameRect, GlassLayer};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, POINT, WPARAM},
+    Graphics::Gdi::ScreenToClient,
+    UI::{
+        Input::KeyboardAndMouse::SetFocus,
+        WindowsAndMessaging::{
+            GetAncestor, GetCursorPos, IsZoomed, PostMessageW, ShowWindowAsync, WindowFromPoint,
+            GA_ROOT, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
+        },
+    },
+};
+
+use crate::{
+    command_bar::{self, Action, OpenTab, Row, Settings},
+    engine::{Cmd, Engine, Event, TabId},
+    keys::{self, Command},
+    store::{self, History, Kind, SavedSpace, SavedTab, Session},
+    text_input::{InputChanged, TextInput},
+    update,
+};
+
+const TOP_HEIGHT: f32 = 36.0;
+const SIDEBAR_WIDTH: f32 = 248.0;
+const ROW_HEIGHT: f32 = 34.0;
+const BAR_WIDTH: f32 = 620.0;
+const BAR_FIELD: f32 = 56.0;
+const BAR_ROW: f32 = 42.0;
+
+// Noir et gris foncé, rien de coloré.
+const TEXT: u32 = 0xececee;
+const TEXT_DIM: u32 = 0xa8a8b0;
+const TEXT_FAINT: u32 = 0xffffff59;
+const HOVER: u32 = 0xffffff14;
+const STROKE: u32 = 0xffffff14;
+const PANEL: u32 = 0x1c1c1f;
+const ICONS: &str = "Segoe Fluent Icons";
+
+// La barre latérale et le bandeau du haut. Orbit attend 90 ms au bord puis
+// glisse en 210 ms ; ici c'est plus vif : on part presque aussitôt, et
+// le gros du chemin est fait dans les premières images.
+const TICK: Duration = Duration::from_millis(16); // une image à 60 Hz
+const EDGE_ZONE: f32 = 16.0; // pixels du bord gauche qui font venir la barre
+const EDGE_DELAY: Duration = Duration::from_millis(30);
+const AWAY_MARGIN: f32 = 24.0; // au-delà de sa largeur, elle repart
+const AWAY_DELAY: Duration = Duration::from_millis(80);
+const PEEK_IN: (f32, [f32; 4]) = (0.13, [0.16, 0.9, 0.2, 1.0]);
+const PEEK_OUT: (f32, [f32; 4]) = (0.10, [0.4, 0.0, 1.0, 1.0]);
+// Le bandeau du haut : il faut toucher le bord, pour ne pas gêner les pages.
+const TOP_ZONE: f32 = 4.0;
+const TOP_AWAY: f32 = 18.0;
+
+/// Une valeur qui va d'un point à un autre le long d'une courbe de Bézier,
+/// comme une transition CSS.
+struct Anim {
+    from: f32,
+    to: f32,
+    start: Instant,
+    duration: f32,
+    curve: [f32; 4],
+}
+
+impl Anim {
+    fn at(value: f32) -> Self {
+        Self {
+            from: value,
+            to: value,
+            start: Instant::now(),
+            duration: 0.0,
+            curve: [0.0, 0.0, 1.0, 1.0],
+        }
+    }
+
+    fn progress(&self) -> f32 {
+        if self.duration <= 0.0 {
+            return 1.0;
+        }
+        (self.start.elapsed().as_secs_f32() / self.duration).min(1.0)
+    }
+
+    fn value(&self) -> f32 {
+        self.from + (self.to - self.from) * bezier(self.curve, self.progress())
+    }
+
+    fn done(&self) -> bool {
+        self.progress() >= 1.0
+    }
+
+    /// Repart d'où elle en est : une animation interrompue ne saute pas.
+    fn go(&mut self, to: f32, (duration, curve): (f32, [f32; 4])) {
+        if self.to == to {
+            return;
+        }
+        *self = Self {
+            from: self.value(),
+            to,
+            start: Instant::now(),
+            duration,
+            curve,
+        };
+    }
+}
+
+/// `cubic-bezier(x1, y1, x2, y2)` de CSS : l'avancement pour un temps `t`.
+fn bezier([x1, y1, x2, y2]: [f32; 4], t: f32) -> f32 {
+    let curve = |a: f32, b: f32, s: f32| {
+        let inverse = 1.0 - s;
+        3.0 * inverse * inverse * s * a + 3.0 * inverse * s * s * b + s * s * s
+    };
+    // Cherche s tel que x(s) = t, par dichotomie.
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..20 {
+        let middle = (low + high) / 2.0;
+        if curve(x1, x2, middle) < t {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    curve(y1, y2, (low + high) / 2.0)
+}
+
+#[derive(Clone, Copy)]
+enum WindowButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+pub struct Tab {
+    pub id: TabId,
+    space: String,
+    kind: Kind,
+    title: String,
+    url: String,
+    home: String,
+    icon: Option<Arc<RenderImage>>,
+    icon_file: Option<String>,
+    /// A une page dans le moteur. Les onglets importés ou épinglés n'en ont
+    /// pas tant qu'on ne les a pas ouverts.
+    loaded: bool,
+    loading: bool,
+    can_back: bool,
+    can_forward: bool,
+}
+
+struct Bar {
+    rows: Vec<Row>,
+    selected: usize,
+    new_tab: bool,
+    suggestions: Vec<String>,
+    generation: u64,
+    typed_length: usize,
+}
+
+pub struct Browser {
+    engine: Rc<Engine>,
+    /// Ce qui a été demandé en dernier au cadre de page, pour ne le redire
+    /// que quand ça change.
+    framed: Rc<Cell<Option<(FrameRect, i32, i32, Option<Cutout>, bool)>>>,
+    hwnd: isize,
+    focus: FocusHandle,
+    glass: Rc<RefCell<GlassLayer>>,
+    settings: Settings,
+    history: History,
+
+    spaces: Vec<SavedSpace>,
+    current_space: usize,
+    tabs: Vec<Tab>,
+    active: Option<TabId>,
+    next_id: TabId,
+    last_active: HashMap<String, TabId>,
+    closed: Vec<(String, String, String)>,
+    /// Les pages déjà montrées une fois dans le cadre.
+    ready: HashSet<TabId>,
+    /// La page réellement visible : le trou ne s'ouvre que sur elle.
+    shown: Option<TabId>,
+
+    docked: bool,
+    peek: Anim,
+    peek_open: bool,
+    hold_peek: bool,
+    edge_since: Option<Instant>,
+    away_since: Option<Instant>,
+    top: Anim,
+    top_open: bool,
+    hold_top: bool,
+    top_since: Option<Instant>,
+    top_away_since: Option<Instant>,
+
+    input: Entity<TextInput>,
+    bar: Option<Bar>,
+    fullscreen: bool,
+    window_fullscreen: bool,
+    /// Les extensions chargées dans le moteur : identifiant, nom.
+    extensions: Vec<(String, String)>,
+    /// Une version plus récente publiée, s'il y en a une.
+    update: Option<update::Release>,
+    updating: bool,
+    toast: Option<(SharedString, Instant)>,
+    dirty: bool,
+    ticks: u64,
+    dev_actions: Vec<String>,
+}
+
+fn decode_icon(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let decoded = if decoded.width() > 64 || decoded.height() > 64 {
+        decoded.resize(64, 64, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let mut pixels = decoded.to_rgba8();
+    // gpui attend l'ordre bleu, vert, rouge.
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    let (width, height) = pixels.dimensions();
+    let buffer = RgbaImage::from_raw(width, height, pixels.into_raw())?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+}
+
+impl Browser {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        engine: Rc<Engine>,
+        events: UnboundedReceiver<Event>,
+        session: Session,
+        hwnd: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| TextInput::new("Rechercher ou saisir une adresse", cx));
+        cx.subscribe_in(&input, window, |this, _, _: &InputChanged, window, cx| {
+            this.bar_changed(window, cx);
+        })
+        .detach();
+
+        // Les événements du moteur.
+        let mut events = events;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.on_event(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Le battement : position de la souris, sauvegardes.
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| loop {
+            executor.timer(TICK).await;
+            if this
+                .update_in(cx, |this, window, cx| this.tick(window, cx))
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+
+        // L'historique et les icônes : lus hors du fil de l'interface, la
+        // fenêtre n'attend pas après eux.
+        let loading = cx.background_spawn(async move { History::load() });
+        cx.spawn(async move |this, cx| {
+            let history = loading.await;
+            let _ = this.update(cx, |this, _| this.history = history);
+        })
+        .detach();
+        let files: Vec<(TabId, String)> = session
+            .tabs
+            .iter()
+            .filter_map(|tab| Some((tab.id, tab.icon.clone()?)))
+            .collect();
+        let decoding = cx.background_spawn(async move {
+            let dir = store::data_dir();
+            files
+                .into_iter()
+                .filter_map(|(id, file)| {
+                    let icon = decode_icon(&std::fs::read(dir.join(file)).ok()?)?;
+                    Some((id, icon))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let icons = decoding.await;
+            let _ = this.update(cx, |this, cx| {
+                for (id, icon) in icons {
+                    if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == id) {
+                        tab.icon.get_or_insert(icon);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+
+        // Y a-t-il une version plus récente ? Demandé une fois, quelques
+        // secondes après le démarrage, hors du fil de l'interface.
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            executor.timer(Duration::from_secs(4)).await;
+            let found = cx.background_spawn(async move { update::check() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.update = found;
+                cx.notify();
+            });
+        })
+        .detach();
+
+        let active = session.active;
+        let tabs = session
+            .tabs
+            .into_iter()
+            .map(|tab: SavedTab| Tab {
+                // La page de l'onglet actif a été demandée dès le démarrage.
+                loaded: Some(tab.id) == active,
+                id: tab.id,
+                space: tab.space,
+                kind: tab.kind,
+                title: tab.title,
+                home: if tab.home.is_empty() { tab.url.clone() } else { tab.home },
+                url: tab.url,
+                icon: None,
+                icon_file: tab.icon,
+                loading: false,
+                can_back: false,
+                can_forward: false,
+            })
+            .collect();
+        let dev_actions = std::env::var("VELA_DEV_ACTIONS")
+            .map(|actions| actions.split(';').map(str::to_string).collect())
+            .unwrap_or_default();
+
+        Self {
+            engine,
+            framed: Rc::default(),
+            hwnd,
+            focus: cx.focus_handle(),
+            glass: Rc::default(),
+            settings: Settings::load(),
+            history: History::default(),
+            spaces: session.spaces,
+            current_space: session.current_space,
+            tabs,
+            active,
+            next_id: session.next_id,
+            last_active: HashMap::new(),
+            closed: Vec::new(),
+            ready: HashSet::new(),
+            shown: None,
+            docked: session.sidebar_docked,
+            peek: Anim::at(0.0),
+            peek_open: false,
+            hold_peek: false,
+            edge_since: None,
+            away_since: None,
+            top: Anim::at(0.0),
+            top_open: false,
+            hold_top: false,
+            top_since: None,
+            top_away_since: None,
+            input,
+            bar: None,
+            fullscreen: false,
+            window_fullscreen: false,
+            extensions: Vec::new(),
+            update: None,
+            updating: false,
+            toast: None,
+            dirty: false,
+            ticks: 0,
+            dev_actions,
+        }
+    }
+
+    // ---------- état ----------
+
+    fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
+        self.active.and_then(|id| self.tab(id))
+    }
+
+    fn space_id(&self) -> String {
+        self.spaces[self.current_space].id.clone()
+    }
+
+    /// Les onglets de l'espace courant, dans l'ordre de la barre latérale :
+    /// essentiels, épinglés, puis les autres.
+    fn visible_tabs(&self) -> Vec<TabId> {
+        let space = self.space_id();
+        let of = |kind: Kind| {
+            self.tabs
+                .iter()
+                .filter(move |tab| tab.kind == kind)
+                .filter(|tab| kind == Kind::Essential || tab.space == space)
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>()
+        };
+        [of(Kind::Essential), of(Kind::Pinned), of(Kind::Normal)].concat()
+    }
+
+    fn save(&mut self) {
+        self.dirty = false;
+        Session {
+            spaces: self.spaces.clone(),
+            current_space: self.current_space,
+            tabs: self
+                .tabs
+                .iter()
+                .map(|tab| SavedTab {
+                    id: tab.id,
+                    space: tab.space.clone(),
+                    kind: tab.kind,
+                    title: tab.title.clone(),
+                    url: tab.url.clone(),
+                    home: tab.home.clone(),
+                    icon: tab.icon_file.clone(),
+                })
+                .collect(),
+            active: self.active,
+            next_id: self.next_id,
+            sidebar_docked: self.docked,
+        }
+        .save();
+    }
+
+    fn say(&mut self, text: impl Into<SharedString>) {
+        self.toast = Some((text.into(), Instant::now()));
+    }
+
+    // ---------- onglets ----------
+
+    fn select(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut(id) else { return };
+        let (space, kind, url, was_loaded) = (tab.space.clone(), tab.kind, tab.url.clone(), tab.loaded);
+        tab.loaded = true;
+        if kind != Kind::Essential {
+            if let Some(index) = self.spaces.iter().position(|s| s.id == space) {
+                self.current_space = index;
+            }
+        }
+        self.active = Some(id);
+        self.last_active.insert(self.space_id(), id);
+        if !was_loaded {
+            self.engine.send(Cmd::Create { id, url });
+        }
+        self.engine.send(Cmd::Show { id: Some(id) });
+        // Une page déjà montrée revient tout de suite : pas d'image vide.
+        self.shown = self.ready.contains(&id).then_some(id);
+        if self.bar.is_none() {
+            self.engine.send(Cmd::Focus { id });
+        }
+        self.update_title(window);
+        self.save();
+        cx.notify();
+    }
+
+    fn open(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) -> TabId {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab {
+            id,
+            space: self.space_id(),
+            kind: Kind::Normal,
+            title: store::display_host(&url).to_string(),
+            home: url.clone(),
+            url,
+            icon: None,
+            icon_file: None,
+            loaded: false,
+            loading: true,
+            can_back: false,
+            can_forward: false,
+        });
+        self.select(id, window, cx);
+        id
+    }
+
+    fn close(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let order = self.visible_tabs();
+        self.engine.send(Cmd::Close { id });
+        self.ready.remove(&id);
+        if self.tabs[index].kind == Kind::Normal {
+            let tab = self.tabs.remove(index);
+            self.closed.push((tab.url, tab.title, tab.space));
+            self.closed.truncate(30);
+        } else {
+            // Un onglet épinglé ne disparaît pas : il s'endort et revient chez lui.
+            let tab = &mut self.tabs[index];
+            tab.loaded = false;
+            tab.loading = false;
+            tab.url = tab.home.clone();
+        }
+        if self.active == Some(id) {
+            // Le voisin éveillé le plus proche, sinon rien.
+            let position = order.iter().position(|other| *other == id).unwrap_or(0);
+            let awake = |candidate: &&TabId| {
+                **candidate != id && self.tab(**candidate).is_some_and(|tab| tab.loaded)
+            };
+            let next = order[position..]
+                .iter()
+                .find(awake)
+                .or_else(|| order[..position].iter().rev().find(awake))
+                .copied();
+            match next {
+                Some(next) => self.select(next, window, cx),
+                None => {
+                    self.active = None;
+                    self.shown = None;
+                    self.engine.send(Cmd::Show { id: None });
+                    self.update_title(window);
+                }
+            }
+        }
+        self.save();
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.visible_tabs();
+        if order.is_empty() {
+            return;
+        }
+        let current = self
+            .active
+            .and_then(|id| order.iter().position(|other| *other == id))
+            .unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(order.len() as isize) as usize;
+        self.select(order[next], window, cx);
+    }
+
+    fn switch_space(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.spaces.len() || index == self.current_space {
+            return;
+        }
+        self.current_space = index;
+        let space = self.space_id();
+        // On revient où on en était dans cet espace, si la page est éveillée.
+        let back = self
+            .last_active
+            .get(&space)
+            .copied()
+            .filter(|id| self.tab(*id).is_some_and(|tab| tab.loaded));
+        if let Some(id) = back {
+            self.select(id, window, cx);
+        }
+        self.save();
+        cx.notify();
+    }
+
+    fn update_title(&self, window: &mut Window) {
+        let title = match self.active_tab() {
+            Some(tab) if !tab.title.is_empty() => format!("{} — Vela", tab.title),
+            _ => "Vela".to_string(),
+        };
+        window.set_window_title(&title);
+    }
+
+    // ---------- commandes ----------
+
+    pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active;
+        match command {
+            Command::NewTab => self.open_bar(true, window, cx),
+            Command::FocusAddress => self.open_bar(self.active.is_none(), window, cx),
+            Command::AskAi => {
+                self.open_bar(true, window, cx);
+                self.input.update(cx, |input, cx| input.set_text("ai ", false, cx));
+            }
+            Command::CloseTab => {
+                if let Some(id) = active {
+                    self.close(id, window, cx);
+                }
+            }
+            Command::ReopenTab => {
+                if let Some((url, _, space)) = self.closed.pop() {
+                    if let Some(index) = self.spaces.iter().position(|s| s.id == space) {
+                        self.current_space = index;
+                    }
+                    self.open(url, window, cx);
+                }
+            }
+            Command::TogglePin => {
+                if let Some(tab) = active.and_then(|id| self.tab_mut(id)) {
+                    tab.kind = match tab.kind {
+                        Kind::Normal => Kind::Pinned,
+                        Kind::Pinned => Kind::Normal,
+                        Kind::Essential => Kind::Essential,
+                    };
+                    tab.home = tab.url.clone();
+                    let pinned = tab.kind == Kind::Pinned;
+                    self.say(if pinned { "Onglet épinglé" } else { "Onglet désépinglé" });
+                    self.save();
+                }
+            }
+            Command::DuplicateTab => {
+                if let Some(url) = self.active_tab().map(|tab| tab.url.clone()) {
+                    self.open(url, window, cx);
+                }
+            }
+            Command::CopyUrl => {
+                if let Some(url) = self.active_tab().map(|tab| store::without_trackers(&tab.url)) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    self.say("Adresse copiée");
+                }
+            }
+            Command::ToggleSidebar => {
+                self.docked = !self.docked;
+                self.peek_open = false;
+                self.hold_peek = false;
+                self.peek = Anim::at(0.0);
+                self.save();
+            }
+            Command::ClearUnpinned => {
+                let space = self.space_id();
+                let gone: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.kind == Kind::Normal && tab.space == space)
+                    .map(|tab| tab.id)
+                    .collect();
+                for id in gone {
+                    self.close(id, window, cx);
+                }
+            }
+            Command::SelectTab(index) => {
+                if let Some(id) = self.visible_tabs().get(index).copied() {
+                    self.select(id, window, cx);
+                }
+            }
+            Command::LastTab => {
+                if let Some(id) = self.visible_tabs().last().copied() {
+                    self.select(id, window, cx);
+                }
+            }
+            Command::NextTab => self.step(1, window, cx),
+            Command::PreviousTab => self.step(-1, window, cx),
+            Command::NextSpace => {
+                self.switch_space((self.current_space + 1) % self.spaces.len(), window, cx)
+            }
+            Command::PreviousSpace => self.switch_space(
+                (self.current_space + self.spaces.len() - 1) % self.spaces.len(),
+                window,
+                cx,
+            ),
+            Command::SelectSpace(index) => self.switch_space(index, window, cx),
+            Command::Back => {
+                if let Some(id) = active {
+                    self.engine.send(Cmd::Back { id });
+                }
+            }
+            Command::Forward => {
+                if let Some(id) = active {
+                    self.engine.send(Cmd::Forward { id });
+                }
+            }
+            Command::Reload | Command::HardReload => {
+                if let Some(id) = active {
+                    self.engine.send(Cmd::Reload {
+                        id,
+                        hard: command == Command::HardReload,
+                    });
+                }
+            }
+            Command::Fullscreen => self.set_fullscreen(!self.window_fullscreen, window),
+            Command::DevTools => {
+                if let Some(id) = active {
+                    self.engine.send(Cmd::DevTools { id });
+                }
+            }
+            Command::AdBlocker => match self.ad_blocker() {
+                Some(id) => {
+                    self.open(format!("chrome-extension://{id}/dashboard.html"), window, cx);
+                }
+                None => self.say("Le bloqueur de publicité n'est pas chargé"),
+            },
+        }
+        cx.notify();
+    }
+
+    fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Visible { id } => {
+                self.ready.insert(id);
+                if self.active == Some(id) && self.shown != Some(id) {
+                    self.shown = Some(id);
+                    if self.bar.is_none() {
+                        self.engine.send(Cmd::Focus { id });
+                    }
+                }
+            }
+            Event::Title { id, title } => {
+                if let Some(tab) = self.tab_mut(id) {
+                    if !title.is_empty() && tab.kind == Kind::Normal {
+                        tab.title = title.clone();
+                    }
+                    let url = tab.url.clone();
+                    self.history.record(&url, &title, false);
+                    self.dirty = true;
+                }
+                if self.active == Some(id) {
+                    self.update_title(window);
+                }
+            }
+            Event::Url { id, url } => {
+                if let Some(tab) = self.tab_mut(id) {
+                    if tab.url != url {
+                        tab.url = url.clone();
+                        self.history.record(&url, "", true);
+                        self.dirty = true;
+                    }
+                }
+            }
+            Event::Loading { id, loading } => {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.loading = loading;
+                }
+            }
+            Event::History { id, back, forward } => {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.can_back = back;
+                    tab.can_forward = forward;
+                }
+            }
+            Event::Favicon { id, png } => {
+                if let Some(icon) = decode_icon(&png) {
+                    let file = format!("icons/tab-{id}.png");
+                    let path = store::data_dir().join(&file);
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let saved = std::fs::write(&path, &png).is_ok();
+                    if let Some(tab) = self.tab_mut(id) {
+                        tab.icon = Some(icon);
+                        if saved {
+                            tab.icon_file = Some(file);
+                        }
+                        self.dirty = true;
+                    }
+                }
+            }
+            Event::NewTab { url } => {
+                self.open(url, window, cx);
+            }
+            Event::Closed { id } => self.close(id, window, cx),
+            Event::Command(command) => self.run(command, window, cx),
+            Event::PageFocused => {
+                // Un clic dans la page referme la barre de commande.
+                if self.bar.is_some() {
+                    self.bar = None;
+                }
+            }
+            Event::Fullscreen { on } => self.set_fullscreen(on, window),
+            Event::Extension { id, name } => {
+                if !self.extensions.iter().any(|(known, _)| *known == id) {
+                    self.extensions.push((id, name));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    // ---------- barre latérale ----------
+
+    /// Où est la souris dans la fenêtre (pixels de la page), ou `None` si
+    /// elle est sur une autre fenêtre. Demandé à Windows et non à gpui : au-
+    /// dessus de la page, c'est la page qui reçoit la souris, pas l'interface.
+    fn pointer(&self, scale: f32) -> Option<(f32, f32)> {
+        let hwnd = HWND(self.hwnd as *mut _);
+        let mut cursor = POINT::default();
+        unsafe {
+            GetCursorPos(&mut cursor).ok()?;
+            if GetAncestor(WindowFromPoint(cursor), GA_ROOT) != hwnd {
+                return None;
+            }
+            // En coordonnées de la zone cliente : le bord visible de la
+            // fenêtre, sans ses bordures invisibles de redimensionnement.
+            if !ScreenToClient(hwnd, &mut cursor).as_bool() {
+                return None;
+            }
+        }
+        Some((cursor.x as f32 / scale, cursor.y as f32 / scale))
+    }
+
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ticks += 1;
+
+        let pointer = if self.fullscreen { None } else { self.pointer(window.scale_factor()) };
+
+        // La barre latérale : elle vient quand la souris reste au bord gauche,
+        // repart quand elle s'en éloigne.
+        if !self.docked && !self.fullscreen && !self.hold_peek {
+            let at_edge = pointer.is_some_and(|(x, _)| x <= EDGE_ZONE);
+            let near = pointer.is_some_and(|(x, _)| x <= SIDEBAR_WIDTH + AWAY_MARGIN);
+            if !self.peek_open {
+                self.away_since = None;
+                if at_edge {
+                    let since = *self.edge_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= EDGE_DELAY {
+                        self.peek_open = true;
+                        self.peek.go(1.0, PEEK_IN);
+                        cx.notify();
+                    }
+                } else {
+                    self.edge_since = None;
+                }
+            } else {
+                self.edge_since = None;
+                if near {
+                    self.away_since = None;
+                } else {
+                    let since = *self.away_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= AWAY_DELAY {
+                        self.peek_open = false;
+                        self.peek.go(0.0, PEEK_OUT);
+                        cx.notify();
+                    }
+                }
+            }
+        }
+
+        // Le bandeau du haut : pareil, avec le bord du haut (à droite de la
+        // barre latérale, qui monte jusqu'en haut).
+        if !self.fullscreen && !self.hold_top {
+            let sidebar = if self.docked { SIDEBAR_WIDTH } else { self.peek.value() * SIDEBAR_WIDTH };
+            let at_top = pointer.is_some_and(|(x, y)| y <= TOP_ZONE && x >= sidebar);
+            let near = pointer.is_some_and(|(_, y)| y <= TOP_HEIGHT + TOP_AWAY);
+            if !self.top_open {
+                self.top_away_since = None;
+                if at_top {
+                    let since = *self.top_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= EDGE_DELAY {
+                        self.top_open = true;
+                        self.top.go(1.0, PEEK_IN);
+                        cx.notify();
+                    }
+                } else {
+                    self.top_since = None;
+                }
+            } else {
+                self.top_since = None;
+                if near {
+                    self.top_away_since = None;
+                } else {
+                    let since = *self.top_away_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= AWAY_DELAY {
+                        self.top_open = false;
+                        self.top.go(0.0, PEEK_OUT);
+                        cx.notify();
+                    }
+                }
+            }
+        }
+
+        if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(1600)) {
+            self.toast = None;
+            cx.notify();
+        }
+        if self.dirty && self.ticks % 125 == 0 {
+            self.save();
+        }
+        if self.ticks % 1900 == 0 {
+            self.history.save_if_dirty();
+        }
+
+        // Essais : `VELA_DEV_ACTIONS=peek;bar;type:you` joue ces actions,
+        // une toutes les demi-secondes, à partir de 1,5 s.
+        if !self.dev_actions.is_empty() && self.ticks >= 95 && self.ticks % 30 == 0 {
+            let action = self.dev_actions.remove(0);
+            let (name, argument) = action.split_once(':').unwrap_or((&action, ""));
+            match name {
+                "peek" => {
+                    self.hold_peek = true;
+                    self.peek_open = true;
+                    self.peek.go(1.0, PEEK_IN);
+                }
+                "top" => {
+                    self.hold_top = true;
+                    self.top_open = true;
+                    self.top.go(1.0, PEEK_IN);
+                }
+                "dock" => self.run(Command::ToggleSidebar, window, cx),
+                "bar" => self.open_bar(true, window, cx),
+                "address" => self.open_bar(false, window, cx),
+                "type" => {
+                    self.input.update(cx, |input, cx| input.set_text(argument, false, cx));
+                    self.bar_changed(window, cx);
+                }
+                "enter" => self.submit(false, window, cx),
+                "select" => self.run(Command::SelectTab(argument.parse().unwrap_or(0)), window, cx),
+                "space" => self.switch_space(argument.parse().unwrap_or(0), window, cx),
+                "close" => self.run(Command::CloseTab, window, cx),
+                "update" => self.start_update(cx),
+                _ => {}
+            }
+            cx.notify();
+        }
+    }
+
+    // ---------- barre de commande ----------
+
+    fn open_bar(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = if new_tab {
+            String::new()
+        } else {
+            self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default()
+        };
+        self.input.update(cx, |input, cx| input.set_text(&text, true, cx));
+        self.bar = Some(Bar {
+            rows: Vec::new(),
+            selected: 0,
+            new_tab,
+            suggestions: Vec::new(),
+            generation: 0,
+            typed_length: 0,
+        });
+        self.refresh_rows(cx);
+        // Le clavier passe de la page à l'interface.
+        unsafe {
+            let _ = SetFocus(Some(HWND(self.hwnd as *mut _)));
+        }
+        window.focus(&self.input.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn close_bar(&mut self, cx: &mut Context<Self>) {
+        if self.bar.take().is_some() {
+            if let Some(id) = self.active {
+                self.engine.send(Cmd::Focus { id });
+            }
+            cx.notify();
+        }
+    }
+
+    fn refresh_rows(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = &self.bar else { return };
+        // À l'ouverture sur l'adresse courante (tout sélectionné), on propose
+        // les onglets ouverts plutôt que de chercher cette adresse.
+        let input = self.input.read(cx);
+        let typed = if !bar.new_tab && input.typed().is_empty() {
+            String::new()
+        } else {
+            input.typed().to_string()
+        };
+        let order = self.visible_tabs();
+        let open: Vec<OpenTab> = order
+            .iter()
+            .filter_map(|id| self.tab(*id))
+            .filter(|tab| tab.loaded && Some(tab.id) != self.active)
+            .map(|tab| OpenTab {
+                id: tab.id,
+                title: &tab.title,
+                url: &tab.url,
+            })
+            .collect();
+        let mut rows = command_bar::rows(&typed, &open, &self.history, &bar.suggestions, &self.settings);
+        // Une adresse complétée (« you » -> « youtube.com ») passe devant tout.
+        if input.has_suggestion() {
+            let full = input.text().to_string();
+            if let Some(address) = store::as_address(&full) {
+                rows.retain(|row| !matches!(&row.action, Action::Go(url) if *url == address));
+                rows.insert(
+                    0,
+                    Row {
+                        icon: command_bar::ICON_GLOBE,
+                        title: full,
+                        detail: String::new(),
+                        hint: "Ouvrir".into(),
+                        action: Action::Go(address),
+                        new_tab: false,
+                    },
+                );
+            }
+        }
+        if let Some(bar) = &mut self.bar {
+            bar.selected = bar.selected.min(rows.len().saturating_sub(1));
+            bar.rows = rows;
+        }
+    }
+
+    fn bar_changed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = &mut self.bar else { return };
+        let typed = self.input.read(cx).typed().to_string();
+        let grew = typed.len() > bar.typed_length;
+        bar.typed_length = typed.len();
+        bar.selected = 0;
+        bar.suggestions.clear();
+        bar.generation += 1;
+        let generation = bar.generation;
+
+        // Complétion : « you » propose « youtube.com », seulement en tapant.
+        if grew && self.input.read(cx).text() == typed {
+            if let Some(host) = self.history.completion(&typed) {
+                if host.len() > typed.len() {
+                    let rest = host[typed.len()..].to_string();
+                    self.input.update(cx, |input, cx| input.suggest_rest(&rest, cx));
+                }
+            }
+        }
+        self.refresh_rows(cx);
+
+        // Suggestions du moteur : après 80 ms sans frappe, hors du fil de
+        // l'interface, jamais pour une adresse.
+        let query = typed.trim().to_string();
+        if query.len() >= 2 && store::as_address(&query).is_none() && !query.starts_with("ai ") {
+            let template = self.settings.suggest.clone();
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                executor.timer(Duration::from_millis(80)).await;
+                let current = this
+                    .update(cx, |this, _| this.bar.as_ref().map(|bar| bar.generation))
+                    .ok()
+                    .flatten();
+                if current != Some(generation) {
+                    return;
+                }
+                let found = cx
+                    .background_spawn(async move { command_bar::fetch_suggestions(&template, &query) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(bar) = this.bar.as_mut().filter(|bar| bar.generation == generation) {
+                        bar.suggestions = found;
+                        this.refresh_rows(cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn submit(&mut self, ask_ai: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = &self.bar else { return };
+        let new_tab = bar.new_tab;
+        let typed = self.input.read(cx).typed().trim().to_string();
+        let row = if ask_ai && !typed.is_empty() {
+            Some(command_bar::ai_row(&typed, &self.settings))
+        } else {
+            bar.rows.get(bar.selected).cloned()
+        };
+        self.close_bar(cx);
+        let Some(row) = row else { return };
+        match row.action {
+            Action::Go(url) => match self.active {
+                Some(id) if !new_tab && !row.new_tab => {
+                    if let Some(tab) = self.tab_mut(id) {
+                        tab.loading = true;
+                    }
+                    self.engine.send(Cmd::Navigate { id, url });
+                }
+                _ => {
+                    self.open(url, window, cx);
+                }
+            },
+            Action::Switch(id) => self.select(id, window, cx),
+            Action::Run(command) => self.run(command, window, cx),
+            Action::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.say("Copié");
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        let key = keystroke.key.as_str();
+        if let Some(bar) = &mut self.bar {
+            let count = bar.rows.len();
+            match key {
+                "escape" => return self.close_bar(cx),
+                "enter" => return self.submit(modifiers.control, window, cx),
+                "down" if count > 0 => {
+                    bar.selected = (bar.selected + 1) % count;
+                    return cx.notify();
+                }
+                "up" if count > 0 => {
+                    bar.selected = (bar.selected + count - 1) % count;
+                    return cx.notify();
+                }
+                "tab" if !modifiers.control => {
+                    self.input.update(cx, |input, cx| input.accept_suggestion(cx));
+                    return self.bar_changed(window, cx);
+                }
+                _ => {}
+            }
+        }
+        if let Some(command) = keys::command_for(modifiers.control, modifiers.shift, modifiers.alt, key) {
+            if self.bar.is_some() {
+                self.bar = None;
+            }
+            self.run(command, window, cx);
+        }
+    }
+
+    // ---------- dessin ----------
+
+    /// Le rectangle de la barre de commande, pour `rows` lignes.
+    fn bar_bounds(view: Size<Pixels>, rows: usize) -> Bounds<Pixels> {
+        let width = BAR_WIDTH.min(f32::from(view.width) * 0.9);
+        let height = BAR_FIELD + if rows > 0 { rows as f32 * BAR_ROW + 10.0 } else { 0.0 };
+        Bounds::new(
+            point(
+                px(((f32::from(view.width) - width) / 2.0).round()),
+                px((f32::from(view.height) * 0.18).round()),
+            ),
+            size(px(width), px(height)),
+        )
+    }
+
+    /// L'identifiant du bloqueur de publicité, s'il est chargé.
+    fn ad_blocker(&self) -> Option<String> {
+        self.extensions
+            .iter()
+            .find(|(_, name)| name.to_lowercase().contains("ublock"))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Télécharge la version publiée, se remplace par elle et redémarre.
+    fn start_update(&mut self, cx: &mut Context<Self>) {
+        let Some(release) = self.update.clone() else { return };
+        if self.updating {
+            return;
+        }
+        self.updating = true;
+        self.say("Téléchargement de la mise à jour…");
+        let installing = cx.background_spawn(async move { update::install(&release) });
+        cx.spawn(async move |this, cx| {
+            let result = installing.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(exe) => {
+                    mark("mise à jour installée, redémarrage");
+                    this.save();
+                    this.history.save_if_dirty();
+                    update::relaunch(&exe);
+                    cx.quit();
+                }
+                Err(error) => {
+                    mark(&format!("ECHEC mise à jour : {error}"));
+                    this.updating = false;
+                    this.say(format!("Mise à jour impossible : {error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Réduit, agrandit ou ferme la fenêtre. Demandé directement à Windows,
+    /// et de façon asynchrone : la fenêtre change de taille pendant qu'on
+    /// traite encore le clic.
+    fn window_button(&self, button: WindowButton) {
+        let hwnd = HWND(self.hwnd as *mut _);
+        unsafe {
+            match button {
+                WindowButton::Minimize => {
+                    let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+                }
+                WindowButton::Maximize => {
+                    let show = if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE };
+                    let _ = ShowWindowAsync(hwnd, show);
+                }
+                WindowButton::Close => {
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+
+    /// Met la fenêtre en plein écran ou l'en sort. L'état voulu est tenu ici :
+    /// gpui ne change le sien qu'un peu plus tard, on ne peut pas s'y fier
+    /// pour savoir s'il faut basculer.
+    fn set_fullscreen(&mut self, on: bool, window: &mut Window) {
+        mark(&format!("plein écran : {on}"));
+        self.fullscreen = on;
+        if self.window_fullscreen != on {
+            self.window_fullscreen = on;
+            // (pendant un essai en arrière-plan, la fenêtre ne doit pas
+            // venir couvrir l'écran)
+            if !vela_shell::dev_background() {
+                window.toggle_fullscreen();
+            }
+        }
+    }
+
+    fn icon_button(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        enabled: bool,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .font_family(ICONS)
+            .text_size(px(13.))
+            .text_color(if enabled { rgb(TEXT_DIM) } else { rgba(TEXT_FAINT) })
+            .when(enabled, |button| {
+                button
+                    .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| this.run(command, window, cx)))
+            })
+            .child(glyph)
+    }
+
+    fn favicon(tab: &Tab, size_px: f32) -> gpui::AnyElement {
+        match &tab.icon {
+            Some(icon) => img(icon.clone())
+                .size(px(size_px))
+                .rounded(px(3.))
+                .into_any_element(),
+            None => {
+                let letter = store::display_host(&tab.home)
+                    .chars()
+                    .next()
+                    .unwrap_or('•')
+                    .to_uppercase()
+                    .to_string();
+                div()
+                    .size(px(size_px))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(size_px / 3.))
+                    .bg(rgba(0xffffff1f))
+                    .text_size(px(size_px * 0.6))
+                    .text_color(rgb(TEXT))
+                    .child(letter)
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn glass_under(&self, radius: f32, slide: f32) -> impl IntoElement {
+        let layer = self.glass.clone();
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds: Bounds<Pixels>, _state, window: &mut Window, _cx: &mut App| {
+                layer
+                    .borrow_mut()
+                    .paint_glass(bounds, px(radius), glass::BUTTON, px(slide), window);
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    fn tab_row(&self, tab: &Tab, slide: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = tab.id;
+        let active = self.active == Some(id);
+        let group = SharedString::from(format!("tab-{id}"));
+        div()
+            .id(("tab", id as usize))
+            .group(group.clone())
+            .relative()
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .rounded(px(ROW_HEIGHT / 2.))
+            .cursor_pointer()
+            .text_color(if active || tab.loaded { rgb(TEXT) } else { rgb(TEXT_DIM) })
+            .when(active, |row| row.child(self.glass_under(ROW_HEIGHT / 2., slide)))
+            .when(!active, |row| row.hover(|style| style.bg(rgba(HOVER))))
+            .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .pl(px(12.))
+                    .pr(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(Self::favicon(tab, 16.))
+                    .child(div().flex_1().min_w_0().truncate().child(tab.title.clone()))
+                    .when(tab.loaded, |row| {
+                        row.child(
+                            div()
+                                .id(("close", id as usize))
+                                .size(px(22.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .font_family(ICONS)
+                                .text_size(px(9.))
+                                .text_color(rgb(TEXT_DIM))
+                                .invisible()
+                                .group_hover(group.clone(), |style| style.visible())
+                                .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close(id, window, cx);
+                                }))
+                                .child("\u{E8BB}"),
+                        )
+                    }),
+            )
+    }
+
+    fn sidebar(&self, slide: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let space = self.space_id();
+        let host = self
+            .active_tab()
+            .map(|tab| store::display_host(&tab.url).to_string())
+            .unwrap_or_else(|| "Rechercher ou saisir une adresse".into());
+
+        // La barre d'adresse : une capsule de verre, qui ouvre la barre de commande.
+        let address = div()
+            .id("address")
+            .relative()
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.run(Command::FocusAddress, window, cx)))
+            .child(self.glass_under(ROW_HEIGHT / 2., slide))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .font_family(ICONS)
+                            .text_size(px(12.))
+                            .text_color(rgb(TEXT_DIM))
+                            .child(command_bar::ICON_SEARCH),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(host)),
+            );
+
+        // Les essentiels : une grille de tuiles, quatre par ligne.
+        let tile = (SIDEBAR_WIDTH - 2. * 10. - 3. * 6.) / 4.;
+        let mut essentials = div().flex().flex_wrap().gap(px(6.)).flex_none();
+        for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Essential) {
+            let id = tab.id;
+            let active = self.active == Some(id);
+            essentials = essentials.child(
+                div()
+                    .id(("essential", id as usize))
+                    .relative()
+                    .w(px(tile))
+                    .h(px(44.))
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .when(active, |tile| tile.child(self.glass_under(12., slide)))
+                    .when(!active, |tile| {
+                        tile.bg(rgba(0xffffff0d)).hover(|style| style.bg(rgba(0xffffff1c)))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Self::favicon(tab, 20.)),
+                    ),
+            );
+        }
+
+        let mut pinned = div().flex().flex_col().gap(px(2.)).flex_none();
+        for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Pinned && tab.space == space) {
+            pinned = pinned.child(self.tab_row(tab, slide, cx));
+        }
+        // (la liste déborde de 10 px de chaque côté, jusqu'aux bords de la
+        // barre : sinon elle coupe net l'ombre du verre de l'onglet actif)
+        let mut normal = div()
+            .id("tabs")
+            .mx(px(-10.))
+            .px(px(10.))
+            .pb(px(40.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Normal && tab.space == space) {
+            normal = normal.child(self.tab_row(tab, slide, cx));
+        }
+
+        let new_tab = div()
+            .id("new-tab")
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .pl(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(ROW_HEIGHT / 2.))
+            .cursor_pointer()
+            .text_color(rgb(TEXT_DIM))
+            .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
+            .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTab, window, cx)))
+            .child(div().w(px(16.)).font_family(ICONS).text_size(px(12.)).child("\u{E710}"))
+            .child("Nouvel onglet")
+            .child(div().flex_1())
+            .child(div().pr(px(12.)).text_size(px(11.)).text_color(rgba(TEXT_FAINT)).child("Ctrl+T"));
+
+        // Les espaces, en bas.
+        let mut switcher = div().flex().gap(px(4.)).flex_none();
+        for (index, item) in self.spaces.iter().enumerate() {
+            let current = index == self.current_space;
+            switcher = switcher.child(
+                div()
+                    .id(("space", index))
+                    .h(px(28.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(14.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(if current { rgb(TEXT) } else { rgb(TEXT_DIM) })
+                    .when(current, |pill| pill.bg(rgba(0xffffff1c)))
+                    .when(!current, |pill| pill.hover(|style| style.bg(rgba(HOVER))))
+                    .on_click(cx.listener(move |this, _, window, cx| this.switch_space(index, window, cx)))
+                    .child(item.name.clone()),
+            );
+        }
+
+        let blocking = self.ad_blocker().is_some();
+        // Une version plus récente existe : le bouton pour l'installer.
+        let update_button = self.update.as_ref().map(|release| {
+            div()
+                .id("update")
+                .relative()
+                .h(px(ROW_HEIGHT))
+                .flex_none()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _window, cx| this.start_update(cx)))
+                .child(self.glass_under(ROW_HEIGHT / 2., slide))
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .px(px(14.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().font_family(ICONS).text_size(px(12.)).child("\u{E896}"))
+                        .child(if self.updating { "Mise à jour en cours…" } else { "Mettre à jour" })
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgba(TEXT_FAINT))
+                                .child(format!("v{}", release.version)),
+                        ),
+                )
+        });
+
+        // Tout ce qui n'est pas la page est ici : la navigation d'abord.
+        let tab = self.active_tab();
+        let loading = tab.is_some_and(|tab| tab.loading);
+        let (back, forward) = tab.map_or((false, false), |tab| (tab.can_back, tab.can_forward));
+        let navigation = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .child(self.icon_button("back", "\u{E72B}", back, Command::Back, cx))
+            .child(self.icon_button("forward", "\u{E72A}", forward, Command::Forward, cx))
+            .child(self.icon_button(
+                "reload",
+                if loading { "\u{E711}" } else { "\u{E72C}" },
+                tab.is_some(),
+                Command::Reload,
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(self.icon_button("dock", "\u{E8A0}", true, Command::ToggleSidebar, cx));
+
+        div()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .px(px(10.))
+            .pt(px(8.))
+            .pb(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(navigation)
+            .child(address)
+            .child(essentials)
+            .child(pinned)
+            .child(div().h(px(1.)).mx(px(6.)).flex_none().bg(rgba(STROKE)))
+            .child(new_tab)
+            .child(normal)
+            .children(update_button)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(switcher)
+                    .child(div().flex_1())
+                    // Le bloqueur de publicité : allumé quand il est chargé.
+                    .child(self.icon_button("shield", "\u{EA18}", blocking, Command::AdBlocker, cx)),
+            )
+    }
+
+    fn command_bar(&self, bar: &Bar, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div().flex().flex_col().px(px(8.)).pb(px(8.));
+        for (index, row) in bar.rows.iter().enumerate() {
+            let selected = index == bar.selected;
+            list = list.child(
+                div()
+                    .id(("row", index))
+                    .h(px(BAR_ROW))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .when(selected, |line| line.bg(rgba(0xffffff14)))
+                    .when(!selected, |line| line.hover(|style| style.bg(rgba(0xffffff0a))))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(bar) = &mut this.bar {
+                            bar.selected = index;
+                        }
+                        // La fin proposée n'est pas ce qu'on a cliqué.
+                        this.input.update(cx, |input, cx| {
+                            let typed = input.typed().to_string();
+                            input.set_text(&typed, false, cx);
+                        });
+                        this.submit(false, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(18.))
+                            .flex_none()
+                            .font_family(ICONS)
+                            .text_size(px(14.))
+                            .text_color(rgb(TEXT_DIM))
+                            .child(row.icon),
+                    )
+                    .child(div().flex_shrink().min_w_0().truncate().text_size(px(14.)).child(row.title.clone()))
+                    .when(!row.detail.is_empty(), |line| {
+                        line.child(
+                            div()
+                                .flex_shrink()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgba(TEXT_FAINT))
+                                .child(row.detail.clone()),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .when(!row.hint.is_empty(), |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(if selected { rgb(TEXT_DIM) } else { rgba(TEXT_FAINT) })
+                                .child(row.hint.clone()),
+                        )
+                    }),
+            );
+        }
+
+        div()
+            .absolute()
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .rounded(px(16.))
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgba(STROKE))
+            .shadow_lg()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(BAR_FIELD))
+                    .flex_none()
+                    .px(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .text_size(px(17.))
+                    .child(
+                        div()
+                            .font_family(ICONS)
+                            .text_size(px(15.))
+                            .text_color(rgb(TEXT_DIM))
+                            .child(command_bar::ICON_SEARCH),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.input.clone())),
+            )
+            .when(!bar.rows.is_empty(), |panel| {
+                panel.child(div().h(px(1.)).mx(px(12.)).mb(px(8.)).flex_none().bg(rgba(STROKE))).child(list)
+            })
+    }
+}
+
+impl Focusable for Browser {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = window.viewport_size();
+        let (width, height) = (f32::from(view.width), f32::from(view.height));
+        let scale = window.scale_factor();
+
+        if !self.peek.done() || !self.top.done() {
+            window.request_animation_frame();
+        }
+        let chrome = !self.fullscreen;
+        let page_visible = self.active.is_some() && self.shown == self.active;
+        let reveal = if self.docked { 1.0 } else { self.peek.value() };
+        let slide = -(1.0 - reveal) * SIDEBAR_WIDTH;
+        // Sans page à montrer, le bandeau du haut reste là : c'est lui qui
+        // porte les boutons de la fenêtre.
+        let top_reveal = if page_visible { self.top.value() } else { 1.0 };
+
+        // La page occupe toute la fenêtre (à droite de la barre latérale
+        // quand elle est fixée). La barre latérale et le bandeau du haut
+        // passent par-dessus : on déplace seulement les bords du trou.
+        let page_left = if chrome && self.docked { SIDEBAR_WIDTH } else { 0.0 };
+        let page = Bounds::new(point(px(page_left), px(0.)), size(px(width - page_left), px(height)));
+        let hole_left = if chrome && !self.docked { reveal * SIDEBAR_WIDTH } else { page_left };
+        let hole_top = if chrome { top_reveal * TOP_HEIGHT } else { 0.0 };
+        let hole = page_visible.then(|| {
+            Bounds::new(
+                point(px(hole_left), px(hole_top)),
+                size(px(width - hole_left), px(height - hole_top)),
+            )
+        });
+
+        let bar_bounds = self.bar.as_ref().map(|bar| Self::bar_bounds(view, bar.rows.len()));
+
+        // Le cadre natif suit : placement, découpes à gauche et en haut,
+        // découpe de la barre de commande.
+        let placement = {
+            let framed = self.framed.clone();
+            let engine = self.engine.clone();
+            let clip_left = ((hole_left - page_left) * scale).round() as i32;
+            let clip_top = (hole_top * scale).round() as i32;
+            let cutout = bar_bounds.map(|bar| {
+                [
+                    ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
+                    (f32::from(bar.origin.y) * scale).round() as i32 + 1,
+                    (f32::from(bar.size.width) * scale).round() as i32 - 2,
+                    (f32::from(bar.size.height) * scale).round() as i32 - 2,
+                    (15.0 * scale).round() as i32,
+                ]
+            });
+            canvas(
+                move |_bounds, _window: &mut Window, _cx: &mut App| {
+                    let rect = FrameRect {
+                        x: (f32::from(page.origin.x) * scale).round() as i32,
+                        y: 0,
+                        width: (f32::from(page.size.width) * scale).round() as i32,
+                        height: (f32::from(page.size.height) * scale).round() as i32,
+                    };
+                    let wanted = (rect, clip_left, clip_top, cutout, page_visible);
+                    let previous = framed.replace(Some(wanted));
+                    if previous == Some(wanted) {
+                        return;
+                    }
+                    if previous.map(|p| p.0) != Some(rect) {
+                        engine.send(Cmd::Place { rect });
+                    }
+                    engine.send(Cmd::Clip {
+                        left: clip_left,
+                        top: clip_top,
+                        cutout,
+                    });
+                    if previous.map(|p| p.4) != Some(page_visible) {
+                        engine.send(Cmd::FrameVisible {
+                            visible: page_visible,
+                        });
+                    }
+                },
+                |_bounds, _state, _window, _cx| {},
+            )
+            .absolute()
+            .size_0()
+        };
+
+        // Le décor, sous l'interface : peint seulement là où la page ne se voit pas.
+        let backdrop = {
+            let layer = self.glass.clone();
+            let needed = hole.is_none() || hole_left > 0.0 || hole_top > 0.0;
+            canvas(
+                |_bounds, _window, _cx| {},
+                move |_bounds, _state, window: &mut Window, _cx: &mut App| {
+                    if needed {
+                        layer.borrow_mut().paint_backdrop(hole, px(0.), window);
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        };
+
+        let mut root = div()
+            .size_full()
+            .relative()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .font_family("Segoe UI")
+            .child(placement)
+            .child(backdrop);
+
+        if chrome {
+            // Le bandeau du haut : il descend quand la souris touche le haut
+            // de la fenêtre. Il sert à la déplacer et porte ses trois boutons.
+            if top_reveal > 0.001 {
+                let title = self.active_tab().map(|tab| tab.title.clone()).unwrap_or_default();
+                // Les trois boutons de la fenêtre : de simples boutons, que
+                // Vela exécute lui-même plutôt que de les déclarer à Windows
+                // comme zones de barre de titre.
+                let caption = |id: &'static str, glyph: &'static str, button: WindowButton| {
+                    div()
+                        .id(id)
+                        .w(px(46.))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(ICONS)
+                        .text_size(px(10.))
+                        .text_color(rgb(TEXT_DIM))
+                        .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
+                        .on_click(cx.listener(move |this, _, _window, _cx| this.window_button(button)))
+                        .child(glyph)
+                };
+                let buttons = [
+                    caption("min", "\u{E921}", WindowButton::Minimize),
+                    caption(
+                        "max",
+                        if window.is_maximized() { "\u{E923}" } else { "\u{E922}" },
+                        WindowButton::Maximize,
+                    ),
+                    caption("close", "\u{E8BB}", WindowButton::Close),
+                ];
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(hole_left))
+                        .top_0()
+                        .w(px(width - hole_left))
+                        .h(px(hole_top))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(hole_top - TOP_HEIGHT))
+                                .w_full()
+                                .h(px(TOP_HEIGHT))
+                                .flex()
+                                .items_center()
+                                .border_b_1()
+                                .border_color(rgba(STROKE))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .px(px(16.))
+                                        .flex()
+                                        .items_center()
+                                        .window_control_area(WindowControlArea::Drag)
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .text_color(rgb(TEXT_DIM))
+                                                .child(title),
+                                        ),
+                                )
+                                .children(buttons),
+                        ),
+                );
+            }
+
+            // La barre latérale : elle glisse dans la bande que le trou lui
+            // laisse, sur toute la hauteur de la fenêtre.
+            if reveal > 0.001 {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(px(hole_left.max(page_left)))
+                        .h(px(height))
+                        .overflow_hidden()
+                        .border_r_1()
+                        .border_color(rgba(STROKE))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(slide))
+                                .top_0()
+                                .h_full()
+                                .child(self.sidebar(slide, cx)),
+                        ),
+                );
+            }
+
+            // Pas de page à montrer : son nom, ou comment en ouvrir une.
+            if !page_visible {
+                let message = match self.active_tab() {
+                    Some(tab) => tab.title.clone(),
+                    None => "Ctrl+T pour ouvrir un onglet".to_string(),
+                };
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(hole_left))
+                        .top(px(TOP_HEIGHT))
+                        .w(px(width - hole_left))
+                        .h(px(height - TOP_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(15.))
+                        .text_color(rgb(TEXT_DIM))
+                        .child(message),
+                );
+            }
+        }
+
+        if let (Some(bar), Some(bounds)) = (&self.bar, bar_bounds) {
+            root = root.child(self.command_bar(bar, bounds, cx));
+        }
+
+        if let Some((text, _)) = &self.toast {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(28.))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(16.))
+                            .h(px(34.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(17.))
+                            .bg(rgb(PANEL))
+                            .border_1()
+                            .border_color(rgba(STROKE))
+                            .shadow_lg()
+                            .child(text.clone()),
+                    ),
+            );
+        }
+        root
+    }
+}

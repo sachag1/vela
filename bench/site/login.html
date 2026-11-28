@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<title>Connexion (page d'essai Vela)</title>
+<style>
+  body { font: 16px system-ui; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #f4f1ea; }
+  form { display: grid; gap: 12px; width: 320px; padding: 28px; background: #fff; border-radius: 14px; box-shadow: 0 10px 40px rgb(0 0 0 / .12); }
+  input, button { font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid #c9c4b8; }
+  button { background: #1f2a44; color: #fff; border: 0; }
+</style>
+<form action="/welcome.html" method="post">
+  <h1 style="margin:0;font-size:20px">Connexion</h1>
+  <input id="user" name="username" type="email" autocomplete="username" placeholder="E-mail">
+  <input id="pass" name="password" type="password" autocomplete="current-password" placeholder="Mot de passe">
+  <button type="submit">Se connecter</button>
+</form>
+</html>

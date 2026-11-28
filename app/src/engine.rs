@@ -1,0 +1,744 @@
+//! Le moteur : WebView2, sur son propre fil.
+//!
+//! Tout ce qui touche à WebView2 vit ici, sur un fil qui a sa propre boucle
+//! de messages. L'interface lui envoie des [`Cmd`] et reçoit des [`Event`].
+//!
+//! Pourquoi un fil à part : l'initialisation de gpui prend à elle seule près
+//! d'une demi-seconde, pendant laquelle le fil principal ne traite aucun
+//! message. Lancé avant elle, ce fil démarre le processus du navigateur, crée
+//! la première page et commence à la charger pendant ce temps. Quand la
+//! fenêtre existe enfin, la page y est déjà.
+//!
+//! Le cadre de page (la fenêtre native où vivent les pages) appartient à ce
+//! fil : WebView2 exige que le parent d'une page soit du même fil qu'elle,
+//! sans quoi la page devient une fenêtre à part. Il est créé caché, sans
+//! parent ; `Cmd::Attach` le glisse dans la fenêtre de l'interface. Les pages,
+//! elles, ne changent jamais de parent.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    sync::mpsc,
+};
+
+use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
+use vela_shell::{frame::Cutout, trace::mark, FrameRect, PageFrame};
+use webview2_com::{
+    take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    FaviconChangedEventHandler, FocusChangedEventHandler, GetFaviconCompletedHandler,
+    HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
+    SourceChangedEventHandler,
+    WindowCloseRequestedEventHandler,
+};
+use windows::{
+    core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{E_POINTER, HWND, LPARAM, RECT, WPARAM},
+        System::{
+            Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED},
+            Threading::GetCurrentThreadId,
+        },
+        UI::{
+            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
+            WindowsAndMessaging::{
+                DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage,
+                MSG, PM_NOREMOVE, WM_APP, WM_USER,
+            },
+        },
+    },
+};
+
+use crate::keys::{self, Command};
+
+pub type TabId = u64;
+
+const WM_COMMANDS: u32 = WM_APP + 1;
+const WM_EXTENSIONS: u32 = WM_APP + 2;
+
+pub enum Cmd {
+    /// La fenêtre de l'interface existe : y glisser le cadre de page.
+    Attach { parent: isize },
+    /// Où est le cadre dans la fenêtre (pixels physiques).
+    Place { rect: FrameRect },
+    /// Ce qu'on en montre : à droite de `left`, sous `top`, moins `cutout`.
+    Clip { left: i32, top: i32, cutout: Option<Cutout> },
+    FrameVisible { visible: bool },
+    Create { id: TabId, url: String },
+    Close { id: TabId },
+    /// La seule page à montrer (ou aucune).
+    Show { id: Option<TabId> },
+    Navigate { id: TabId, url: String },
+    Back { id: TabId },
+    Forward { id: TabId },
+    Reload { id: TabId, hard: bool },
+    Focus { id: TabId },
+    DevTools { id: TabId },
+}
+
+pub enum Event {
+    /// La page est dans le cadre et montrée : on peut la découvrir.
+    Visible { id: TabId },
+    Title { id: TabId, title: String },
+    Url { id: TabId, url: String },
+    Loading { id: TabId, loading: bool },
+    History { id: TabId, back: bool, forward: bool },
+    Favicon { id: TabId, png: Vec<u8> },
+    /// La page demande une nouvelle fenêtre : ce sera un onglet.
+    NewTab { url: String },
+    /// La page s'est fermée elle-même.
+    Closed { id: TabId },
+    /// Un raccourci de Vela tapé alors que le focus était dans la page.
+    Command(Command),
+    /// La page a pris le focus (un clic dedans).
+    PageFocused,
+    Fullscreen { on: bool },
+    /// Une extension est chargée dans le profil (le bloqueur de publicité).
+    Extension { id: String, name: String },
+}
+
+pub struct Engine {
+    commands: mpsc::Sender<Cmd>,
+    thread: u32,
+}
+
+impl Engine {
+    pub fn start(profile: PathBuf, arguments: Vec<String>) -> (Self, UnboundedReceiver<Event>) {
+        let (commands, inbox) = mpsc::channel();
+        let (events, outbox) = unbounded();
+        let (ready, thread) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("moteur".into())
+            .spawn(move || run(inbox, events, profile, arguments, ready))
+            .expect("fil du moteur");
+        let thread = thread.recv().expect("le moteur n'a pas démarré");
+        (Self { commands, thread }, outbox)
+    }
+
+    pub fn send(&self, command: Cmd) {
+        if self.commands.send(command).is_ok() {
+            unsafe {
+                let _ = PostThreadMessageW(self.thread, WM_COMMANDS, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+struct Tab {
+    controller: ICoreWebView2Controller,
+    webview: ICoreWebView2,
+}
+
+struct State {
+    events: UnboundedSender<Event>,
+    environment: RefCell<Option<ICoreWebView2Environment>>,
+    /// Demandées avant que l'environnement ne soit prêt.
+    waiting: RefCell<Vec<(TabId, String)>>,
+    tabs: RefCell<HashMap<TabId, Tab>>,
+    /// Le cadre de page. Il appartient à ce fil : WebView2 exige que le
+    /// parent d'une page soit du même fil qu'elle.
+    frame: PageFrame,
+    attached: Cell<bool>,
+    profile: PathBuf,
+    /// Le profil du moteur, par lequel on charge les extensions.
+    extensions: RefCell<Option<ICoreWebView2Profile7>>,
+    extension_tries: Cell<u32>,
+    thread: u32,
+    size: Cell<(i32, i32)>,
+    shown: Cell<Option<TabId>>,
+}
+
+fn run(
+    inbox: mpsc::Receiver<Cmd>,
+    events: UnboundedSender<Event>,
+    profile: PathBuf,
+    arguments: Vec<String>,
+    ready: mpsc::Sender<u32>,
+) {
+    let mut message = MSG::default();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // Crée la file de messages du fil, sans quoi PostThreadMessage échoue.
+        let _ = PeekMessageW(&mut message, None, WM_USER, WM_USER, PM_NOREMOVE);
+        let _ = ready.send(GetCurrentThreadId());
+    }
+    let state = Rc::new(State {
+        events,
+        environment: RefCell::new(None),
+        waiting: RefCell::new(Vec::new()),
+        tabs: RefCell::new(HashMap::new()),
+        frame: PageFrame::detached(),
+        attached: Cell::new(false),
+        profile: profile.clone(),
+        extensions: RefCell::new(None),
+        extension_tries: Cell::new(0),
+        thread: unsafe { GetCurrentThreadId() },
+        size: Cell::new((0, 0)),
+        shown: Cell::new(None),
+    });
+    if let Err(error) = state.clone().create_environment(profile, arguments) {
+        mark(&format!("ECHEC environnement WebView2 : {error}"));
+    }
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if message.hwnd.0.is_null() && message.message == WM_COMMANDS {
+                while let Ok(command) = inbox.try_recv() {
+                    state.clone().handle(command);
+                }
+            } else if message.hwnd.0.is_null() && message.message == WM_EXTENSIONS {
+                state.clone().sync_extensions();
+            } else {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+}
+
+fn pwstr(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
+    let mut value = PWSTR::null();
+    if read(&mut value).is_ok() && !value.is_null() {
+        take_pwstr(value)
+    } else {
+        String::new()
+    }
+}
+
+impl State {
+    fn emit(&self, event: Event) {
+        let _ = self.events.unbounded_send(event);
+    }
+
+    fn create_environment(
+        self: Rc<Self>,
+        profile: PathBuf,
+        arguments: Vec<String>,
+    ) -> windows::core::Result<()> {
+        let options = CoreWebView2EnvironmentOptions::default();
+        unsafe {
+            options.set_additional_browser_arguments(arguments.join(" "));
+            // Pour le bloqueur de publicité (uBlock Origin Lite).
+            options.set_are_browser_extensions_enabled(true);
+        }
+        let options: ICoreWebView2EnvironmentOptions = options.into();
+        let state = self.clone();
+        let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+            move |result, environment| {
+                result?;
+                let environment = environment.ok_or(windows::core::Error::from(E_POINTER))?;
+                mark("moteur : environnement prêt");
+                *state.environment.borrow_mut() = Some(environment);
+                let waiting = std::mem::take(&mut *state.waiting.borrow_mut());
+                for (id, url) in waiting {
+                    state.clone().create(id, url);
+                }
+                Ok(())
+            },
+        ));
+        let user_data = HSTRING::from(profile.as_os_str());
+        unsafe {
+            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &user_data, &options, &handler)
+        }
+    }
+
+    fn handle(self: Rc<Self>, command: Cmd) {
+        match command {
+            Cmd::Create { id, url } => self.create(id, url),
+            Cmd::Attach { parent } => {
+                self.frame.attach(parent);
+                self.attached.set(true);
+                for tab in self.tabs.borrow().values() {
+                    unsafe {
+                        let _ = tab.controller.NotifyParentWindowPositionChanged();
+                    }
+                }
+                self.apply();
+            }
+            Cmd::Place { rect } => {
+                if self.frame.place(rect) {
+                    self.size.set((rect.width, rect.height));
+                    self.apply();
+                }
+            }
+            Cmd::Clip { left, top, cutout } => self.frame.set_clip(left, top, cutout),
+            Cmd::FrameVisible { visible } => self.frame.set_visible(visible),
+            Cmd::Show { id } => {
+                self.shown.set(id);
+                self.apply();
+            }
+            Cmd::Close { id } => {
+                if let Some(tab) = self.tabs.borrow_mut().remove(&id) {
+                    unsafe {
+                        let _ = tab.controller.Close();
+                    }
+                }
+            }
+            Cmd::Navigate { id, url } => self.with(id, |tab| unsafe {
+                let _ = tab.webview.Navigate(&HSTRING::from(url.as_str()));
+            }),
+            Cmd::Back { id } => self.with(id, |tab| unsafe {
+                let _ = tab.webview.GoBack();
+            }),
+            Cmd::Forward { id } => self.with(id, |tab| unsafe {
+                let _ = tab.webview.GoForward();
+            }),
+            Cmd::Reload { id, hard } => self.with(id, |tab| unsafe {
+                if hard {
+                    // Le rechargement sans cache passe par le protocole DevTools.
+                    let _ = tab.webview.CallDevToolsProtocolMethod(
+                        &HSTRING::from("Page.reload"),
+                        &HSTRING::from(r#"{"ignoreCache":true}"#),
+                        None,
+                    );
+                } else {
+                    let _ = tab.webview.Reload();
+                }
+            }),
+            Cmd::Focus { id } => self.with(id, |tab| unsafe {
+                let _ = tab
+                    .controller
+                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }),
+            Cmd::DevTools { id } => self.with(id, |tab| unsafe {
+                let _ = tab.webview.OpenDevToolsWindow();
+            }),
+        }
+    }
+
+    fn with(&self, id: TabId, action: impl FnOnce(&Tab)) {
+        if let Some(tab) = self.tabs.borrow().get(&id) {
+            action(tab);
+        }
+    }
+
+    /// Met chaque page à la bonne taille, montre la bonne, cache les autres.
+    fn apply(&self) {
+        let (width, height) = self.size.get();
+        let attached = self.attached.get();
+        let shown = self.shown.get();
+        for (id, tab) in self.tabs.borrow().iter() {
+            let visible = attached && shown == Some(*id);
+            unsafe {
+                if visible {
+                    let _ = tab.controller.SetBounds(RECT {
+                        left: 0,
+                        top: 0,
+                        right: width,
+                        bottom: height,
+                    });
+                }
+                let _ = tab.controller.SetIsVisible(visible);
+            }
+            if visible && width > 0 {
+                self.emit(Event::Visible { id: *id });
+            }
+        }
+    }
+
+    fn create(self: Rc<Self>, id: TabId, url: String) {
+        let Some(environment) = self.environment.borrow().clone() else {
+            self.waiting.borrow_mut().push((id, url));
+            return;
+        };
+        let state = self.clone();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                result?;
+                let controller = controller.ok_or(windows::core::Error::from(E_POINTER))?;
+                let webview = unsafe { controller.CoreWebView2()? };
+                unsafe {
+                    // Le fond vu avant que la page ne dessine : sombre, pas blanc.
+                    if let Ok(controller) = controller.cast::<ICoreWebView2Controller2>() {
+                        let _ = controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                            A: 255,
+                            R: 0x1b,
+                            G: 0x1b,
+                            B: 0x20,
+                        });
+                    }
+                    // Enregistrement des mots de passe et remplissage des
+                    // formulaires : coupés par défaut dans WebView2.
+                    if let Ok(settings) = webview.Settings()?.cast::<ICoreWebView2Settings4>() {
+                        settings.SetIsPasswordAutosaveEnabled(true)?;
+                        settings.SetIsGeneralAutofillEnabled(true)?;
+                    }
+                    state.clone().listen(id, &controller, &webview)?;
+                    webview.Navigate(&HSTRING::from(url.as_str()))?;
+                }
+                mark(&format!("moteur : page {id} créée"));
+                if state.extensions.borrow().is_none() {
+                    let profile = unsafe {
+                        webview
+                            .cast::<ICoreWebView2_13>()
+                            .and_then(|webview| webview.Profile())
+                            .and_then(|profile| profile.cast::<ICoreWebView2Profile7>())
+                    };
+                    match profile {
+                        Ok(profile) => {
+                            *state.extensions.borrow_mut() = Some(profile);
+                            state.clone().sync_extensions();
+                        }
+                        Err(error) => mark(&format!("extensions indisponibles : {error}")),
+                    }
+                }
+                state.tabs.borrow_mut().insert(id, Tab { controller, webview });
+                state.apply();
+                Ok(())
+            },
+        ));
+        let parent = HWND(self.frame.hwnd() as *mut _);
+        if let Err(error) = unsafe { environment.CreateCoreWebView2Controller(parent, &handler) } {
+            mark(&format!("ECHEC création de page : {error}"));
+        }
+    }
+
+    #[allow(unsafe_op_in_unsafe_fn)]
+    unsafe fn listen(
+        self: Rc<Self>,
+        id: TabId,
+        controller: &ICoreWebView2Controller,
+        webview: &ICoreWebView2,
+    ) -> windows::core::Result<()> {
+        let mut token = 0i64;
+
+        let state = self.clone();
+        webview.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |webview, _| {
+                if let Some(webview) = webview {
+                    let title = pwstr(|value| unsafe { webview.DocumentTitle(value) });
+                    state.emit(Event::Title { id, title });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let state = self.clone();
+        webview.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |webview, _| {
+                if let Some(webview) = webview {
+                    let url = pwstr(|value| unsafe { webview.Source(value) });
+                    state.emit(Event::Url { id, url });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let state = self.clone();
+        webview.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                state.emit(Event::Loading { id, loading: true });
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let state = self.clone();
+        let first = Cell::new(true);
+        webview.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                if first.replace(false) {
+                    mark(&format!("moteur : page {id} chargée"));
+                }
+                state.emit(Event::Loading { id, loading: false });
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let state = self.clone();
+        webview.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |webview, _| {
+                if let Some(webview) = webview {
+                    let (mut back, mut forward) = (BOOL(0), BOOL(0));
+                    unsafe {
+                        let _ = webview.CanGoBack(&mut back);
+                        let _ = webview.CanGoForward(&mut forward);
+                    }
+                    state.emit(Event::History {
+                        id,
+                        back: back.as_bool(),
+                        forward: forward.as_bool(),
+                    });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let state = self.clone();
+        webview.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let url = pwstr(|value| unsafe { args.Uri(value) });
+                    unsafe { args.SetHandled(true)? };
+                    if !url.is_empty() {
+                        state.emit(Event::NewTab { url });
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let state = self.clone();
+        webview.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                state.emit(Event::Closed { id });
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let state = self.clone();
+        webview.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |webview, _| {
+                if let Some(webview) = webview {
+                    let mut on = BOOL(0);
+                    unsafe {
+                        let _ = webview.ContainsFullScreenElement(&mut on);
+                    }
+                    state.emit(Event::Fullscreen { on: on.as_bool() });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        if let Ok(webview) = webview.cast::<ICoreWebView2_15>() {
+            let state = self.clone();
+            webview.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |webview, _| {
+                    let Some(webview) = webview.and_then(|w| w.cast::<ICoreWebView2_15>().ok())
+                    else {
+                        return Ok(());
+                    };
+                    let state = state.clone();
+                    unsafe {
+                        webview.GetFavicon(
+                            COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+                            &GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                                result?;
+                                if let Some(png) = stream.and_then(read_stream) {
+                                    state.emit(Event::Favicon { id, png });
+                                }
+                                Ok(())
+                            })),
+                        )
+                    }
+                })),
+                &mut token,
+            )?;
+        }
+
+        // Les raccourcis de Vela, quand c'est la page qui a le clavier.
+        let state = self.clone();
+        controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                let mut key = 0u32;
+                unsafe {
+                    args.KeyEventKind(&mut kind)?;
+                    args.VirtualKey(&mut key)?;
+                }
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                {
+                    return Ok(());
+                }
+                let down = |key| unsafe { GetKeyState(key) } < 0;
+                let (ctrl, shift, alt) = (
+                    down(VK_CONTROL.0 as i32),
+                    down(VK_SHIFT.0 as i32),
+                    down(VK_MENU.0 as i32),
+                );
+                if let Some(command) =
+                    keys::key_name(key).and_then(|name| keys::command_for(ctrl, shift, alt, name))
+                {
+                    unsafe { args.SetHandled(true)? };
+                    state.emit(Event::Command(command));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let state = self.clone();
+        controller.add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                state.emit(Event::PageFocused);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        Ok(())
+    }
+}
+
+fn read_stream(stream: IStream) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let mut read = 0u32;
+        let result = unsafe {
+            stream.Read(chunk.as_mut_ptr() as *mut _, chunk.len() as u32, Some(&mut read))
+        };
+        if result.is_err() || read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read as usize]);
+        if bytes.len() > 1 << 20 {
+            return None;
+        }
+    }
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+// ---------- extensions ----------
+//
+// Vela charge dans le profil les extensions décompressées qu'il trouve dans
+// `<données>/Extensions` (aujourd'hui : uBlock Origin Lite, le bloqueur de
+// publicité, installé par `tools/install_ublock.py`).
+//
+// WebView2 garde une extension d'un lancement à l'autre, mais peut aussi la
+// retirer (dossier modifié, profil refait). À chaque démarrage, on demande
+// donc au profil ce qu'il a réellement, et on ajoute ce qui manque. Un ajout
+// qui échoue est retenté, et tout est écrit dans le journal.
+impl State {
+    fn extensions_folder(&self) -> Option<PathBuf> {
+        std::env::var_os("VELA_EXTENSIONS_DIR")
+            .map(PathBuf::from)
+            .or_else(|| self.profile.parent().map(|data| data.join("Extensions")))
+    }
+
+    fn sync_extensions(self: Rc<Self>) {
+        let Some(profile) = self.extensions.borrow().clone() else {
+            return;
+        };
+        let state = self.clone();
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+            move |result, list| {
+                let mut installed = Vec::new();
+                if let (Ok(()), Some(list)) = (result, list) {
+                    let mut count = 0u32;
+                    unsafe {
+                        let _ = list.Count(&mut count);
+                        for index in 0..count {
+                            if let Ok(extension) = list.GetValueAtIndex(index) {
+                                installed.push((
+                                    pwstr(|value| extension.Id(value)),
+                                    pwstr(|value| extension.Name(value)),
+                                ));
+                            }
+                        }
+                    }
+                }
+                state.clone().add_missing_extensions(installed);
+                Ok(())
+            },
+        ));
+        if let Err(error) = unsafe { profile.GetBrowserExtensions(&handler) } {
+            mark(&format!("ECHEC liste des extensions : {error}"));
+        }
+    }
+
+    fn add_missing_extensions(self: Rc<Self>, installed: Vec<(String, String)>) {
+        let Some(profile) = self.extensions.borrow().clone() else {
+            return;
+        };
+        let Some(folder) = self.extensions_folder() else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            mark(&format!("extensions : pas de dossier {}", folder.display()));
+            return;
+        };
+        // Le registre : dossier, version, identifiant donné par le moteur.
+        let ledger = self.profile.join("vela-extensions.txt");
+        let known = std::fs::read_to_string(&ledger).unwrap_or_default();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(manifest) = std::fs::read_to_string(path.join("manifest.json")) else {
+                continue;
+            };
+            let version = manifest
+                .lines()
+                .find(|line| line.contains("\"version\""))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let key = format!("{}\t{}\t", path.display(), version);
+            let present = known
+                .lines()
+                .filter_map(|line| line.strip_prefix(key.as_str()))
+                .find_map(|id| installed.iter().find(|(installed_id, _)| installed_id == id));
+            if let Some((id, name)) = present {
+                mark(&format!("extension présente : {name}"));
+                self.emit(Event::Extension {
+                    id: id.clone(),
+                    name: name.clone(),
+                });
+                continue;
+            }
+
+            let state = self.clone();
+            let ledger = ledger.clone();
+            let folder_name = entry.file_name().to_string_lossy().to_string();
+            let prefix = format!("{}\t", path.display());
+            let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+                move |result, extension| {
+                    match (result, extension) {
+                        (Ok(()), Some(extension)) => {
+                            let id = pwstr(|value| unsafe { extension.Id(value) });
+                            let name = pwstr(|value| unsafe { extension.Name(value) });
+                            mark(&format!("extension chargée : {name} ({folder_name})"));
+                            let mut lines: Vec<String> = std::fs::read_to_string(&ledger)
+                                .unwrap_or_default()
+                                .lines()
+                                .filter(|line| !line.starts_with(prefix.as_str()))
+                                .map(str::to_string)
+                                .collect();
+                            lines.push(format!("{key}{id}"));
+                            let _ = std::fs::write(&ledger, lines.join("\n") + "\n");
+                            state.emit(Event::Extension { id, name });
+                        }
+                        (result, _) => {
+                            mark(&format!("ECHEC extension {folder_name} : {result:?}"));
+                            state.retry_extensions();
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            if let Err(error) =
+                unsafe { profile.AddBrowserExtension(&HSTRING::from(path.as_os_str()), &handler) }
+            {
+                mark(&format!("ECHEC ajout d'extension : {error}"));
+                self.retry_extensions();
+            }
+        }
+    }
+
+    /// Réessaie dans deux secondes, trois fois au plus.
+    fn retry_extensions(&self) {
+        let tries = self.extension_tries.get();
+        if tries >= 3 {
+            return;
+        }
+        self.extension_tries.set(tries + 1);
+        let thread = self.thread;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            unsafe {
+                let _ = PostThreadMessageW(thread, WM_EXTENSIONS, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+}

@@ -1,0 +1,122 @@
+//! Les commandes de Vela et leurs raccourcis.
+//!
+//! Ce sont ceux d'Orbit (`app/src/actions.rs`), Cmd devenant Ctrl, avec les
+//! habitudes de Windows là où elles diffèrent (Ctrl+Tab passe à l'onglet
+//! suivant, Alt+flèches pour l'historique, F5, F11).
+//!
+//! Une seule table sert aux deux chemins par lesquels une touche arrive :
+//! gpui quand le focus est dans l'interface, WebView2 quand il est dans la page.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    NewTab,
+    FocusAddress,
+    CloseTab,
+    ReopenTab,
+    TogglePin,
+    DuplicateTab,
+    CopyUrl,
+    ToggleSidebar,
+    ClearUnpinned,
+    SelectTab(usize),
+    LastTab,
+    NextTab,
+    PreviousTab,
+    NextSpace,
+    PreviousSpace,
+    SelectSpace(usize),
+    Back,
+    Forward,
+    Reload,
+    HardReload,
+    Fullscreen,
+    AskAi,
+    DevTools,
+    AdBlocker,
+}
+
+/// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
+/// (« t », « tab », « left », « f5 »…).
+pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Command> {
+    use Command::*;
+    Some(match (ctrl, shift, alt, key) {
+        (true, false, false, "t") => NewTab,
+        (true, false, false, "l") | (false, false, false, "f6") => FocusAddress,
+        (true, false, false, "w") | (true, false, false, "f4") => CloseTab,
+        (true, true, false, "t") => ReopenTab,
+        (true, false, false, "d") => TogglePin,
+        (true, true, false, "c") => CopyUrl,
+        (true, false, false, "s") => ToggleSidebar,
+        (true, true, false, "k") => ClearUnpinned,
+        (true, false, false, "9") => LastTab,
+        (true, false, false, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") => {
+            SelectTab(key.parse::<usize>().ok()? - 1)
+        }
+        (false, false, true, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
+            SelectSpace(key.parse::<usize>().ok()? - 1)
+        }
+        (true, false, false, "tab") | (true, false, true, "down") | (true, false, false, "pagedown") => NextTab,
+        (true, true, false, "tab") | (true, false, true, "up") | (true, false, false, "pageup") => PreviousTab,
+        (true, false, true, "right") => NextSpace,
+        (true, false, true, "left") => PreviousSpace,
+        (false, false, true, "left") | (true, false, false, "[") => Back,
+        (false, false, true, "right") | (true, false, false, "]") => Forward,
+        (true, false, false, "r") | (false, false, false, "f5") => Reload,
+        (true, true, false, "r") | (true, false, false, "f5") => HardReload,
+        (false, false, false, "f11") => Fullscreen,
+        (true, false, false, "e") => AskAi,
+        _ => return None,
+    })
+}
+
+/// Le nom gpui d'une touche virtuelle de Windows, pour les seules touches qui
+/// portent un raccourci.
+pub fn key_name(vk: u32) -> Option<&'static str> {
+    Some(match vk {
+        0x09 => "tab",
+        0x21 => "pageup",
+        0x22 => "pagedown",
+        0x25 => "left",
+        0x26 => "up",
+        0x27 => "right",
+        0x28 => "down",
+        0x30..=0x39 => ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"][(vk - 0x30) as usize],
+        0x43 => "c",
+        0x44 => "d",
+        0x45 => "e",
+        0x4B => "k",
+        0x4C => "l",
+        0x52 => "r",
+        0x53 => "s",
+        0x54 => "t",
+        0x57 => "w",
+        0x73 => "f4",
+        0x74 => "f5",
+        0x75 => "f6",
+        0x7A => "f11",
+        0xDB => "[",
+        0xDD => "]",
+        _ => return None,
+    })
+}
+
+/// Les commandes offertes dans la barre de commande : nom, raccourci affiché.
+pub const PALETTE: &[(Command, &str, &str)] = &[
+    (Command::NewTab, "Nouvel onglet", "Ctrl+T"),
+    (Command::CloseTab, "Fermer l'onglet", "Ctrl+W"),
+    (Command::ReopenTab, "Rouvrir l'onglet fermé", "Ctrl+Maj+T"),
+    (Command::TogglePin, "Épingler / désépingler l'onglet", "Ctrl+D"),
+    (Command::DuplicateTab, "Dupliquer l'onglet", ""),
+    (Command::CopyUrl, "Copier l'adresse (sans traceurs)", "Ctrl+Maj+C"),
+    (Command::ToggleSidebar, "Afficher / masquer la barre latérale", "Ctrl+S"),
+    (Command::ClearUnpinned, "Fermer les onglets non épinglés", "Ctrl+Maj+K"),
+    (Command::NextSpace, "Espace suivant", "Ctrl+Alt+→"),
+    (Command::PreviousSpace, "Espace précédent", "Ctrl+Alt+←"),
+    (Command::Back, "Page précédente", "Alt+←"),
+    (Command::Forward, "Page suivante", "Alt+→"),
+    (Command::Reload, "Recharger", "Ctrl+R"),
+    (Command::HardReload, "Recharger sans le cache", "Ctrl+Maj+R"),
+    (Command::Fullscreen, "Plein écran", "F11"),
+    (Command::DevTools, "Outils de développement", "F12"),
+    (Command::AdBlocker, "Réglages du bloqueur de publicité", ""),
+];

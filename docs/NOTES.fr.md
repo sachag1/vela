@@ -1,0 +1,146 @@
+# Vela : notes de conception
+
+Ce que fait Vela, comment il est fait, et les pièges déjà rencontrés. Le
+README (en anglais) est à la racine.
+
+Un navigateur pour Windows, dans l'esprit d'Arc et de Zen : une barre latérale,
+des espaces, des onglets, et le moins d'interface possible autour de la page.
+
+Vela est né d'[Orbit](https://github.com/emilnator/orbit), le navigateur pour
+Mac d'Emil : une coquille en Rust et [gpui](https://www.gpui.rs/) (l'interface
+de l'éditeur Zed) autour de Chromium. Orbit n'est pas prévu pour Windows ;
+Vela est son portage, avec ce que Windows permet en plus.
+
+**État : première version utilisable, loin d'être complète.** L'application
+(`app/`) tourne sur WebView2, le moteur d'Edge livré avec Windows : codecs,
+DRM, passkeys et mises à jour de sécurité viennent de Microsoft. Les deux
+prototypes de `spikes/` ont servi à choisir ce moteur ; ils restent pour
+mémoire.
+
+## Ce que fait Vela aujourd'hui
+
+- **La page, et rien d'autre.** Elle occupe toute la fenêtre. La barre
+  latérale glisse par-dessus quand la souris touche le bord gauche (210 ms à
+  l'aller, 140 ms au retour, les réglages d'Orbit) ; le bandeau des boutons de
+  la fenêtre descend quand elle touche le bord du haut. Tout le reste
+  (navigation, adresse, onglets, espaces) est dans la barre latérale.
+  `Ctrl+S` la fixe ou la libère. La page n'est jamais redimensionnée par ces
+  mouvements.
+- **Bloqueur de publicité** : uBlock Origin Lite, chargé comme extension du
+  moteur (`python tools/install_ublock.py` le télécharge depuis son dépôt
+  officiel ; Vela charge au démarrage toute extension décompressée trouvée
+  dans `%LOCALAPPDATA%\Vela\Extensions`). Son panneau de réglages n'est pas
+  encore accessible.
+- **Noir et gris foncé, verre discret** : la réfraction et la matière des
+  boutons du portfolio de l'auteur (`crates/vela-shell/src/glass.rs`).
+- **Espaces, Essentials, onglets épinglés, onglets**, comme dans Zen. Un
+  onglet épinglé n'a pas de page tant qu'on ne l'ouvre pas.
+- **Barre de commande** (`Ctrl+T`, `Ctrl+L`) : adresse ou recherche,
+  complétion depuis l'historique, onglets ouverts, historique et favoris,
+  suggestions du moteur de recherche, calculatrice, commandes, mots-clés
+  (`gh`, `yt`, `w`), et « Demander à l'IA » (`ai …`, `Ctrl+E`, `Ctrl+Entrée`).
+- **Raccourcis** : ceux d'Orbit, Cmd devenant Ctrl (`app/src/keys.rs`).
+- **Import depuis Zen** : `python tools/import_zen.py` (espaces, Essentials,
+  épinglés, onglets, icônes, historique, favoris ; pas les mots de passe).
+- **Session** gardée dans `%LOCALAPPDATA%\Vela` (`session.json`, `history.tsv`,
+  `bookmarks.tsv`, `icons/`, `Profile/` pour WebView2, `settings.json` facultatif).
+
+Pas encore là, entre autres : interface des extensions (icônes, panneaux),
+vue scindée, dossiers, renommage, mode lecture, téléchargements dans la barre,
+réglages, fenêtres privées, navigateur par défaut, serveur MCP pour agents.
+
+## Ce qu'il y a
+
+```
+app/                   l'application
+  src/main.rs          démarrage : le moteur d'abord, gpui ensuite
+  src/engine.rs        WebView2 sur son propre fil (pages, cadre, événements)
+  src/browser.rs       la fenêtre : page, barre latérale, barre de commande
+  src/command_bar.rs   les lignes proposées pour ce qui est tapé
+  src/keys.rs          commandes et raccourcis
+  src/store.rs         session, historique, adresses, calculatrice
+  src/text_input.rs    champ de texte (exemple de gpui, Apache-2.0)
+crates/vela-shell/     ce qui ne dépend pas du moteur
+  src/glass.rs         le verre liquide (calcul de liquid-glass-js, porté en Rust)
+  src/frame.rs         la fenêtre native dans laquelle le moteur dessine
+  src/trace.rs         repères de temps depuis la création du processus
+  vela.exe.manifest    manifeste Windows
+tools/import_zen.py    import depuis Zen
+tools/install_ublock.py  télécharge uBlock Origin Lite dans les données de Vela
+spikes/                les deux prototypes de moteur (WebView2, CEF)
+bench/                 mesures et essais, tous en arrière-plan
+```
+
+## Compiler
+
+Il faut Rust (MSVC), le développement C++ de Visual Studio avec le SDK
+Windows, CMake et Ninja.
+
+```powershell
+$env:CEF_PATH = 'C:\vela\.cef'   # où CEF (≈ 600 Mo) est téléchargé une fois
+cargo build --release -p vela          # l'application
+cargo build --release -p vela-wv2 -p vela-cef   # les prototypes
+```
+
+Le prototype CEF a besoin des fichiers de Chromium à côté de l'exécutable :
+copier dans `target\release` les `.dll`, `.pak`, `.dat`, `.bin`, `.json` et le
+dossier `locales` de `.cef\<version>\cef_windows_x86_64`.
+
+## Variables pour les essais
+
+| Variable | Effet |
+|---|---|
+| `VELA_DEV_BACKGROUND=1` | La fenêtre s'ouvre hors de l'écran, sans prendre le focus. **À mettre pour tout essai automatique** : sans elle, chaque lancement passe devant ce que fait l'utilisateur. |
+| `VELA_DATA_DIR` | Dossier de données (session, historique, profil). Sinon `%LOCALAPPDATA%\Vela`. **À mettre pour tout essai**, sur une copie. |
+| `VELA_DEV_ACTIONS` | Actions jouées au démarrage, pour les essais : `peek;bar;type:you;enter;select:1;space:1;dock;close`. |
+| `VELA_PROFILE_DIR` | Dossier du profil WebView2 seul. |
+| `VELA_DEBUG_PORT` | Ouvre le protocole DevTools sur ce port. Essais seulement : tout programme local pourrait alors piloter le navigateur. |
+| `VELA_EAGER=1` | Charge tous les onglets au démarrage. |
+| `VELA_MUTE=1` | Coupe le son. |
+| `VELA_TRACE` | Fichier où écrire les repères de temps. |
+| `VELA_CEF_STYLE=alloy` | CEF en style Alloy, pour comparer. |
+
+## Ce que les prototypes ont appris (les mines déjà trouvées)
+
+- **Ne jamais arrêter Vela par son nom (`taskkill /IM vela.exe`) pendant un
+  essai** : l'utilisateur peut avoir le sien ouvert. Les outils de `bench/`
+  n'arrêtent que le processus qu'ils ont lancé et ses enfants. Pour recompiler
+  pendant qu'il s'en sert : renommer `target\release\vela.exe`, Windows le
+  permet pour un programme en cours.
+- **uBlock ne fait pas échouer toutes les publicités** : les scripts connus de
+  Google sont détournés vers une réponse vide de l'extension. Un essai qui
+  attend une erreur réseau conclut à tort que rien n'est bloqué
+  (`bench/adblock_google.mjs` regarde où la requête aboutit).
+
+- **L'initialisation de gpui prend à elle seule 450 à 600 ms** sur Windows
+  (`Application::new()` : Direct3D, polices). Le moteur est donc lancé avant,
+  sur son propre fil : la première page est chargée vers 350 ms, avant même
+  que la fenêtre existe (vers 600 ms). Aller plus vite demande de modifier gpui.
+- **WebView2 exige que le parent d'une page appartienne au fil qui l'a créée.**
+  Rattachée à une fenêtre d'un autre fil, la page devient une fenêtre à part,
+  visible sur le bureau. Le cadre de page est donc créé par le fil du moteur,
+  caché, puis glissé dans la fenêtre de l'interface (`PageFrame::detached`).
+
+- **gpui dessine au-dessus des fenêtres enfants.** Dans gpui 0.2.2, la couche
+  DirectComposition de la fenêtre est créée « topmost » : une page posée en
+  fenêtre enfant est recouverte. Vela s'en sert : l'interface laisse un trou
+  transparent à l'emplacement de la page, la page se voit dessous, et gpui
+  peut peindre par-dessus (les coins arrondis de la page sont peints ainsi,
+  lissés). Les versions récentes de gpui ont inversé ce réglage : à garder en
+  tête au moment de changer de version.
+- **Sans la section de compatibilité Windows 10 dans le manifeste, le
+  processus graphique de Chromium s'arrête en boucle** (code 0x80000003, sans
+  message). Le manifeste que gpui incorpore n'a pas cette section : sa
+  fonction `windows-manifest` est coupée et chaque exécutable incorpore
+  `vela.exe.manifest`.
+- **Remplacer `--disable-features` fait planter CEF** : il éteint lui-même des
+  fonctions par ce drapeau. Il faut ajouter à la liste, pas la remplacer.
+- **CEF garde un seul processus par profil** : un second lancement sur le
+  même profil rend la main au premier et `initialize()` échoue.
+- **Les processus enfants de Chromium survivent parfois à leur parent** quand
+  on le tue : les outils de `bench/` les arrêtent par leur nom.
+
+## Licence
+
+GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
+[liquid-glass-js](https://github.com/dashersw/liquid-glass-js) (MIT).

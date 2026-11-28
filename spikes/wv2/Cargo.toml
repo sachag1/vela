@@ -1,0 +1,17 @@
+[package]
+name = "vela-wv2"
+description = "Prototype : la fenêtre de Vela autour de WebView2 (le moteur d'Edge)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+vela-shell = { path = "../../crates/vela-shell" }
+gpui.workspace = true
+webview2-com = "0.38"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
+] }

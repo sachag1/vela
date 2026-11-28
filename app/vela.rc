@@ -1,0 +1,3 @@
+// L'icône de Vela : la ressource 1 est celle que gpui donne à la fenêtre,
+// et celle que Windows montre dans la barre des tâches et l'Explorateur.
+1 ICON "assets/vela.ico"
