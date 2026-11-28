@@ -65,6 +65,8 @@ const ICONS: &str = "Segoe Fluent Icons";
 // le gros du chemin est fait dans les premières images.
 const TICK: Duration = Duration::from_millis(16); // une image à 60 Hz
 const EDGE_ZONE: f32 = 16.0; // pixels du bord gauche qui font venir la barre
+/// L'écart entre deux recherches de mise à jour, tant que Vela reste ouvert.
+const UPDATE_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 const EDGE_DELAY: Duration = Duration::from_millis(30);
 const AWAY_MARGIN: f32 = 24.0; // au-delà de sa largeur, elle repart
 const AWAY_DELAY: Duration = Duration::from_millis(80);
@@ -308,16 +310,33 @@ impl Browser {
             .collect();
         Self::load_icons(files, cx);
 
-        // Y a-t-il une version plus récente ? Demandé une fois, quelques
-        // secondes après le démarrage, hors du fil de l'interface.
+        // Y a-t-il une version plus récente ? Demandé quelques secondes après
+        // le démarrage, puis de temps en temps tant que Vela reste ouvert,
+        // hors du fil de l'interface.
         let executor = cx.background_executor().clone();
+        // (`VELA_UPDATE_EVERY` : l'intervalle en secondes, pour les essais)
+        let again = dev::var("VELA_UPDATE_EVERY")
+            .and_then(|seconds| seconds.parse().ok())
+            .map_or(UPDATE_EVERY, Duration::from_secs);
         cx.spawn(async move |this, cx| {
-            executor.timer(Duration::from_secs(4)).await;
-            let found = cx.background_spawn(async move { update::check() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.update = found;
-                cx.notify();
-            });
+            let mut wait = Duration::from_secs(4);
+            loop {
+                executor.timer(wait).await;
+                wait = again;
+                let found = cx.background_spawn(async move { update::check() }).await;
+                mark(&format!("mise à jour : {}", found.as_ref().map_or("rien de nouveau", |release| release.version.as_str())));
+                // Une recherche qui échoue (pas de réseau) n'efface pas une
+                // version déjà trouvée.
+                let alive = this.update(cx, |this, cx| {
+                    if found.is_some() && !this.updating {
+                        this.update = found;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
         })
         .detach();
 
