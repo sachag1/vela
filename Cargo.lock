@@ -5620,7 +5620,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vela"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "embed-resource",
  "futures",
@@ -5635,12 +5635,13 @@ dependencies = [
  "vela-shell",
  "webview2-com",
  "windows",
+ "windows-registry 0.5.3",
  "zip",
 ]
 
 [[package]]
 name = "vela-cef"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cef",
  "gpui",
@@ -5650,7 +5651,7 @@ dependencies = [
 
 [[package]]
 name = "vela-shell"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "gpui",
  "image",
@@ -5660,7 +5661,7 @@ dependencies = [
 
 [[package]]
 name = "vela-wv2"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "gpui",
  "vela-shell",

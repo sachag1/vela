@@ -403,6 +403,22 @@ impl Browser {
                     vec![self.pill("check-update", t("Rechercher une mise à jour", "Check for updates"), false, cx, |this, _, cx| this.check_update(cx))],
                 ),
                 Self::setting(
+                    t("Navigateur par défaut", "Default browser"),
+                    if self.is_default {
+                        t("Les liens que vous ouvrez dans vos autres applications arrivent dans Vela.", "Links you open in your other apps arrive in Vela.")
+                    } else {
+                        t(
+                            "Pour que les liens de vos autres applications s'ouvrent dans Vela. Windows vous demande de confirmer dans ses réglages.",
+                            "So that links from your other apps open in Vela. Windows asks you to confirm in its settings.",
+                        )
+                    },
+                    if self.is_default {
+                        vec![self.pill("is-default", t("Vela est le navigateur par défaut", "Vela is the default browser"), true, cx, |_, _, _| {})]
+                    } else {
+                        vec![self.pill("make-default", t("Définir par défaut", "Make default"), false, cx, |this, _, _| this.make_default())]
+                    },
+                ),
+                Self::setting(
                     t("Soutenir le projet", "Support the project"),
                     t("Le tester, signaler un bug, donner votre avis : c'est ce qui aide le plus.", "Trying it, reporting a bug, giving your opinion: that is what helps most."),
                     vec![

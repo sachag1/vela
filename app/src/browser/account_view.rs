@@ -43,6 +43,9 @@ pub(super) struct AccountState {
     next_pull: u64,
     not_before: u64,
     error: Option<SharedString>,
+    /// Pourquoi la dernière connexion n'a pas abouti, tant qu'on n'a pas
+    /// réessayé.
+    sign_in_error: Option<SharedString>,
 }
 
 impl AccountState {
@@ -62,6 +65,7 @@ impl AccountState {
             next_pull: 0,
             not_before: 0,
             error: None,
+            sign_in_error: None,
         }
     }
 }
@@ -309,6 +313,7 @@ impl Browser {
         self.account.account = Some(account);
         self.account.sent_to = None;
         self.account.error = None;
+        self.account.sign_in_error = None;
         self.account.confirm_delete = false;
         self.say(t("Connecté", "Signed in"));
         self.sync_now(false, cx);
@@ -318,6 +323,7 @@ impl Browser {
     fn sign_in_with(&mut self, provider: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let (url, verifier) = account::oauth_start(provider);
         self.panel = None;
+        self.account.sign_in_error = None;
         let id = self.open(url, window, cx);
         self.account.oauth = Some((id, verifier, provider));
     }
@@ -338,7 +344,24 @@ impl Browser {
                 this.account.busy = false;
                 match result {
                     Ok(account) => this.signed_in(account, cx),
-                    Err(error) => this.say(format!("{} : {error}", t("Connexion impossible", "Sign-in failed"))),
+                    Err(error) => {
+                        mark(&format!("compte : connexion {provider} refusée ({error})"));
+                        // Dit dans les mots de la personne, et gardé à l'écran.
+                        let name = if provider == "google" { "Google" } else { "GitHub" };
+                        let reason = if error.contains("exchange external code") {
+                            format!(
+                                "{} {name}. {}",
+                                t("Le service de Vela n'a pas pu confirmer la connexion auprès de", "Vela's service could not confirm the sign-in with"),
+                                t("Réessayez plus tard, ou utilisez un autre moyen.", "Try again later, or use another method."),
+                            )
+                        } else if error == "connexion annulée" || error.contains("denied") {
+                            t("Connexion annulée.", "Sign-in cancelled.").to_string()
+                        } else {
+                            error
+                        };
+                        this.say(t("Connexion impossible", "Sign-in failed"));
+                        this.account.sign_in_error = Some(reason.into());
+                    }
                 }
                 cx.notify();
             });
@@ -604,6 +627,9 @@ impl Browser {
             ),
         };
         let mut rows = vec![Self::setting(t("Compte Vela", "Vela account"), intro, providers)];
+        if let Some(error) = &self.account.sign_in_error {
+            rows.push(Self::setting(t("La connexion n'a pas abouti", "Sign-in did not go through"), error.clone(), Vec::new()));
+        }
         if methods.is_some_and(|methods| methods.email) {
             rows.push(match &self.account.sent_to {
                 None => Self::setting(

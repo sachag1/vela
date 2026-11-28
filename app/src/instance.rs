@@ -1,0 +1,134 @@
+//! Une seule instance de Vela par dossier de données, et le passage des
+//! adresses à celle qui tourne déjà.
+//!
+//! Quand Windows ouvre un lien avec Vela alors qu'il est déjà lancé, le
+//! second processus donne l'adresse au premier par un canal nommé, puis
+//! s'arrête : deux Vela sur le même profil s'écraseraient leur session.
+
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    os::windows::io::FromRawHandle,
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+use windows::{
+    core::HSTRING,
+    Win32::{
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE},
+        Storage::FileSystem::PIPE_ACCESS_INBOUND,
+        System::{
+            Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT},
+            Threading::CreateMutexW,
+        },
+        UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY},
+    },
+};
+
+use crate::store;
+
+/// Un nom propre à ce dossier de données.
+fn name(kind: &str) -> String {
+    let folder = store::data_dir().to_string_lossy().to_lowercase();
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in folder.bytes() {
+        hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("{kind}Vela-{hash:016x}")
+}
+
+/// Prend la place d'instance unique. Rend `None` si un Vela tourne déjà sur
+/// ce profil ; sinon ce qu'il faut garder en vie jusqu'à la fin du programme.
+pub fn claim() -> Option<HANDLE> {
+    let mutex = unsafe { CreateMutexW(None, true, &HSTRING::from(name("Local\\"))) }.ok()?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return None;
+    }
+    Some(mutex)
+}
+
+/// Donne une adresse (ou rien : seulement « viens devant ») au Vela qui
+/// tourne déjà.
+pub fn forward(url: Option<&str>) {
+    // Le Vela déjà ouvert a le droit de passer devant les autres fenêtres.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let path = name("\\\\.\\pipe\\");
+    for _ in 0..20 {
+        if let Ok(mut pipe) = OpenOptions::new().write(true).open(&path) {
+            let _ = pipe.write_all(url.unwrap_or_default().as_bytes());
+            return;
+        }
+        // Occupé par un autre envoi, ou pas encore prêt.
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Écoute ce que d'autres lancements envoient. Chaque message est une
+/// adresse à ouvrir, ou une chaîne vide pour seulement montrer la fenêtre.
+pub fn listen(first: Option<String>) -> mpsc::Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    if let Some(url) = first {
+        let _ = sender.send(url);
+    }
+    let path = HSTRING::from(name("\\\\.\\pipe\\"));
+    thread::spawn(move || loop {
+        // Un canal par message ; il n'est ouvert qu'à cet utilisateur, sur
+        // cet ordinateur.
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                &path,
+                PIPE_ACCESS_INBOUND,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                0,
+                4096,
+                0,
+                None,
+            )
+        };
+        if pipe.is_invalid() {
+            return;
+        }
+        let connected = unsafe { ConnectNamedPipe(pipe, None) };
+        let mut file = unsafe { File::from_raw_handle(pipe.0 as _) };
+        // (un client déjà là avant l'attente donne une « erreur » qui n'en est pas une)
+        let _ = connected;
+        let mut message = String::new();
+        let _ = (&mut file).take(8192).read_to_string(&mut message);
+        if sender.send(message.trim().to_string()).is_err() {
+            return;
+        }
+    });
+    receiver
+}
+
+/// L'adresse donnée sur la ligne de commande, quand Windows ouvre un lien ou
+/// un fichier HTML avec Vela. Seuls le web et les fichiers sont acceptés.
+pub fn launch_url() -> Option<String> {
+    let argument = std::env::args().skip(1).find(|argument| !argument.starts_with('-'))?;
+    let lower = argument.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file:///") {
+        return Some(argument);
+    }
+    let path = std::path::Path::new(&argument);
+    if path.is_file() && (lower.ends_with(".html") || lower.ends_with(".htm")) {
+        let full = path.canonicalize().ok()?;
+        let text = full.to_string_lossy().trim_start_matches("\\\\?\\").replace('\\', "/");
+        let encoded: String = text
+            .chars()
+            .map(|c| match c {
+                ' ' => "%20".to_string(),
+                '#' => "%23".to_string(),
+                '?' => "%3F".to_string(),
+                '%' => "%25".to_string(),
+                c => c.to_string(),
+            })
+            .collect();
+        return Some(format!("file:///{encoded}"));
+    }
+    None
+}

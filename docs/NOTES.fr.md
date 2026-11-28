@@ -170,3 +170,16 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
 - Essais : `bench/sync_test.py` joue deux ordinateurs sur un compte anonyme.
   Il faut activer « Allow anonymous sign-ins » le temps de l'essai, puis le
   recouper et supprimer les comptes d'essai.
+
+## Navigateur par défaut et liens venus de Windows
+
+- `app/src/default_browser.rs` inscrit Vela parmi les navigateurs (registre,
+  branche de l'utilisateur, sans droits d'administrateur) puis ouvre
+  `ms-settings:defaultapps?registeredAppUser=Vela`. Windows ne laisse aucun
+  programme se désigner lui-même : c'est à la personne de confirmer.
+- `app/src/instance.rs` : une seule instance par dossier de données. Un
+  second lancement (un lien cliqué ailleurs) donne son adresse au premier par
+  un canal nommé, puis s'arrête. Seuls `http`, `https` et les fichiers HTML
+  sont acceptés.
+- Essais : `VELA_REGISTRY_TEST=1` inscrit sous `HKCU\Software\VelaTest` au lieu
+  des vrais réglages ; l'action `make-default` joue le bouton.

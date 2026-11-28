@@ -9,9 +9,11 @@ mod account;
 mod blocker;
 mod browser;
 mod command_bar;
+mod default_browser;
 mod dev;
 mod engine;
 mod import;
+mod instance;
 mod keys;
 mod settings;
 mod store;
@@ -56,28 +58,16 @@ fn main() {
     mark(&format!("main (Vela {})", update::current()));
 
     // Une seule instance par dossier de données : deux Vela sur le même
-    // profil s'écraseraient l'un l'autre leur session.
-    let _instance = {
-        use windows::{
-            core::HSTRING,
-            Win32::{
-                Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
-                System::Threading::CreateMutexW,
-            },
-        };
-        let folder = store::data_dir().to_string_lossy().to_lowercase();
-        let mut hash = 0xcbf29ce484222325u64;
-        for byte in folder.bytes() {
-            hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
-        }
-        let name = HSTRING::from(format!("Local\\Vela-{hash:016x}"));
-        let mutex = unsafe { CreateMutexW(None, true, &name) };
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            mark("déjà ouvert sur ce profil : arrêt");
-            return;
-        }
-        mutex
+    // profil s'écraseraient l'un l'autre leur session. Un second lancement
+    // donne son adresse (un lien ouvert depuis Windows) au premier.
+    let launch = instance::launch_url();
+    let Some(_instance) = instance::claim() else {
+        mark("déjà ouvert sur ce profil : adresse transmise, arrêt");
+        instance::forward(launch.as_deref());
+        return;
     };
+    let urls = instance::listen(launch);
+    default_browser::refresh();
     let settings = settings::Settings::load();
     dev::set_language(settings.language.as_deref());
     settings::set_theme(&settings.theme);
@@ -129,7 +119,7 @@ fn main() {
             engine.send(Cmd::Attach { parent: hwnd });
             let engine = Rc::new(engine);
             let browser =
-                cx.new(|cx| Browser::new(engine, events, session, hwnd, window, cx));
+                cx.new(|cx| Browser::new(engine, events, urls, session, hwnd, window, cx));
             window.focus(&browser.focus_handle(cx));
             browser
         })

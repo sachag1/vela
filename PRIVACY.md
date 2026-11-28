@@ -19,6 +19,11 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 | `account.bin` | Only if you signed in: your session with the sync service, encrypted by Windows for your user account |
 | `vela.log` | A start-up log of the last launch (timings, errors); no addresses you visit |
 
+If you ask Vela to become your default browser, it also adds its name and
+the path of its program to the Windows registry, for your user account only,
+so that Windows can list it among your browsers. Nothing is written there
+before you ask.
+
 Delete the folder to erase all of it.
 
 ## Requests Vela makes on its own

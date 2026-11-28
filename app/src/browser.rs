@@ -42,6 +42,7 @@ use crate::{
     dev::{self, t},
     blocker,
     command_bar::{self, Action, OpenTab, Row},
+    default_browser,
     import::Imported,
     settings::{self, th, Settings},
     engine::{Cmd, Engine, Event, TabId},
@@ -230,6 +231,10 @@ pub struct Browser {
     toast: Option<(SharedString, Instant)>,
     /// Le compte Vela et sa synchronisation.
     account: account_view::AccountState,
+    /// Les adresses que Windows demande d'ouvrir (un lien cliqué ailleurs).
+    urls: std::sync::mpsc::Receiver<String>,
+    /// Vela est-il le navigateur par défaut de Windows ?
+    is_default: bool,
     dirty: bool,
     ticks: u64,
     dev_actions: Vec<String>,
@@ -257,6 +262,7 @@ impl Browser {
     pub fn new(
         engine: Rc<Engine>,
         events: UnboundedReceiver<Event>,
+        urls: std::sync::mpsc::Receiver<String>,
         session: Session,
         hwnd: isize,
         window: &mut Window,
@@ -383,6 +389,8 @@ impl Browser {
         Self {
             engine,
             account,
+            urls,
+            is_default: default_browser::is_default(),
             framed: Rc::default(),
             hwnd,
             focus: cx.focus_handle(),
@@ -1042,6 +1050,23 @@ impl Browser {
         }
         self.account_tick(cx);
 
+        // Un lien ouvert depuis Windows, ou un second lancement de Vela.
+        while let Ok(url) = self.urls.try_recv() {
+            mark(if url.is_empty() { "ouverture demandée : la fenêtre" } else { "ouverture demandée : un lien" });
+            if !url.is_empty() {
+                self.panel = None;
+                self.open(url, window, cx);
+            }
+            self.come_forward();
+        }
+        if self.ticks % 300 == 0 {
+            let is_default = default_browser::is_default();
+            if is_default != self.is_default {
+                self.is_default = is_default;
+                cx.notify();
+            }
+        }
+
         // Essais : `VELA_DEV_ACTIONS=peek;bar;type:you` joue ces actions,
         // une toutes les demi-secondes, à partir de 1,5 s.
         if !self.dev_actions.is_empty() && self.ticks >= 95 && self.ticks % 30 == 0 {
@@ -1070,6 +1095,7 @@ impl Browser {
                 "space" => self.switch_space(argument.parse().unwrap_or(0), window, cx),
                 "close" => self.run(Command::CloseTab, window, cx),
                 "update" => self.start_update(cx),
+                "make-default" => self.make_default(),
                 "settings" => {
                     self.panel = Some(match argument {
                         "search" => settings_view::Section::Search,
@@ -1329,6 +1355,38 @@ impl Browser {
     }
 
     /// Télécharge la version publiée, se remplace par elle et redémarre.
+    /// Passe devant les autres fenêtres (un lien vient d'être ouvert ici).
+    fn come_forward(&self) {
+        if vela_shell::dev_background() {
+            return;
+        }
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE},
+        };
+        let hwnd = HWND(self.hwnd as *mut _);
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// Inscrit Vela parmi les navigateurs et ouvre la page de Windows où le
+    /// choisir : Windows ne laisse aucun programme le faire à sa place.
+    pub(crate) fn make_default(&mut self) {
+        match default_browser::register() {
+            Ok(()) => {
+                if !vela_shell::dev_background() {
+                    default_browser::open_windows_settings();
+                }
+                self.say(t("Choisissez Vela dans la fenêtre de Windows qui s'ouvre", "Choose Vela in the Windows page that opens"));
+            }
+            Err(error) => self.say(format!("{} : {error}", t("Inscription impossible", "Could not register"))),
+        }
+    }
+
     fn start_update(&mut self, cx: &mut Context<Self>) {
         let Some(release) = self.update.clone() else { return };
         if self.updating {
@@ -1690,6 +1748,54 @@ impl Browser {
                 )
         });
 
+        // Vela n'est pas le navigateur par défaut : le proposer, sans insister
+        // (la croix écarte la proposition pour de bon).
+        let default_button = (!self.is_default && self.settings.default_prompt).then(|| {
+            div()
+                .id("make-default")
+                .relative()
+                .h(px(ROW_HEIGHT))
+                .flex_none()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    this.make_default();
+                    cx.notify();
+                }))
+                .child(self.glass_under(ROW_HEIGHT / 2., slide))
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .pl(px(14.))
+                        .pr(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().font_family(ICONS).text_size(px(12.)).child("\u{E774}"))
+                        .child(div().flex_1().truncate().child(t("Définir par défaut", "Set as default")))
+                        .child(
+                            div()
+                                .id("dismiss-default")
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .font_family(ICONS)
+                                .text_size(px(9.))
+                                .text_color(rgba(th().faint))
+                                .hover(|style| style.bg(rgba(th().hover)))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.settings.default_prompt = false;
+                                    this.settings.save();
+                                    cx.notify();
+                                }))
+                                .child("\u{E711}"),
+                        ),
+                )
+        });
+
         // Tout ce qui n'est pas la page est ici : la navigation d'abord.
         let tab = self.active_tab();
         let loading = tab.is_some_and(|tab| tab.loading);
@@ -1727,6 +1833,7 @@ impl Browser {
             .child(div().h(px(1.)).mx(px(6.)).flex_none().bg(rgba(th().stroke)))
             .child(new_tab)
             .child(normal)
+            .children(default_button)
             .children(update_button)
             .child(
                 div()

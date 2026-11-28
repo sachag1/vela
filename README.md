@@ -47,6 +47,10 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
 - **Import from your current browser**, from Settings: history and bookmarks
   from Chrome, Edge, Brave and Vivaldi; tabs too from Firefox; and spaces,
   Essentials, pinned tabs and icons from Zen. Passwords are never read.
+- **Default browser**, if you want it: Settings › About, or the button at the
+  bottom of the sidebar, registers Vela with Windows and opens the Windows
+  page where you confirm. Links from other apps then open in the Vela window
+  you already have.
 - **An optional account** to find your spaces, pinned tabs and settings on your
   other computers. Nothing else is synced, and Vela works the same without it.
 - **Updates**: when a newer release exists, a button appears at the bottom of
