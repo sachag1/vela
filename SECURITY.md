@@ -22,6 +22,9 @@ Vela is an early, personal project. Please read this before relying on it.
 - **Saved passwords** are stored by WebView2 in your profile, encrypted by
   Windows for your user account. Vela cannot read them.
 - **Pop-up windows** that were not opened by a click are blocked.
+- **Ad blocker**: uBlock Origin Lite is downloaded only when you ask, over
+  HTTPS from its official repository, and checked against the SHA-256 GitHub
+  reports for it before it is unpacked.
 - **Extensions**: Vela loads any unpacked extension found in
   `%LOCALAPPDATA%\Vela\Extensions`. Only put extensions there that you trust.
 - Published builds ignore the test switches (remote debugging port, scripted

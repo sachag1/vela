@@ -21,6 +21,8 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
 
 ![Command bar](docs/screenshots/command-bar.png)
 
+![Settings](docs/screenshots/settings.png)
+
 ## What it does
 
 - **The page, and nothing else.** No toolbar, no tab strip, no margins. Move the
@@ -32,14 +34,18 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   from your history, open tabs, history and bookmarks, search suggestions, a
   calculator, commands, site keywords (`gh rust`, `yt lofi`, `w vela`), and
   "ask an AI" (`ai how do I…`, `Ctrl+E`, or `Ctrl+Enter`).
-- **Ad blocking** with [uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home),
-  loaded as an engine extension (not bundled, see below).
-- **Liquid glass, kept discreet**: dark grey, no decoration. The refraction is
-  the [liquid-glass-js](https://github.com/dashersw/liquid-glass-js) math,
-  ported from GLSL to Rust.
+- **Ad blocking** with [uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home):
+  one click in Settings installs it from its official repository and sets it to
+  its strongest mode.
+- **A quiet look**: dark grey, the Geist typeface, four sober themes, and a
+  discreet liquid glass whose refraction is the
+  [liquid-glass-js](https://github.com/dashersw/liquid-glass-js) math ported
+  from GLSL to Rust.
+- **Settings** (`Ctrl+,`): theme, glass, language, search engine, assistant,
+  ad blocking level, clearing history and site data.
 - **Keyboard first**: Orbit's shortcuts, with `Cmd` becoming `Ctrl`.
-- **Import from Zen**: spaces, Essentials, pinned tabs, tabs, icons, history
-  and bookmarks.
+- **Import from Zen**, from Settings: spaces, Essentials, pinned tabs, tabs,
+  icons, history and bookmarks.
 - **Updates**: when a newer release exists, a button appears at the bottom of
   the sidebar. Nothing is downloaded until you click it, and the download is
   checked against its SHA-256 before it replaces anything.
@@ -79,24 +85,16 @@ Your data stays in `%LOCALAPPDATA%\Vela` (session, history, WebView2 profile).
 Vela has no telemetry and no account: see [PRIVACY.md](PRIVACY.md), and
 [SECURITY.md](SECURITY.md) before relying on it.
 
-### Ad blocker
+### Ad blocker and import
 
-uBlock Origin Lite is not bundled. This downloads it from its official
-repository into Vela's data folder; Vela loads it at the next start:
+Both are in Settings (`Ctrl+,`, or the gear at the bottom of the sidebar):
+**Privacy › Ad blocker › Install** downloads uBlock Origin Lite from its
+official repository, and **Data › Import from Zen** brings your Zen spaces,
+tabs, history and bookmarks. A shield at the bottom of the sidebar lights up
+when the blocker is active.
 
-```powershell
-python tools/install_ublock.py
-```
-
-A shield at the bottom of the sidebar lights up when it is active.
-
-### Import from Zen
-
-```powershell
-python tools/import_zen.py
-```
-
-Zen can stay open. Passwords are not imported (WebView2 offers no way to).
+No ad blocker catches everything, and sites change constantly: if an ad gets
+through, the blocker's own settings (Privacy › Advanced) let you add lists.
 
 ## Shortcuts
 
@@ -113,6 +111,7 @@ Zen can stay open. Passwords are not imported (WebView2 offers no way to).
 | `Ctrl+Shift+K` | Close unpinned tabs |
 | `Alt+←/→`, `Ctrl+R`, `Ctrl+Shift+R` | Back / forward, reload, hard reload |
 | `Ctrl+E` | Ask an AI |
+| `Ctrl+,` | Settings |
 | `F11` | Full screen |
 | `Ctrl+F`, `Ctrl+P`, `Ctrl+J`, `F12`, zoom | The engine's own: find, print, downloads, DevTools |
 
@@ -130,15 +129,20 @@ also need CMake and Ninja, and download CEF (about 600 MB).
 
 ## Known limits
 
-- The interface is in English or French, following Windows (or `{"language": "en"}` in
-  `%LOCALAPPDATA%\Vela\settings.json`). A second launch on the same profile exits.
-- No extension UI yet: uBlock Origin Lite runs with its default lists; its
-  dashboard opens from the command bar ("ad blocker") or the shield in the sidebar.
-- No split view, folders, tab renaming, reader mode, downloads list, settings
-  page, private windows or default-browser registration yet.
+- No account and no sync between computers yet (planned).
+- No extension toolbar: uBlock Origin Lite is managed from Settings.
+- No split view, folders, tab renaming, reader mode, downloads list, private
+  windows or default-browser registration yet.
 - Saved passwords cannot be listed or imported (a WebView2 limit).
 - The glass refracts Vela's own backdrop, not the web page behind it.
 - gpui takes about half a second to start; going lower means patching gpui.
+- A second launch on the same profile exits.
+
+## Support
+
+Vela is a personal project. The most useful support is to try it, to
+[report a bug](https://github.com/sachag1/vela/issues/new/choose), or to tell
+me what you think of it.
 
 ## Credits
 
@@ -150,8 +154,9 @@ also need CMake and Ninja, and download CEF (about 600 MB).
 
 ## License
 
-[GPL-3.0](LICENSE), with no warranty. Third-party notices are in
-[NOTICE.md](NOTICE.md) and [THIRD-PARTY.md](THIRD-PARTY.md).
+[GPL-3.0](LICENSE), with no warranty: see the [legal notice](LEGAL.md).
+Third-party notices are in [NOTICE.md](NOTICE.md) and
+[THIRD-PARTY.md](THIRD-PARTY.md).
 
 The screenshots show third-party websites; their names, logos and content
 belong to their owners (the Wikipedia article is CC BY-SA 4.0). Vela is not

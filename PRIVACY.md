@@ -25,12 +25,16 @@ Besides loading the pages you ask for, Vela itself makes two kinds of request:
 
 - **Search suggestions.** When what you type in the command bar is not an
   address, it is sent to your search engine's suggestion service (Google by
-  default) to propose completions, as most browsers do. To turn this off, put
-  `{"suggest": ""}` in `settings.json`.
+  default) to propose completions, as most browsers do. Turn it off in
+  Settings › Search.
 - **Update check.** A few seconds after start-up, Vela asks GitHub
   (`api.github.com`) for the latest published version of this repository. No
   identifier is sent beyond what any web request carries (your IP address).
   Nothing is downloaded unless you click the update button.
+
+When you click Install or Update for the ad blocker, Vela downloads it from
+its official repository on GitHub. When you check for updates in Settings, it
+asks GitHub again.
 
 "Ask an AI" opens your question in the AI service's own page, in a tab, only
 when you choose that row.

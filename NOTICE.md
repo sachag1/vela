@@ -18,6 +18,13 @@ shader maths of liquid-glass-js (<https://github.com/dashersw/liquid-glass-js>),
 Copyright (c) 2025 Armagan Amcalar, licensed under the MIT License (its text is
 in `licenses/liquid-glass-js-MIT.txt`).
 
+## Geist
+
+The interface is set in Geist (<https://github.com/vercel/geist-font>),
+Copyright (c) Vercel, in collaboration with basement.studio, licensed under the
+SIL Open Font License 1.1 (its text is in `licenses/Geist-OFL.txt`). Three
+weights are embedded in the executable, unmodified.
+
 ## Orbit
 
 Vela is inspired by Orbit Browser by Emil (<https://github.com/emilnator/orbit>,
@@ -26,7 +33,7 @@ list of tracking parameters follow Orbit's. No Orbit source file is included.
 
 ## Rust libraries
 
-The executable is built from 445 Rust libraries under permissive licences
+The executable is built from 456 Rust libraries under permissive licences
 (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode and similar). They are listed, with
 their licences and sources, in `THIRD-PARTY.md`.
 
@@ -36,8 +43,9 @@ under Microsoft's licence for that SDK.
 ## Not bundled
 
 - Microsoft Edge WebView2 Runtime, used at run time, is Microsoft's.
-- uBlock Origin Lite (GPL-3.0) is downloaded by `tools/install_ublock.py` from
-  <https://github.com/uBlockOrigin/uBOL-home> and is not part of this repository.
+- uBlock Origin Lite (GPL-3.0) is downloaded by Vela, at the user's request,
+  from <https://github.com/uBlockOrigin/uBOL-home>. It is not part of this
+  repository or of the executable.
 - CEF, used only by the prototype in `spikes/cef`, is downloaded at build time.
 
 The icons in the interface are glyphs of the "Segoe Fluent Icons" font that

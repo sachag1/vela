@@ -63,10 +63,10 @@ pub const BUTTON: Tune = Tune {
     dim: 0.3,
     vivid: 0.0,
     veil: 0.0,
-    fill: [0.085, 0.03, 0.055],
-    rim: [0.07, 0.34, 0.16],
-    glow: 0.035,
-    shadow: [0.34, 5.0, 11.0],
+    fill: [0.05, 0.018, 0.03],
+    rim: [0.03, 0.15, 0.065],
+    glow: 0.018,
+    shadow: [0.18, 3.0, 8.0],
 };
 
 type Rgb = [f32; 3];
@@ -164,16 +164,16 @@ fn hash(x: i32, y: i32, salt: u32) -> f32 {
 }
 
 impl Scene {
-    pub fn generate(view_width: f32, view_height: f32) -> Self {
+    pub fn generate(view_width: f32, view_height: f32, palette: (u32, u32)) -> Self {
         let width = ((view_width * DENSE).ceil() as usize).max(2);
         let height = ((view_height * DENSE).ceil() as usize).max(2);
         // Un gris presque noir, neutre, un rien plus clair en haut.
-        let top = hex(0x1a1a1c);
-        let bottom = hex(0x121213);
+        let top = hex(palette.0);
+        let bottom = hex(palette.1);
         // Deux lueurs très faibles, comme une lumière rasante sur une surface
         // sombre : elles donnent au verre quelque chose à courber.
         // (centre x, centre y en fraction de la hauteur, rayon, force)
-        let glows: [(f32, f32, f32, f32); 2] = [(60.0, 0.06, 300.0, 0.05), (180.0, 0.92, 360.0, 0.028)];
+        let glows: [(f32, f32, f32, f32); 2] = [(60.0, 0.06, 300.0, 0.032), (180.0, 0.92, 360.0, 0.018)];
 
         let mut data = Vec::with_capacity(width * height);
         for iy in 0..height {
@@ -436,6 +436,8 @@ struct Key([i32; 5]);
 /// Le décor et les verres déjà calculés d'une fenêtre.
 #[derive(Default)]
 pub struct GlassLayer {
+    /// Le fond, du haut vers le bas ; (0, 0) : le gris par défaut.
+    palette: (u32, u32),
     scene: Option<Scene>,
     backdrop: Option<Arc<RenderImage>>,
     scale: f32,
@@ -445,6 +447,19 @@ pub struct GlassLayer {
 }
 
 impl GlassLayer {
+    /// Change les couleurs du fond (un thème) : le décor et tous les verres
+    /// sont à recalculer.
+    pub fn set_palette(&mut self, top: u32, bottom: u32) {
+        if self.palette == (top, bottom) {
+            return;
+        }
+        self.palette = (top, bottom);
+        self.scene = None;
+        self.stale.extend(self.backdrop.take());
+        self.stale.extend(self.glasses.drain().map(|(_, image)| image));
+        self.stale.extend(self.corners.drain().map(|(_, image)| image));
+    }
+
     /// Recalcule le décor si la fenêtre a changé de taille.
     fn ensure(&mut self, window: &mut Window) {
         let view = window.viewport_size();
@@ -457,7 +472,8 @@ impl GlassLayer {
         self.stale.extend(self.backdrop.take());
         self.stale.extend(self.glasses.drain().map(|(_, image)| image));
         self.stale.extend(self.corners.drain().map(|(_, image)| image));
-        let scene = Scene::generate(width, height);
+        let palette = if self.palette == (0, 0) { (0x1a1a1c, 0x121213) } else { self.palette };
+        let scene = Scene::generate(width, height, palette);
         self.backdrop = Some(scene.image());
         self.scene = Some(scene);
         self.scale = scale;

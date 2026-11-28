@@ -7,6 +7,8 @@
 //! barre de commande ne redimensionne donc jamais la page : on déplace
 //! seulement le bord du trou et la découpe du cadre, ce qui ne coûte rien.
 
+mod settings_view;
+
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -37,7 +39,10 @@ use windows::Win32::{
 
 use crate::{
     dev::{self, t},
-    command_bar::{self, Action, OpenTab, Row, Settings},
+    blocker,
+    command_bar::{self, Action, OpenTab, Row},
+    import_zen::Imported,
+    settings::{self, th, Settings},
     engine::{Cmd, Engine, Event, TabId},
     keys::{self, Command},
     store::{self, History, Kind, SavedSpace, SavedTab, Session},
@@ -52,13 +57,6 @@ const BAR_WIDTH: f32 = 620.0;
 const BAR_FIELD: f32 = 56.0;
 const BAR_ROW: f32 = 42.0;
 
-// Noir et gris foncé, rien de coloré.
-const TEXT: u32 = 0xececee;
-const TEXT_DIM: u32 = 0xa8a8b0;
-const TEXT_FAINT: u32 = 0xffffff59;
-const HOVER: u32 = 0xffffff14;
-const STROKE: u32 = 0xffffff14;
-const PANEL: u32 = 0x1c1c1f;
 const ICONS: &str = "Segoe Fluent Icons";
 
 // La barre latérale et le bandeau du haut. Orbit attend 90 ms au bord puis
@@ -219,6 +217,10 @@ pub struct Browser {
     window_fullscreen: bool,
     /// Les extensions chargées dans le moteur : identifiant, nom.
     extensions: Vec<(String, String)>,
+    /// La page de réglages, si elle est ouverte, et sa section.
+    panel: Option<settings_view::Section>,
+    /// Un téléchargement ou un import est en cours.
+    working: bool,
     /// Une version plus récente publiée, s'il y en a une.
     update: Option<update::Release>,
     updating: bool,
@@ -301,28 +303,7 @@ impl Browser {
             .iter()
             .filter_map(|tab| Some((tab.id, tab.icon.clone()?)))
             .collect();
-        let decoding = cx.background_spawn(async move {
-            let dir = store::data_dir();
-            files
-                .into_iter()
-                .filter_map(|(id, file)| {
-                    let icon = decode_icon(&std::fs::read(dir.join(file)).ok()?)?;
-                    Some((id, icon))
-                })
-                .collect::<Vec<_>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let icons = decoding.await;
-            let _ = this.update(cx, |this, cx| {
-                for (id, icon) in icons {
-                    if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == id) {
-                        tab.icon.get_or_insert(icon);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        Self::load_icons(files, cx);
 
         // Y a-t-il une version plus récente ? Demandé une fois, quelques
         // secondes après le démarrage, hors du fil de l'interface.
@@ -336,6 +317,20 @@ impl Browser {
             });
         })
         .detach();
+
+        let settings = Settings::load();
+        settings::set_theme(&settings.theme);
+        let glass: Rc<RefCell<GlassLayer>> = Rc::default();
+        glass.borrow_mut().set_palette(th().top, th().bottom);
+        // Le niveau du bloqueur : appliqué dès que l'extension est chargée.
+        engine.send(Cmd::ConfigureBlocker {
+            level: settings.blocker_level.clamp(2, 3),
+            lists: if settings.blocker_level >= 3 {
+                blocker::extra_lists(dev::t("fr", "en") == "fr")
+            } else {
+                Vec::new()
+            },
+        });
 
         let active = session.active;
         let tabs = session
@@ -366,8 +361,8 @@ impl Browser {
             framed: Rc::default(),
             hwnd,
             focus: cx.focus_handle(),
-            glass: Rc::default(),
-            settings: Settings::load(),
+            glass,
+            settings,
             history: History::default(),
             spaces: session.spaces,
             current_space: session.current_space,
@@ -394,12 +389,110 @@ impl Browser {
             fullscreen: false,
             window_fullscreen: false,
             extensions: Vec::new(),
+            panel: None,
+            working: false,
             update: None,
             updating: false,
             toast: None,
             dirty: false,
             ticks: 0,
             dev_actions,
+        }
+    }
+
+    /// Décode des icônes gardées sur le disque, hors du fil de l'interface.
+    fn load_icons(files: Vec<(TabId, String)>, cx: &mut Context<Self>) {
+        let decoding = cx.background_spawn(async move {
+            let dir = store::data_dir();
+            files
+                .into_iter()
+                .filter_map(|(id, file)| {
+                    let icon = decode_icon(&std::fs::read(dir.join(file)).ok()?)?;
+                    Some((id, icon))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let icons = decoding.await;
+            let _ = this.update(cx, |this, cx| {
+                for (id, icon) in icons {
+                    if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.id == id) {
+                        tab.icon.get_or_insert(icon);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Ajoute à la session ce qui vient d'un autre navigateur, sans rien
+    /// retirer de ce qui est déjà là.
+    fn merge_import(&mut self, imported: Imported, cx: &mut Context<Self>) {
+        for space in imported.spaces {
+            if !self.spaces.iter().any(|known| known.id == space.id) {
+                self.spaces.push(space);
+            }
+        }
+        let mut files = Vec::new();
+        let mut added = 0;
+        for tab in imported.tabs {
+            let known = self
+                .tabs
+                .iter()
+                .any(|other| other.home == tab.home && other.kind == tab.kind && other.space == tab.space);
+            if known {
+                continue;
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            if let Some(file) = &tab.icon {
+                files.push((id, file.clone()));
+            }
+            self.tabs.push(Tab {
+                id,
+                space: tab.space,
+                kind: tab.kind,
+                title: tab.title,
+                url: tab.url,
+                home: tab.home,
+                icon: None,
+                icon_file: tab.icon,
+                loaded: false,
+                loading: false,
+                can_back: false,
+                can_forward: false,
+            });
+            added += 1;
+        }
+        // L'espace de départ, s'il est resté vide, laisse la place aux vrais.
+        if self.spaces.len() > 1 {
+            if let Some(index) = self.spaces.iter().position(|space| space.id == "vela") {
+                if !self.tabs.iter().any(|tab| tab.space == "vela") {
+                    self.spaces.remove(index);
+                    self.current_space = self.current_space.saturating_sub(usize::from(index <= self.current_space));
+                }
+            }
+        }
+        self.current_space = self.current_space.min(self.spaces.len() - 1);
+        let visits = imported.history.len();
+        self.history.import(imported.history, imported.bookmarks);
+        self.history.save_if_dirty();
+        Self::load_icons(files, cx);
+        self.save();
+        self.say(format!(
+            "{added} {} · {visits} {}",
+            t("onglets importés", "tabs imported"),
+            t("adresses d'historique", "history entries"),
+        ));
+    }
+
+    fn close_panel(&mut self, cx: &mut Context<Self>) {
+        if self.panel.take().is_some() {
+            if let Some(id) = self.active {
+                self.engine.send(Cmd::Focus { id });
+            }
+            cx.notify();
         }
     }
 
@@ -708,6 +801,19 @@ impl Browser {
                     self.engine.send(Cmd::DevTools { id });
                 }
             }
+            Command::Settings => {
+                self.bar = None;
+                if self.panel.is_some() {
+                    self.close_panel(cx);
+                } else {
+                    self.panel = Some(settings_view::Section::Appearance);
+                    // Le clavier passe de la page à l'interface.
+                    unsafe {
+                        let _ = SetFocus(Some(HWND(self.hwnd as *mut _)));
+                    }
+                    window.focus(&self.focus);
+                }
+            }
             Command::AdBlocker => match self.ad_blocker() {
                 Some(id) => {
                     self.open(format!("chrome-extension://{id}/dashboard.html"), window, cx);
@@ -789,6 +895,7 @@ impl Browser {
                 if self.bar.is_some() {
                     self.bar = None;
                 }
+                self.panel = None;
             }
             Event::Fullscreen { on } => self.set_fullscreen(on, window),
             Event::Extension { id, name } => {
@@ -931,6 +1038,23 @@ impl Browser {
                 "space" => self.switch_space(argument.parse().unwrap_or(0), window, cx),
                 "close" => self.run(Command::CloseTab, window, cx),
                 "update" => self.start_update(cx),
+                "settings" => {
+                    self.panel = Some(match argument {
+                        "search" => settings_view::Section::Search,
+                        "privacy" => settings_view::Section::Privacy,
+                        "data" => settings_view::Section::Data,
+                        "account" => settings_view::Section::Account,
+                        "about" => settings_view::Section::About,
+                        _ => settings_view::Section::Appearance,
+                    });
+                }
+                "theme" => {
+                    self.settings.theme = argument.to_string();
+                    settings::set_theme(argument);
+                    self.glass.borrow_mut().set_palette(th().top, th().bottom);
+                }
+                "install-blocker" => self.install_blocker(cx),
+                "import-zen" => self.import_from_zen(cx),
                 _ => {}
             }
             cx.notify();
@@ -1043,7 +1167,7 @@ impl Browser {
         // l'interface, jamais pour une adresse.
         let query = typed.trim().to_string();
         if query.len() >= 2 && store::as_address(&query).is_none() && !query.starts_with("ai ") {
-            let template = self.settings.suggest.clone();
+            let template = self.settings.suggest_template().to_string();
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
                 executor.timer(Duration::from_millis(80)).await;
@@ -1126,6 +1250,9 @@ impl Browser {
                 }
                 _ => {}
             }
+        }
+        if self.panel.is_some() && key == "escape" {
+            return self.close_panel(cx);
         }
         if let Some(command) = keys::command_for(modifiers.control, modifiers.shift, modifiers.alt, key) {
             if self.bar.is_some() {
@@ -1243,10 +1370,10 @@ impl Browser {
             .rounded(px(8.))
             .font_family(ICONS)
             .text_size(px(13.))
-            .text_color(if enabled { rgb(TEXT_DIM) } else { rgba(TEXT_FAINT) })
+            .text_color(if enabled { rgb(th().dim) } else { rgba(th().faint) })
             .when(enabled, |button| {
                 button
-                    .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
+                    .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.run(command, window, cx)))
             })
@@ -1274,14 +1401,26 @@ impl Browser {
                     .rounded(px(size_px / 3.))
                     .bg(rgba(0xffffff1f))
                     .text_size(px(size_px * 0.6))
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(th().text))
                     .child(letter)
                     .into_any_element()
             }
         }
     }
 
-    fn glass_under(&self, radius: f32, slide: f32) -> impl IntoElement {
+    /// La matière d'une pastille, sous son texte : le verre, ou un simple
+    /// aplat de la même forme si le verre est coupé dans les réglages.
+    fn glass_under(&self, radius: f32, slide: f32) -> gpui::AnyElement {
+        if !self.settings.glass {
+            return div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(px(radius))
+                .bg(rgba(0xffffff14))
+                .into_any_element();
+        }
         let layer = self.glass.clone();
         canvas(
             |_bounds, _window, _cx| {},
@@ -1295,6 +1434,7 @@ impl Browser {
         .top_0()
         .left_0()
         .size_full()
+        .into_any_element()
     }
 
     fn tab_row(&self, tab: &Tab, slide: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1309,9 +1449,9 @@ impl Browser {
             .flex_none()
             .rounded(px(ROW_HEIGHT / 2.))
             .cursor_pointer()
-            .text_color(if active || tab.loaded { rgb(TEXT) } else { rgb(TEXT_DIM) })
+            .text_color(if active || tab.loaded { rgb(th().text) } else { rgb(th().dim) })
             .when(active, |row| row.child(self.glass_under(ROW_HEIGHT / 2., slide)))
-            .when(!active, |row| row.hover(|style| style.bg(rgba(HOVER))))
+            .when(!active, |row| row.hover(|style| style.bg(rgba(th().hover))))
             .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
             .child(
                 div()
@@ -1336,10 +1476,10 @@ impl Browser {
                                 .rounded(px(6.))
                                 .font_family(ICONS)
                                 .text_size(px(9.))
-                                .text_color(rgb(TEXT_DIM))
+                                .text_color(rgb(th().dim))
                                 .invisible()
                                 .group_hover(group.clone(), |style| style.visible())
-                                .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
+                                .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.close(id, window, cx);
@@ -1378,7 +1518,7 @@ impl Browser {
                         div()
                             .font_family(ICONS)
                             .text_size(px(12.))
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(rgb(th().dim))
                             .child(command_bar::ICON_SEARCH),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(host)),
@@ -1446,13 +1586,13 @@ impl Browser {
             .gap(px(10.))
             .rounded(px(ROW_HEIGHT / 2.))
             .cursor_pointer()
-            .text_color(rgb(TEXT_DIM))
-            .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
+            .text_color(rgb(th().dim))
+            .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
             .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTab, window, cx)))
             .child(div().w(px(16.)).font_family(ICONS).text_size(px(12.)).child("\u{E710}"))
             .child(t("Nouvel onglet", "New Tab"))
             .child(div().flex_1())
-            .child(div().pr(px(12.)).text_size(px(11.)).text_color(rgba(TEXT_FAINT)).child("Ctrl+T"));
+            .child(div().pr(px(12.)).text_size(px(11.)).text_color(rgba(th().faint)).child("Ctrl+T"));
 
         // Les espaces, en bas.
         let mut switcher = div().flex().gap(px(4.)).flex_none();
@@ -1468,9 +1608,9 @@ impl Browser {
                     .rounded(px(14.))
                     .cursor_pointer()
                     .text_size(px(11.))
-                    .text_color(if current { rgb(TEXT) } else { rgb(TEXT_DIM) })
+                    .text_color(if current { rgb(th().text) } else { rgb(th().dim) })
                     .when(current, |pill| pill.bg(rgba(0xffffff1c)))
-                    .when(!current, |pill| pill.hover(|style| style.bg(rgba(HOVER))))
+                    .when(!current, |pill| pill.hover(|style| style.bg(rgba(th().hover))))
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_space(index, window, cx)))
                     .child(item.name.clone()),
             );
@@ -1501,7 +1641,7 @@ impl Browser {
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgba(TEXT_FAINT))
+                                .text_color(rgba(th().faint))
                                 .child(format!("v{}", release.version)),
                         ),
                 )
@@ -1541,7 +1681,7 @@ impl Browser {
             .child(address)
             .child(essentials)
             .child(pinned)
-            .child(div().h(px(1.)).mx(px(6.)).flex_none().bg(rgba(STROKE)))
+            .child(div().h(px(1.)).mx(px(6.)).flex_none().bg(rgba(th().stroke)))
             .child(new_tab)
             .child(normal)
             .children(update_button)
@@ -1552,6 +1692,7 @@ impl Browser {
                     .items_center()
                     .child(switcher)
                     .child(div().flex_1())
+                    .child(self.icon_button("settings", "\u{E713}", true, Command::Settings, cx))
                     // Le bloqueur de publicité : allumé quand il est chargé.
                     .child(self.icon_button("shield", "\u{EA18}", blocking, Command::AdBlocker, cx)),
             )
@@ -1590,7 +1731,7 @@ impl Browser {
                             .flex_none()
                             .font_family(ICONS)
                             .text_size(px(14.))
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(rgb(th().dim))
                             .child(row.icon),
                     )
                     .child(div().flex_shrink().min_w_0().truncate().text_size(px(14.)).child(row.title.clone()))
@@ -1601,7 +1742,7 @@ impl Browser {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.))
-                                .text_color(rgba(TEXT_FAINT))
+                                .text_color(rgba(th().faint))
                                 .child(row.detail.clone()),
                         )
                     })
@@ -1611,7 +1752,7 @@ impl Browser {
                             div()
                                 .flex_none()
                                 .text_size(px(11.))
-                                .text_color(if selected { rgb(TEXT_DIM) } else { rgba(TEXT_FAINT) })
+                                .text_color(if selected { rgb(th().dim) } else { rgba(th().faint) })
                                 .child(row.hint.clone()),
                         )
                     }),
@@ -1625,9 +1766,9 @@ impl Browser {
             .w(bounds.size.width)
             .h(bounds.size.height)
             .rounded(px(16.))
-            .bg(rgb(PANEL))
+            .bg(rgb(th().panel))
             .border_1()
-            .border_color(rgba(STROKE))
+            .border_color(rgba(th().stroke))
             .shadow_lg()
             .overflow_hidden()
             .flex()
@@ -1645,13 +1786,13 @@ impl Browser {
                         div()
                             .font_family(ICONS)
                             .text_size(px(15.))
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(rgb(th().dim))
                             .child(command_bar::ICON_SEARCH),
                     )
                     .child(div().flex_1().min_w_0().child(self.input.clone())),
             )
             .when(!bar.rows.is_empty(), |panel| {
-                panel.child(div().h(px(1.)).mx(px(12.)).mb(px(8.)).flex_none().bg(rgba(STROKE))).child(list)
+                panel.child(div().h(px(1.)).mx(px(12.)).mb(px(8.)).flex_none().bg(rgba(th().stroke))).child(list)
             })
     }
 }
@@ -1694,6 +1835,7 @@ impl Render for Browser {
         });
 
         let bar_bounds = self.bar.as_ref().map(|bar| Self::bar_bounds(view, bar.rows.len()));
+        let panel_bounds = self.panel.map(|_| Self::panel_bounds(view));
 
         // Le cadre natif suit : placement, découpes à gauche et en haut,
         // découpe de la barre de commande.
@@ -1702,7 +1844,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -1767,9 +1909,9 @@ impl Render for Browser {
             .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(th().text))
             .text_size(px(13.))
-            .font_family("Segoe UI")
+            .font_family("Geist")
             .child(placement)
             .child(backdrop);
 
@@ -1791,8 +1933,8 @@ impl Render for Browser {
                         .justify_center()
                         .font_family(ICONS)
                         .text_size(px(10.))
-                        .text_color(rgb(TEXT_DIM))
-                        .hover(|style| style.bg(rgba(HOVER)).text_color(rgb(TEXT)))
+                        .text_color(rgb(th().dim))
+                        .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
                         .on_click(cx.listener(move |this, _, _window, _cx| this.window_button(button)))
                         .child(glyph)
                 };
@@ -1823,7 +1965,7 @@ impl Render for Browser {
                                 .flex()
                                 .items_center()
                                 .border_b_1()
-                                .border_color(rgba(STROKE))
+                                .border_color(rgba(th().stroke))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1838,7 +1980,7 @@ impl Render for Browser {
                                                 .min_w_0()
                                                 .truncate()
                                                 .text_size(px(12.))
-                                                .text_color(rgb(TEXT_DIM))
+                                                .text_color(rgb(th().dim))
                                                 .child(title),
                                         ),
                                 )
@@ -1859,7 +2001,7 @@ impl Render for Browser {
                         .h(px(height))
                         .overflow_hidden()
                         .border_r_1()
-                        .border_color(rgba(STROKE))
+                        .border_color(rgba(th().stroke))
                         .child(
                             div()
                                 .absolute()
@@ -1888,7 +2030,7 @@ impl Render for Browser {
                         .items_center()
                         .justify_center()
                         .text_size(px(15.))
-                        .text_color(rgb(TEXT_DIM))
+                        .text_color(rgb(th().dim))
                         .child(message),
                 );
             }
@@ -1896,6 +2038,10 @@ impl Render for Browser {
 
         if let (Some(bar), Some(bounds)) = (&self.bar, bar_bounds) {
             root = root.child(self.command_bar(bar, bounds, cx));
+        }
+
+        if let (Some(section), Some(bounds)) = (self.panel, panel_bounds) {
+            root = root.child(self.settings_panel(section, bounds, cx));
         }
 
         if let Some((text, _)) = &self.toast {
@@ -1914,9 +2060,9 @@ impl Render for Browser {
                             .flex()
                             .items_center()
                             .rounded(px(17.))
-                            .bg(rgb(PANEL))
+                            .bg(rgb(th().panel))
                             .border_1()
-                            .border_color(rgba(STROKE))
+                            .border_color(rgba(th().stroke))
                             .shadow_lg()
                             .child(text.clone()),
                     ),

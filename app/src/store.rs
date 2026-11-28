@@ -197,6 +197,33 @@ impl History {
         }
     }
 
+    /// Ajoute ce qui vient d'un autre navigateur.
+    pub fn import(&mut self, history: Vec<(String, String, u32, u64)>, bookmarks: Vec<(String, String)>) {
+        for (url, title, visits, last) in history {
+            if !self.by_url.contains_key(&url) {
+                self.insert(Visit::new(url, title, visits, last, false));
+            }
+        }
+        for (url, title) in bookmarks {
+            match self.by_url.get(&url) {
+                Some(&index) => self.visits[index].bookmark = true,
+                // (une date : sans elle, un favori ne serait pas gardé sur le disque)
+                None => self.insert(Visit::new(url, title, 1, now(), true)),
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Oublie tout l'historique, sur le disque aussi.
+    pub fn clear(&mut self) {
+        self.visits.clear();
+        self.by_url.clear();
+        let dir = data_dir();
+        let _ = fs::remove_file(dir.join("history.tsv"));
+        let _ = fs::remove_file(dir.join("bookmarks.tsv"));
+        self.dirty = false;
+    }
+
     /// Note une visite (ou seulement le titre d'une page déjà notée).
     pub fn record(&mut self, url: &str, title: &str, counts: bool) {
         if !url.starts_with("http") {

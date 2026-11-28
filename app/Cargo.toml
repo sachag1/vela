@@ -41,6 +41,10 @@ unicode-segmentation = "1"
 ureq = "2"
 # L'empreinte du fichier d'une mise à jour, avant de l'installer.
 sha2 = "0.10"
+# L'import depuis Zen lit sa base (places.sqlite).
+rusqlite = { version = "0.32", features = ["bundled"] }
+# Le bloqueur de publicité arrive en archive.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 # Compile vela.rc (l'icône) dans l'exécutable.

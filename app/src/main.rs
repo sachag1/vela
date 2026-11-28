@@ -5,11 +5,14 @@
 //! (près d'une demi-seconde à lui seul). Voir `engine.rs`.
 #![windows_subsystem = "windows"]
 
+mod blocker;
 mod browser;
 mod command_bar;
 mod dev;
 mod engine;
+mod import_zen;
 mod keys;
+mod settings;
 mod store;
 mod text_input;
 mod update;
@@ -74,7 +77,9 @@ fn main() {
         }
         mutex
     };
-    dev::set_language(command_bar::Settings::load().language.as_deref());
+    let settings = settings::Settings::load();
+    dev::set_language(settings.language.as_deref());
+    settings::set_theme(&settings.theme);
     let session = Session::load();
 
     let mut arguments = Vec::new();
@@ -107,6 +112,15 @@ fn main() {
     let application = Application::new();
     mark("gpui prêt");
     application.run(move |cx: &mut App| {
+        // La police de Vela, incorporée : la même allure sur tous les PC.
+        let fonts: [&'static [u8]; 3] = [
+            include_bytes!("../assets/fonts/Geist-Regular.ttf"),
+            include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+            include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+        ];
+        let _ = cx
+            .text_system()
+            .add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect());
         text_input::bind_keys(cx);
         let options = window_options(cx);
         cx.open_window(options, |window, cx| {

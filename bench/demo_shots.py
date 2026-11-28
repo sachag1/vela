@@ -95,11 +95,15 @@ def main():
     if extensions.exists():
         shutil.copytree(extensions, DATA / "Extensions")
     (DATA / "session.json").write_text(json.dumps(session(8)), encoding="utf-8")
+    # Les captures du README sont en anglais.
+    (DATA / "settings.json").write_text(json.dumps({"language": "en"}), encoding="utf-8")
     # Un premier passage ouvre chaque onglet, pour que Vela relève son icône.
     run(None, "select:0;select:1;select:2;select:3;select:4;select:5;select:6;select:8;select:9;select:7", 22)
     run("page.png", "", 7)
     run("sidebar.png", "peek;top", 7)
     run("command-bar.png", "bar;type:vela", 8)
+    run("settings.png", "settings", 7)
+    run("settings-privacy.png", "settings:privacy", 7)
     shutil.rmtree(DATA, ignore_errors=True)
 
 

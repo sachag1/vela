@@ -31,6 +31,7 @@ use webview2_com::{
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
     FaviconChangedEventHandler, FocusChangedEventHandler, GetFaviconCompletedHandler,
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler,
@@ -60,6 +61,7 @@ pub type TabId = u64;
 
 const WM_COMMANDS: u32 = WM_APP + 1;
 const WM_EXTENSIONS: u32 = WM_APP + 2;
+const WM_SERVICE_DONE: u32 = WM_APP + 3;
 
 pub enum Cmd {
     /// La fenêtre de l'interface existe : y glisser le cadre de page.
@@ -79,6 +81,13 @@ pub enum Cmd {
     Reload { id: TabId, hard: bool },
     Focus { id: TabId },
     DevTools { id: TabId },
+    /// Le dossier des extensions a changé : relire ce que le profil a chargé.
+    SyncExtensions,
+    /// Règle le bloqueur : son niveau (2 standard, 3 maximal) et des listes
+    /// à ajouter aux siennes.
+    ConfigureBlocker { level: u8, lists: Vec<String> },
+    /// Efface cookies, cache et données des sites.
+    ClearData,
 }
 
 pub enum Event {
@@ -149,6 +158,11 @@ struct State {
     extensions: RefCell<Option<ICoreWebView2Profile7>>,
     extension_tries: Cell<u32>,
     thread: u32,
+    /// L'identifiant du bloqueur une fois chargé, et le réglage demandé.
+    blocker: RefCell<Option<String>>,
+    blocker_config: RefCell<Option<(u8, Vec<String>)>>,
+    /// La page cachée qui sert à régler le bloqueur, le temps de le faire.
+    service: RefCell<Option<ICoreWebView2Controller>>,
     size: Cell<(i32, i32)>,
     shown: Cell<Option<TabId>>,
 }
@@ -178,6 +192,9 @@ fn run(
         extensions: RefCell::new(None),
         extension_tries: Cell::new(0),
         thread: unsafe { GetCurrentThreadId() },
+        blocker: RefCell::new(None),
+        blocker_config: RefCell::new(None),
+        service: RefCell::new(None),
         size: Cell::new((0, 0)),
         shown: Cell::new(None),
     });
@@ -192,6 +209,10 @@ fn run(
                 }
             } else if message.hwnd.0.is_null() && message.message == WM_EXTENSIONS {
                 state.clone().sync_extensions();
+            } else if message.hwnd.0.is_null() && message.message == WM_SERVICE_DONE {
+                if let Some(service) = state.service.borrow_mut().take() {
+                    let _ = service.Close();
+                }
             } else {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -307,6 +328,30 @@ impl State {
             Cmd::DevTools { id } => self.with(id, |tab| unsafe {
                 let _ = tab.webview.OpenDevToolsWindow();
             }),
+            Cmd::SyncExtensions => {
+                self.extension_tries.set(0);
+                self.sync_extensions();
+            }
+            Cmd::ConfigureBlocker { level, lists } => {
+                *self.blocker_config.borrow_mut() = Some((level, lists));
+                self.configure_blocker();
+            }
+            Cmd::ClearData => {
+                let profile = self
+                    .extensions
+                    .borrow()
+                    .as_ref()
+                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>().ok());
+                if let Some(profile) = profile {
+                    let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|result| {
+                        mark(&format!("données de navigation effacées : {result:?}"));
+                        Ok(())
+                    }));
+                    unsafe {
+                        let _ = profile.ClearBrowsingDataAll(&handler);
+                    }
+                }
+            }
         }
     }
 
@@ -689,10 +734,7 @@ impl State {
                 .find_map(|id| installed.iter().find(|(installed_id, _)| installed_id == id));
             if let Some((id, name)) = present {
                 mark(&format!("extension présente : {name}"));
-                self.emit(Event::Extension {
-                    id: id.clone(),
-                    name: name.clone(),
-                });
+                self.clone().extension_ready(id.clone(), name.clone());
                 continue;
             }
 
@@ -715,7 +757,7 @@ impl State {
                                 .collect();
                             lines.push(format!("{key}{id}"));
                             let _ = std::fs::write(&ledger, lines.join("\n") + "\n");
-                            state.emit(Event::Extension { id, name });
+                            state.clone().extension_ready(id, name);
                         }
                         (result, _) => {
                             mark(&format!("ECHEC extension {folder_name} : {result:?}"));
@@ -731,6 +773,84 @@ impl State {
                 mark(&format!("ECHEC ajout d'extension : {error}"));
                 self.retry_extensions();
             }
+        }
+    }
+
+    fn extension_ready(self: Rc<Self>, id: String, name: String) {
+        if name.to_lowercase().contains("ublock") {
+            *self.blocker.borrow_mut() = Some(id.clone());
+            self.clone().configure_blocker();
+        }
+        self.emit(Event::Extension { id, name });
+    }
+
+    /// Règle le bloqueur comme demandé, dès que lui et le réglage sont là.
+    ///
+    /// uBlock Origin Lite n'offre pas d'interface de programmation pour ça :
+    /// on ouvre sa page d'options dans une page cachée, et on y envoie les
+    /// messages qu'elle envoie elle-même quand on y clique.
+    fn configure_blocker(self: Rc<Self>) {
+        let Some(id) = self.blocker.borrow().clone() else {
+            return;
+        };
+        let Some((level, lists)) = self.blocker_config.borrow().clone() else {
+            return;
+        };
+        let Some(environment) = self.environment.borrow().clone() else {
+            return;
+        };
+        let state = self.clone();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller| {
+                result?;
+                let controller = controller.ok_or(windows::core::Error::from(E_POINTER))?;
+                let webview = unsafe { controller.CoreWebView2()? };
+                unsafe { controller.SetIsVisible(false)? };
+                let script = crate::blocker::configure_script(level, &lists);
+                let parameters = serde_json::json!({
+                    "expression": script,
+                    "awaitPromise": true,
+                    "returnByValue": true,
+                })
+                .to_string();
+                let done = state.clone();
+                let mut token = 0i64;
+                unsafe {
+                    webview.add_NavigationCompleted(
+                        &NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
+                            let Some(webview) = webview else { return Ok(()) };
+                            let done = done.clone();
+                            let finished = CallDevToolsProtocolMethodCompletedHandler::create(
+                                Box::new(move |result, json| {
+                                    let answer: String = json.chars().take(200).collect();
+                                    mark(&format!("bloqueur réglé : {result:?} {answer}"));
+                                    // La page cachée ne peut pas être fermée d'ici, depuis
+                                    // son propre rappel : la boucle de messages s'en charge.
+                                    unsafe {
+                                        let _ = PostThreadMessageW(done.thread, WM_SERVICE_DONE, WPARAM(0), LPARAM(0));
+                                    }
+                                    Ok(())
+                                }),
+                            );
+                            webview.CallDevToolsProtocolMethod(
+                                &HSTRING::from("Runtime.evaluate"),
+                                &HSTRING::from(parameters.as_str()),
+                                &finished,
+                            )
+                        })),
+                        &mut token,
+                    )?;
+                    webview.Navigate(&HSTRING::from(format!(
+                        "chrome-extension://{id}/dashboard.html"
+                    )))?;
+                }
+                *state.service.borrow_mut() = Some(controller);
+                Ok(())
+            },
+        ));
+        let parent = HWND(self.frame.hwnd() as *mut _);
+        if let Err(error) = unsafe { environment.CreateCoreWebView2Controller(parent, &handler) } {
+            mark(&format!("ECHEC réglage du bloqueur : {error}"));
         }
     }
 

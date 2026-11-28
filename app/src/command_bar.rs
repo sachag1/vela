@@ -4,14 +4,11 @@
 //! entre adresse et recherche, mêmes mots-clés, même calculatrice, même ordre
 //! des lignes. En plus : une ligne « Demander à l'IA », qu'Orbit n'a pas.
 
-use std::fs;
-
-use serde::Deserialize;
-
 use crate::{
     dev::t,
     engine::TabId,
     keys::{Command, PALETTE},
+    settings::{Settings, KEYWORDS},
     store::{self, History},
 };
 
@@ -43,64 +40,6 @@ pub struct Row {
     pub action: Action,
     /// Ouvre toujours un nouvel onglet, même depuis la barre d'adresse.
     pub new_tab: bool,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct Target {
-    pub name: String,
-    /// `%s` y est remplacé par ce qui est cherché.
-    pub url: String,
-}
-
-/// Les réglages lus dans `settings.json` (tous facultatifs).
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    pub search: Target,
-    /// Adresse des suggestions du moteur (format OpenSearch), ou vide.
-    pub suggest: String,
-    pub ai: Target,
-    /// « gh rust » : un mot-clé, puis ce qu'on cherche sur ce site.
-    pub keywords: Vec<(String, Target)>,
-    /// « fr » ou « en » ; sans ce réglage, la langue de Windows.
-    pub language: Option<String>,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        let target = |name: &str, url: &str| Target {
-            name: name.into(),
-            url: url.into(),
-        };
-        Self {
-            search: target("Google", "https://www.google.com/search?q=%s"),
-            suggest: "https://suggestqueries.google.com/complete/search?client=chrome&q=%s".into(),
-            ai: target("Claude", "https://claude.ai/new?q=%s"),
-            keywords: vec![
-                ("gh".into(), target("GitHub", "https://github.com/search?q=%s")),
-                ("yt".into(), target("YouTube", "https://www.youtube.com/results?search_query=%s")),
-                ("w".into(), target("Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s")),
-            ],
-            language: None,
-        }
-    }
-}
-
-impl Settings {
-    pub fn load() -> Self {
-        fs::read(store::data_dir().join("settings.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn search_url(&self, query: &str) -> String {
-        self.search.url.replace("%s", &store::encode(query))
-    }
-
-    pub fn ai_url(&self, query: &str) -> String {
-        self.ai.url.replace("%s", &store::encode(query))
-    }
 }
 
 pub struct OpenTab<'a> {
@@ -154,14 +93,14 @@ pub fn rows(
 
     if let Some((keyword, rest)) = query.split_once(' ') {
         let rest = rest.trim();
-        if let Some((_, target)) = settings.keywords.iter().find(|(name, _)| name == keyword) {
+        if let Some((_, name, url)) = KEYWORDS.iter().find(|(name, _, _)| *name == keyword) {
             if !rest.is_empty() {
                 rows.push(Row {
                     icon: ICON_SEARCH,
                     title: rest.to_string(),
                     detail: String::new(),
-                    hint: format!("{} {}", t("Chercher sur", "Search"), target.name),
-                    action: Action::Go(target.url.replace("%s", &store::encode(rest))),
+                    hint: format!("{} {}", t("Chercher sur", "Search"), name),
+                    action: Action::Go(url.replace("%s", &store::encode(rest))),
                     new_tab: false,
                 });
             }
@@ -183,7 +122,7 @@ pub fn rows(
         icon: ICON_SEARCH,
         title: query.to_string(),
         detail: String::new(),
-        hint: format!("{} {}", t("Chercher sur", "Search"), settings.search.name),
+        hint: format!("{} {}", t("Chercher sur", "Search"), settings.engine().name),
         action: Action::Go(settings.search_url(query)),
         new_tab: false,
     });
@@ -285,7 +224,7 @@ pub fn ai_row(question: &str, settings: &Settings) -> Row {
         icon: ICON_AI,
         title: question.to_string(),
         detail: String::new(),
-        hint: format!("{} {}", t("Demander à", "Ask"), settings.ai.name),
+        hint: format!("{} {}", t("Demander à", "Ask"), settings.ai().name),
         action: Action::Go(settings.ai_url(question)),
         new_tab: true,
     }

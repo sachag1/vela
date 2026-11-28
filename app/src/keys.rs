@@ -33,6 +33,7 @@ pub enum Command {
     AskAi,
     DevTools,
     AdBlocker,
+    Settings,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -65,6 +66,7 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, true, false, "r") | (true, false, false, "f5") => HardReload,
         (false, false, false, "f11") => Fullscreen,
         (true, false, false, "e") => AskAi,
+        (true, false, false, ",") => Settings,
         _ => return None,
     })
 }
@@ -94,6 +96,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x74 => "f5",
         0x75 => "f6",
         0x7A => "f11",
+        0xBC => ",",
         0xDB => "[",
         0xDD => "]",
         _ => return None,
@@ -120,4 +123,5 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Fullscreen, "Plein écran", "Full Screen", "F11"),
     (Command::DevTools, "Outils de développement", "Developer Tools", "F12"),
     (Command::AdBlocker, "Réglages du bloqueur de publicité", "Ad Blocker Settings", ""),
+    (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];

@@ -1,0 +1,244 @@
+//! Les réglages de Vela, gardés dans `settings.json`, et les thèmes.
+
+use std::{
+    fs,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::store;
+
+/// Un thème : toujours sombre, sobre, sans couleur vive. Seuls changent la
+/// teinte du fond et sa profondeur.
+pub struct Theme {
+    pub id: &'static str,
+    pub french: &'static str,
+    pub english: &'static str,
+    /// Le fond de l'interface, du haut vers le bas.
+    pub top: u32,
+    pub bottom: u32,
+    /// Les panneaux posés par-dessus la page (barre de commande, réglages).
+    pub panel: u32,
+    pub text: u32,
+    pub dim: u32,
+    pub faint: u32,  // avec transparence
+    pub hover: u32,  // avec transparence
+    pub stroke: u32, // avec transparence
+}
+
+pub static THEMES: [Theme; 4] = [
+    Theme {
+        id: "graphite",
+        french: "Graphite",
+        english: "Graphite",
+        top: 0x1a1a1c,
+        bottom: 0x121213,
+        panel: 0x1c1c1f,
+        text: 0xececee,
+        dim: 0xa8a8b0,
+        faint: 0xffffff59,
+        hover: 0xffffff14,
+        stroke: 0xffffff14,
+    },
+    Theme {
+        id: "noir",
+        french: "Noir",
+        english: "Black",
+        top: 0x0b0b0c,
+        bottom: 0x050505,
+        panel: 0x101011,
+        text: 0xe8e8ea,
+        dim: 0x9a9aa2,
+        faint: 0xffffff52,
+        hover: 0xffffff12,
+        stroke: 0xffffff12,
+    },
+    Theme {
+        id: "ardoise",
+        french: "Ardoise",
+        english: "Slate",
+        top: 0x1a1d22,
+        bottom: 0x111317,
+        panel: 0x1b1e24,
+        text: 0xe9ecf0,
+        dim: 0xa3aab5,
+        faint: 0xffffff59,
+        hover: 0xffffff14,
+        stroke: 0xffffff14,
+    },
+    Theme {
+        id: "moka",
+        french: "Moka",
+        english: "Mocha",
+        top: 0x1e1b19,
+        bottom: 0x141211,
+        panel: 0x201d1b,
+        text: 0xefebe7,
+        dim: 0xb0a8a0,
+        faint: 0xffffff59,
+        hover: 0xffffff14,
+        stroke: 0xffffff14,
+    },
+];
+
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
+
+/// Le thème en cours.
+pub fn th() -> &'static Theme {
+    &THEMES[CURRENT.load(Ordering::Relaxed)]
+}
+
+pub fn set_theme(id: &str) {
+    let index = THEMES.iter().position(|theme| theme.id == id).unwrap_or(0);
+    CURRENT.store(index, Ordering::Relaxed);
+}
+
+/// Un moteur de recherche ou un assistant : identifiant, nom, adresse où `%s`
+/// est ce qu'on cherche, adresse des suggestions (ou rien).
+pub struct Service {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub url: &'static str,
+    pub suggest: &'static str,
+}
+
+pub static SEARCH_ENGINES: [Service; 4] = [
+    Service {
+        id: "google",
+        name: "Google",
+        url: "https://www.google.com/search?q=%s",
+        suggest: "https://suggestqueries.google.com/complete/search?client=chrome&q=%s",
+    },
+    Service {
+        id: "duckduckgo",
+        name: "DuckDuckGo",
+        url: "https://duckduckgo.com/?q=%s",
+        suggest: "https://duckduckgo.com/ac/?type=list&q=%s",
+    },
+    Service {
+        id: "bing",
+        name: "Bing",
+        url: "https://www.bing.com/search?q=%s",
+        suggest: "https://www.bing.com/osjson.aspx?query=%s",
+    },
+    Service {
+        id: "brave",
+        name: "Brave",
+        url: "https://search.brave.com/search?q=%s",
+        suggest: "https://search.brave.com/api/suggest?q=%s",
+    },
+];
+
+pub static ASSISTANTS: [Service; 4] = [
+    Service {
+        id: "claude",
+        name: "Claude",
+        url: "https://claude.ai/new?q=%s",
+        suggest: "",
+    },
+    Service {
+        id: "chatgpt",
+        name: "ChatGPT",
+        url: "https://chatgpt.com/?q=%s",
+        suggest: "",
+    },
+    Service {
+        id: "perplexity",
+        name: "Perplexity",
+        url: "https://www.perplexity.ai/search?q=%s",
+        suggest: "",
+    },
+    Service {
+        id: "mistral",
+        name: "Le Chat",
+        url: "https://chat.mistral.ai/chat?q=%s",
+        suggest: "",
+    },
+];
+
+/// « gh rust » : un mot-clé, puis ce qu'on cherche sur ce site.
+pub static KEYWORDS: [(&str, &str, &str); 3] = [
+    ("gh", "GitHub", "https://github.com/search?q=%s"),
+    ("yt", "YouTube", "https://www.youtube.com/results?search_query=%s"),
+    ("w", "Wikipedia", "https://en.wikipedia.org/w/index.php?search=%s"),
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: String,
+    /// Le verre liquide sur les pastilles ; sinon un aplat discret.
+    pub glass: bool,
+    /// « fr » ou « en » ; sans ce réglage, la langue de Windows.
+    pub language: Option<String>,
+    pub search: String,
+    /// Proposer des recherches pendant la frappe (envoie ce qui est tapé au
+    /// moteur de recherche).
+    pub suggestions: bool,
+    pub assistant: String,
+    /// Le bloqueur de publicité : 2 = standard, 3 = maximal.
+    pub blocker_level: u8,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "graphite".into(),
+            glass: true,
+            language: None,
+            search: "google".into(),
+            suggestions: true,
+            assistant: "claude".into(),
+            blocker_level: 3,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        fs::read(store::data_dir().join("settings.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let dir = store::data_dir();
+        let _ = fs::create_dir_all(&dir);
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            let _ = fs::write(dir.join("settings.json"), json);
+        }
+    }
+
+    pub fn engine(&self) -> &'static Service {
+        SEARCH_ENGINES
+            .iter()
+            .find(|engine| engine.id == self.search)
+            .unwrap_or(&SEARCH_ENGINES[0])
+    }
+
+    pub fn ai(&self) -> &'static Service {
+        ASSISTANTS
+            .iter()
+            .find(|assistant| assistant.id == self.assistant)
+            .unwrap_or(&ASSISTANTS[0])
+    }
+
+    pub fn search_url(&self, query: &str) -> String {
+        self.engine().url.replace("%s", &store::encode(query))
+    }
+
+    pub fn ai_url(&self, query: &str) -> String {
+        self.ai().url.replace("%s", &store::encode(query))
+    }
+
+    /// L'adresse des suggestions, ou rien si elles sont coupées.
+    pub fn suggest_template(&self) -> &'static str {
+        if self.suggestions {
+            self.engine().suggest
+        } else {
+            ""
+        }
+    }
+}
