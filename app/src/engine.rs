@@ -21,6 +21,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::mpsc,
+    time::{Duration, Instant},
 };
 
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
@@ -33,6 +34,7 @@ use webview2_com::{
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler,
     WindowCloseRequestedEventHandler,
@@ -48,8 +50,9 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
             WindowsAndMessaging::{
-                DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage,
-                MSG, PM_NOREMOVE, WM_APP, WM_USER,
+                DispatchMessageW, EnumWindows, GetClassNameW, GetMessageW, GetWindowThreadProcessId,
+                IsWindowVisible, PeekMessageW, PostMessageW, PostThreadMessageW, ShowWindow,
+                TranslateMessage, MSG, PM_NOREMOVE, SW_HIDE, WM_APP, WM_CLOSE, WM_USER,
             },
         },
     },
@@ -86,11 +89,23 @@ pub enum Cmd {
     Sleep { id: TabId },
     /// Le dossier des extensions a changé : relire ce que le profil a chargé.
     SyncExtensions,
+    /// Active ou désactive une extension du profil.
+    ExtensionEnable { id: String, on: bool },
+    /// Retire une extension du profil (son dossier est à supprimer à part).
+    ExtensionRemove { id: String },
     /// Règle le bloqueur : son niveau (2 standard, 3 maximal) et des listes
     /// à ajouter aux siennes.
     ConfigureBlocker { level: u8, lists: Vec<String> },
     /// Efface cookies, cache et données des sites.
     ClearData,
+}
+
+/// Une extension chargée dans le profil.
+#[derive(Clone)]
+pub struct ExtensionState {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
 }
 
 pub enum Event {
@@ -110,8 +125,8 @@ pub enum Event {
     /// La page a pris le focus (un clic dedans).
     PageFocused,
     Fullscreen { on: bool },
-    /// Une extension est chargée dans le profil (le bloqueur de publicité).
-    Extension { id: String, name: String },
+    /// Les extensions du profil et leur état, après chaque changement.
+    Extensions(Vec<ExtensionState>),
     /// Une page est arrivée à l'adresse de retour d'une connexion au compte.
     SignedIn { id: TabId, url: String },
 }
@@ -357,6 +372,37 @@ impl State {
                 self.extension_tries.set(0);
                 self.sync_extensions();
             }
+            Cmd::ExtensionEnable { id, on } => self.clone().with_extension(id.clone(), move |state, extension| {
+                let handler = BrowserExtensionEnableCompletedHandler::create(Box::new(move |result| {
+                    mark(&format!("extension {id} : {} ({result:?})", if on { "activée" } else { "désactivée" }));
+                    state.publish_extensions();
+                    Ok(())
+                }));
+                if let Err(error) = unsafe { extension.Enable(on, &handler) } {
+                    mark(&format!("ECHEC activation d'extension : {error}"));
+                }
+            }),
+            Cmd::ExtensionRemove { id } => self.clone().with_extension(id.clone(), move |state, extension| {
+                // Le moteur ouvre parfois la « page d'adieu » de l'extension dans
+                // une fenêtre à lui, hors de Vela : on la referme aussitôt.
+                let mut process = 0u32;
+                if let Some(tab) = state.tabs.borrow().values().next() {
+                    let _ = unsafe { tab.webview.BrowserProcessId(&mut process) };
+                }
+                if process != 0 {
+                    close_stray_windows(process);
+                }
+                let handler = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |result| {
+                    mark(&format!("extension {id} : retirée ({result:?})"));
+                    // Sans cette ligne, le registre la ferait recharger au prochain démarrage.
+                    forget_in_ledger(&state.profile.join("vela-extensions.txt"), &id);
+                    state.publish_extensions();
+                    Ok(())
+                }));
+                if let Err(error) = unsafe { extension.Remove(&handler) } {
+                    mark(&format!("ECHEC retrait d'extension : {error}"));
+                }
+            }),
             Cmd::ConfigureBlocker { level, lists } => {
                 *self.blocker_config.borrow_mut() = Some((level, lists));
                 self.configure_blocker();
@@ -719,6 +765,91 @@ fn read_stream(stream: IStream) -> Option<Vec<u8>> {
 // retirer (dossier modifié, profil refait). À chaque démarrage, on demande
 // donc au profil ce qu'il a réellement, et on ajoute ce qui manque. Un ajout
 // qui échoue est retenté, et tout est écrit dans le journal.
+fn extension_objects(list: &ICoreWebView2BrowserExtensionList) -> Vec<ICoreWebView2BrowserExtension> {
+    let mut count = 0u32;
+    unsafe {
+        let _ = list.Count(&mut count);
+        (0..count).filter_map(|index| list.GetValueAtIndex(index).ok()).collect()
+    }
+}
+
+fn read_extensions(list: &ICoreWebView2BrowserExtensionList) -> Vec<ExtensionState> {
+    extension_objects(list)
+        .into_iter()
+        .map(|extension| {
+            let mut enabled = BOOL::default();
+            unsafe {
+                let _ = extension.IsEnabled(&mut enabled);
+            }
+            ExtensionState {
+                id: pwstr(|value| unsafe { extension.Id(value) }),
+                name: pwstr(|value| unsafe { extension.Name(value) }),
+                enabled: enabled.as_bool(),
+            }
+        })
+        .collect()
+}
+
+/// Les fenêtres visibles de premier niveau que le processus du navigateur
+/// possède. Les pages de Vela n'en sont pas : elles vivent dans son cadre.
+fn browser_windows(process: u32) -> Vec<isize> {
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
+        let (process, found) = unsafe { &mut *(data.0 as *mut (u32, Vec<isize>)) };
+        let mut owner = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == *process && IsWindowVisible(hwnd).as_bool() {
+                let mut class = [0u16; 64];
+                let length = GetClassNameW(hwnd, &mut class).max(0) as usize;
+                if String::from_utf16_lossy(&class[..length]) == "Chrome_WidgetWin_1" {
+                    found.push(hwnd.0 as isize);
+                }
+            }
+        }
+        BOOL(1)
+    }
+    let mut data = (process, Vec::new());
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut data as *mut _ as isize));
+    }
+    data.1
+}
+
+/// Pendant quelques secondes, referme toute nouvelle fenêtre que le
+/// navigateur ouvrirait de lui-même (la page d'adieu d'une extension qu'on
+/// retire) : rien ne doit surgir hors de Vela.
+fn close_stray_windows(process: u32) {
+    let before = browser_windows(process);
+    std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < end {
+            for window in browser_windows(process) {
+                if !before.contains(&window) {
+                    unsafe {
+                        let hwnd = HWND(window as *mut _);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                    mark("moteur : fenêtre ouverte par une extension refermée");
+                }
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    });
+}
+
+/// Enlève du registre les lignes d'une extension (`dossier<TAB>version<TAB>id`).
+fn forget_in_ledger(ledger: &std::path::Path, id: &str) {
+    let suffix = format!("\t{id}");
+    let kept: Vec<String> = std::fs::read_to_string(ledger)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.ends_with(suffix.as_str()))
+        .map(str::to_string)
+        .collect();
+    let _ = std::fs::write(ledger, kept.iter().map(|line| format!("{line}\n")).collect::<String>());
+}
+
 impl State {
     fn extensions_folder(&self) -> Option<PathBuf> {
         crate::dev::var("VELA_EXTENSIONS_DIR")
@@ -735,20 +866,10 @@ impl State {
             move |result, list| {
                 let mut installed = Vec::new();
                 if let (Ok(()), Some(list)) = (result, list) {
-                    let mut count = 0u32;
-                    unsafe {
-                        let _ = list.Count(&mut count);
-                        for index in 0..count {
-                            if let Ok(extension) = list.GetValueAtIndex(index) {
-                                installed.push((
-                                    pwstr(|value| extension.Id(value)),
-                                    pwstr(|value| extension.Name(value)),
-                                ));
-                            }
-                        }
-                    }
+                    installed = read_extensions(&list);
                 }
-                state.clone().add_missing_extensions(installed);
+                state.emit(Event::Extensions(installed.clone()));
+                state.clone().add_missing_extensions(installed.into_iter().map(|e| (e.id, e.name)).collect());
                 Ok(())
             },
         ));
@@ -836,7 +957,50 @@ impl State {
             *self.blocker.borrow_mut() = Some(id.clone());
             self.clone().configure_blocker();
         }
-        self.emit(Event::Extension { id, name });
+        self.publish_extensions();
+    }
+
+    /// Relit le profil et dit à l'interface ce qu'il a, avec l'état de chaque extension.
+    fn publish_extensions(self: Rc<Self>) {
+        let Some(profile) = self.extensions.borrow().clone() else {
+            return;
+        };
+        let state = self.clone();
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |result, list| {
+            if let (Ok(()), Some(list)) = (result, list) {
+                state.emit(Event::Extensions(read_extensions(&list)));
+            }
+            Ok(())
+        }));
+        if let Err(error) = unsafe { profile.GetBrowserExtensions(&handler) } {
+            mark(&format!("ECHEC liste des extensions : {error}"));
+        }
+    }
+
+    /// Retrouve une extension du profil par son identifiant et lui applique `action`.
+    fn with_extension(
+        self: Rc<Self>,
+        id: String,
+        action: impl FnOnce(Rc<Self>, ICoreWebView2BrowserExtension) + 'static,
+    ) {
+        let Some(profile) = self.extensions.borrow().clone() else {
+            return;
+        };
+        let state = self.clone();
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |result, list| {
+            let found = match (result, list) {
+                (Ok(()), Some(list)) => extension_objects(&list).into_iter().find(|extension| pwstr(|value| unsafe { extension.Id(value) }) == id),
+                _ => None,
+            };
+            match found {
+                Some(extension) => action(state, extension),
+                None => mark(&format!("extension {id} : introuvable dans le profil")),
+            }
+            Ok(())
+        }));
+        if let Err(error) = unsafe { profile.GetBrowserExtensions(&handler) } {
+            mark(&format!("ECHEC liste des extensions : {error}"));
+        }
     }
 
     /// Règle le bloqueur comme demandé, dès que lui et le réglage sont là.

@@ -41,7 +41,9 @@ Besides loading the pages you ask for, Vela itself makes two kinds of request:
   Nothing is downloaded unless you click the update button.
 
 When you click Install or Update for the ad blocker, Vela downloads it from
-its official repository on GitHub. When you check for updates in Settings, it
+its official repository on GitHub. When you install an extension from
+Settings › Extensions, Vela downloads it from Google's servers (the Chrome
+Web Store), only when you ask. When you check for updates in Settings, it
 asks GitHub again.
 
 "Ask an AI" opens your question in the AI service's own page, in a tab, only

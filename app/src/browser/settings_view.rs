@@ -22,15 +22,17 @@ pub enum Section {
     Appearance,
     Search,
     Privacy,
+    Extensions,
     Data,
     Account,
     About,
 }
 
-const SECTIONS: [(Section, &str, &str, &str); 6] = [
+const SECTIONS: [(Section, &str, &str, &str); 7] = [
     (Section::Appearance, "\u{E790}", "Apparence", "Appearance"),
     (Section::Search, "\u{E721}", "Recherche", "Search"),
     (Section::Privacy, "\u{EA18}", "Confidentialité", "Privacy"),
+    (Section::Extensions, "\u{EA86}", "Extensions", "Extensions"),
     (Section::Data, "\u{E8B7}", "Données", "Data"),
     (Section::Account, "\u{E77B}", "Compte", "Account"),
     (Section::About, "\u{E946}", "À propos", "About"),
@@ -85,7 +87,7 @@ impl Browser {
     }
 
     /// Une ligne de réglage : son nom, ce qu'il fait, et de quoi le changer.
-    pub(super) fn setting(title: &'static str, detail: impl Into<SharedString>, controls: Vec<AnyElement>) -> AnyElement {
+    pub(super) fn setting(title: impl Into<SharedString>, detail: impl Into<SharedString>, controls: Vec<AnyElement>) -> AnyElement {
         div()
             .py(px(14.))
             .flex()
@@ -100,7 +102,7 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(div().text_size(px(13.)).child(title))
+                    .child(div().text_size(px(13.)).child(title.into()))
                     .child(div().text_size(px(12.)).text_color(rgb(th().dim)).child(detail.into())),
             )
             .child(div().flex().flex_none().flex_wrap().justify_end().gap(px(6.)).max_w(px(330.)).children(controls))
@@ -114,7 +116,7 @@ impl Browser {
         ]
     }
 
-    fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
         self.open(url.to_string(), window, cx);
     }
@@ -406,6 +408,7 @@ impl Browser {
                 ));
                 rows
             }
+            Section::Extensions => self.extension_rows(cx),
             Section::Account => self.account_rows(cx),
             Section::About => vec![
                 Self::setting(

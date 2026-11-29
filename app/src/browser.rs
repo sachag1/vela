@@ -8,6 +8,7 @@
 //! seulement le bord du trou et la découpe du cadre, ce qui ne coûte rien.
 
 mod account_view;
+mod extensions_view;
 mod settings_view;
 
 use std::{
@@ -45,7 +46,7 @@ use crate::{
     default_browser,
     import::Imported,
     settings::{self, th, Settings},
-    engine::{Cmd, Engine, Event, TabId},
+    engine::{Cmd, Engine, Event, ExtensionState, TabId},
     keys::{self, Command},
     store::{self, History, Kind, SavedSpace, SavedTab, Session},
     text_input::{InputChanged, TextInput},
@@ -228,8 +229,10 @@ pub struct Browser {
     bar: Option<Bar>,
     fullscreen: bool,
     window_fullscreen: bool,
-    /// Les extensions chargées dans le moteur : identifiant, nom.
-    extensions: Vec<(String, String)>,
+    /// Les extensions chargées dans le moteur, avec leur état.
+    extensions: Vec<ExtensionState>,
+    /// La section Extensions des réglages.
+    extensions_panel: extensions_view::ExtensionsState,
     /// La page de réglages, si elle est ouverte, et sa section.
     panel: Option<settings_view::Section>,
     /// Un téléchargement ou un import est en cours.
@@ -402,6 +405,7 @@ impl Browser {
             .unwrap_or_default();
 
         let account = account_view::AccountState::new(cx);
+        let extensions_panel = extensions_view::ExtensionsState::new(cx);
 
         Self {
             engine,
@@ -439,6 +443,7 @@ impl Browser {
             fullscreen: false,
             window_fullscreen: false,
             extensions: Vec::new(),
+            extensions_panel,
             panel: None,
             working: false,
             update: None,
@@ -958,11 +963,7 @@ impl Browser {
                 self.panel = None;
             }
             Event::Fullscreen { on } => self.set_fullscreen(on, window),
-            Event::Extension { id, name } => {
-                if !self.extensions.iter().any(|(known, _)| *known == id) {
-                    self.extensions.push((id, name));
-                }
-            }
+            Event::Extensions(list) => self.extensions = list,
             Event::SignedIn { id, url } => self.finish_oauth(id, url, window, cx),
         }
         cx.notify();
@@ -1096,6 +1097,7 @@ impl Browser {
             self.history.save_if_dirty();
         }
         self.account_tick(cx);
+        self.extensions_tick(cx);
 
         // Un lien ouvert depuis Windows, ou un second lancement de Vela.
         while let Ok(url) = self.urls.try_recv() {
@@ -1148,6 +1150,7 @@ impl Browser {
                     self.panel = Some(match argument {
                         "search" => settings_view::Section::Search,
                         "privacy" => settings_view::Section::Privacy,
+                        "extensions" => settings_view::Section::Extensions,
                         "data" => settings_view::Section::Data,
                         "account" => settings_view::Section::Account,
                         "about" => settings_view::Section::About,
@@ -1161,6 +1164,7 @@ impl Browser {
                     self.settings.save();
                 }
                 "install-blocker" => self.install_blocker(cx),
+                "ext-install" | "ext-off" | "ext-on" | "ext-remove" => self.extensions_dev_action(name, argument, cx),
                 "pin" => self.run(Command::TogglePin, window, cx),
                 "sign-in-test" | "sync" | "sign-out" | "first-sync" | "delete-account" | "oauth-test" => self.account_dev_action(name, cx),
                 "import" => {
@@ -1371,6 +1375,9 @@ impl Browser {
         if self.panel == Some(settings_view::Section::Account) && key == "enter" {
             return self.account_enter(window, cx);
         }
+        if self.panel == Some(settings_view::Section::Extensions) && key == "enter" {
+            return self.extensions_enter(cx);
+        }
         if let Some(command) = keys::command_for(modifiers.control, modifiers.shift, modifiers.alt, key) {
             if self.bar.is_some() {
                 self.bar = None;
@@ -1398,8 +1405,8 @@ impl Browser {
     fn ad_blocker(&self) -> Option<String> {
         self.extensions
             .iter()
-            .find(|(_, name)| name.to_lowercase().contains("ublock"))
-            .map(|(id, _)| id.clone())
+            .find(|extension| extension.enabled && extension.name.to_lowercase().contains("ublock"))
+            .map(|extension| extension.id.clone())
     }
 
     /// Télécharge la version publiée, se remplace par elle et redémarre.

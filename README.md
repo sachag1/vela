@@ -39,6 +39,10 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
 - **Ad blocking** with [uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home):
   one click in Settings installs it from its official repository and sets it to
   its strongest mode.
+- **Extensions** from the Chrome Web Store: paste a link in Settings › Extensions
+  and Vela downloads it, keeps its Store identity, and loads it. Turn each one
+  on or off, open its window or options page in a tab, or remove it. Only the
+  recent format (Manifest V3) is loaded, and Vela does not vet them.
 - **A quiet look**: dark grey, the Geist typeface, four sober themes, and a
   discreet liquid glass whose refraction is the
   [liquid-glass-js](https://github.com/dashersw/liquid-glass-js) math ported
@@ -143,7 +147,8 @@ also need CMake and Ninja, and download CEF (about 600 MB).
 
 - The account syncs spaces, pinned tabs and settings only, and its sign-in
   methods are being opened one at a time.
-- No extension toolbar: uBlock Origin Lite is managed from Settings.
+- No extension toolbar: extensions are managed from Settings › Extensions, and
+  their window opens in a tab ("Open"). Manifest V2 extensions do not load.
 - No split view, folders, tab renaming, reader mode, downloads list, private
   windows or default-browser registration yet.
 - Saved passwords cannot be listed or imported (a WebView2 limit).

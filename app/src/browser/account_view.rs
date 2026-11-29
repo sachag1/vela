@@ -467,7 +467,7 @@ impl Browser {
     }
 
     /// Le clavier passe de la page à ce champ.
-    fn focus_field(&self, field: &Entity<TextInput>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_field(&self, field: &Entity<TextInput>, window: &mut Window, cx: &mut Context<Self>) {
         unsafe {
             let _ = SetFocus(Some(HWND(self.hwnd as *mut _)));
         }
@@ -516,7 +516,7 @@ impl Browser {
 
     // ---------- réglages ----------
 
-    fn field(&self, id: &'static str, input: &Entity<TextInput>, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn field(&self, id: &'static str, input: &Entity<TextInput>, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let target = input.clone();
         div()
             .id(id)

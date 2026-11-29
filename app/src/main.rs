@@ -12,6 +12,7 @@ mod command_bar;
 mod default_browser;
 mod dev;
 mod engine;
+mod extensions;
 mod import;
 mod instance;
 mod keys;

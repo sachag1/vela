@@ -101,7 +101,7 @@ pub fn install() -> Result<String, String> {
     Ok(version)
 }
 
-fn unzip(bytes: &[u8], into: &Path) -> Result<(), String> {
+pub(crate) fn unzip(bytes: &[u8], into: &Path) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;

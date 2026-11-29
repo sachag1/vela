@@ -171,6 +171,31 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   Il faut activer « Allow anonymous sign-ins » le temps de l'essai, puis le
   recouper et supprimer les comptes d'essai.
 
+## Extensions du Chrome Web Store
+
+- `app/src/extensions.rs` : lit les dossiers de `<données>/Extensions`
+  (manifeste, noms `__MSG_…__`), reconnaît un lien du Store, télécharge le CRX
+  (`clients2.google.com/service/update2/crx`), le décompresse dans
+  `<id>.nouveau` puis le met en place sous `<id>`. Il retire `_metadata` (le
+  moteur refuse une extension décompressée qui en contient), refuse le
+  Manifest V2 et ajoute au manifeste la `key` du CRX : l'en-tête CRX3 est un
+  message protobuf, on garde la clé publique dont le SHA-256 (16 premiers
+  octets) vaut le `crx_id`. Sans `key`, l'identifiant serait tiré du chemin.
+- Moteur : `Cmd::ExtensionEnable` / `ExtensionRemove` retrouvent l'extension
+  par son `Id()` ; `Event::Extensions` donne l'état (activée ou non) après
+  chaque synchronisation ou changement. Un retrait enlève aussi la ligne du
+  registre `vela-extensions.txt`. Rien ne marche tant qu'aucune page n'est
+  créée : le profil n'est connu qu'avec la première.
+- L'état activé ou désactivé est gardé par le moteur, même après un retrait
+  du dossier sans passer par lui : une extension réinstallée peut revenir
+  désactivée. Une extension désactivée ne s'ouvre pas dans un onglet
+  (`ERR_BLOCKED_BY_CLIENT`).
+- Retirer Dark Reader a fait apparaître une fenêtre Chromium à part, hors de
+  Vela (sans doute sa page de désinstallation) : à traiter si on le confirme.
+- Essais : `ext-install:<lien ou id>`, `ext-off:<id>`, `ext-on:<id>`,
+  `ext-remove:<id>`, `settings:extensions`. Prévoir des actions de remplissage
+  entre elles : le chargement de l'extension prend une dizaine de secondes.
+
 ## Navigateur par défaut et liens venus de Windows
 
 - `app/src/default_browser.rs` inscrit Vela parmi les navigateurs (registre,
