@@ -427,6 +427,7 @@ section[id] { scroll-margin-top: 4.5rem; }
   #arrival-film .film__still { object-position: 50% 50%; }
   .arrival__shade { background: linear-gradient(to top, oklch(0.1 0.03 262 / 0.92) 10%, oklch(0.1 0.03 262 / 0.55) 26%, transparent 40%), linear-gradient(to bottom, oklch(0.1 0.03 262 / 0.45), transparent 16%); }
   .arrival__down { display: none; }
+  .film__video { display: none; }   /* image fixe seulement : le film est cadré en largeur */
   /* Sur téléphone l'image est en hauteur : le nom se place dans le ciel,
      entre la lune et les mâts, et le reste sous le navire. */
   .arrival__text { left: var(--gutter); right: var(--gutter); top: 0; bottom: clamp(1.1rem, 3.5vh, 2.25rem); max-width: none; display: flex; flex-direction: column; justify-content: flex-end; }
