@@ -5,13 +5,7 @@
 //! d'administrateur), puis ouvre la page des réglages de Windows où c'est à
 //! la personne de confirmer. Rien n'est inscrit tant qu'on ne le demande pas.
 
-use windows::{
-    core::{w, HSTRING},
-    Win32::UI::{
-        Shell::{SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST},
-        WindowsAndMessaging::SW_SHOWNORMAL,
-    },
-};
+use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows_registry::{Key, CURRENT_USER};
 
 /// Le nom sous lequel Vela s'inscrit, et celui de son type de document.
@@ -77,10 +71,12 @@ pub fn register() -> Result<(), String> {
         set(&files, extension, PROG_ID)?;
     }
     set(&create("RegisteredApplications")?, NAME, &format!("{}\\{client}\\Capabilities", root()))?;
-
-    // Windows relit la liste des programmes.
-    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
     Ok(())
+}
+
+/// Dit à Windows de relire la liste des programmes.
+pub fn announce() {
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
 /// Vela est-il déjà inscrit parmi les navigateurs ?
@@ -118,9 +114,11 @@ pub fn is_default() -> bool {
 
 /// Ouvre la page de Windows où choisir le navigateur par défaut, sur Vela
 /// quand Windows sait le faire (Windows 11).
+///
+/// Par l'Explorateur, lancé sans l'attendre : l'appel direct à Windows
+/// (`ShellExecute`) peut ne jamais revenir, et figeait toute l'interface.
 pub fn open_windows_settings() {
-    let page = HSTRING::from(format!("ms-settings:defaultapps?registeredAppUser={NAME}"));
-    unsafe {
-        ShellExecuteW(None, w!("open"), &page, None, None, SW_SHOWNORMAL);
-    }
+    let _ = std::process::Command::new("explorer.exe")
+        .arg(format!("ms-settings:defaultapps?registeredAppUser={NAME}"))
+        .spawn();
 }

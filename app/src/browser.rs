@@ -69,6 +69,13 @@ const EDGE_ZONE: f32 = 16.0; // pixels du bord gauche qui font venir la barre
 /// L'écart entre deux recherches de mise à jour, tant que Vela reste ouvert.
 const UPDATE_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 const EDGE_DELAY: Duration = Duration::from_millis(30);
+/// La barre de chargement, tout en haut de la page : fine, et elle avance
+/// vite puis de plus en plus lentement tant que la page n'a pas fini.
+const LOAD_HEIGHT: f32 = 2.0;
+const LOAD_RUN: (f32, [f32; 4]) = (14.0, [0.05, 0.75, 0.1, 1.0]);
+const LOAD_END: (f32, [f32; 4]) = (0.22, [0.16, 1.0, 0.3, 1.0]);
+const LOAD_IN: (f32, [f32; 4]) = (0.10, [0.0, 0.0, 1.0, 1.0]);
+const LOAD_OUT: (f32, [f32; 4]) = (0.50, [0.7, 0.0, 0.84, 0.0]);
 const AWAY_MARGIN: f32 = 24.0; // au-delà de sa largeur, elle repart
 const AWAY_DELAY: Duration = Duration::from_millis(80);
 const PEEK_IN: (f32, [f32; 4]) = (0.13, [0.16, 0.9, 0.2, 1.0]);
@@ -228,6 +235,12 @@ pub struct Browser {
     /// Une version plus récente publiée, s'il y en a une.
     update: Option<update::Release>,
     updating: bool,
+    /// La barre de chargement : son avancement, son opacité, et pour quel
+    /// onglet (et quel état) elle a été réglée.
+    load: Anim,
+    load_alpha: Anim,
+    load_tab: Option<TabId>,
+    load_on: bool,
     toast: Option<(SharedString, Instant)>,
     /// Le compte Vela et sa synchronisation.
     account: account_view::AccountState,
@@ -426,6 +439,10 @@ impl Browser {
             working: false,
             update: None,
             updating: false,
+            load: Anim::at(0.0),
+            load_alpha: Anim::at(0.0),
+            load_tab: None,
+            load_on: false,
             toast: None,
             dirty: false,
             ticks: 0,
@@ -1038,6 +1055,31 @@ impl Browser {
             }
         }
 
+        // La barre de chargement suit l'onglet affiché.
+        let loading = self.active_tab().is_some_and(|tab| tab.loading);
+        if self.active != self.load_tab {
+            // Un autre onglet : sa barre apparaît déjà en route, ou pas du tout.
+            self.load_tab = self.active;
+            self.load_on = loading;
+            self.load = Anim::at(if loading { 0.3 } else { 0.0 });
+            self.load_alpha = Anim::at(if loading { 1.0 } else { 0.0 });
+            if loading {
+                self.load.go(0.9, LOAD_RUN);
+            }
+            cx.notify();
+        } else if loading != self.load_on {
+            self.load_on = loading;
+            if loading {
+                self.load = Anim::at(0.0);
+                self.load.go(0.9, LOAD_RUN);
+                self.load_alpha.go(1.0, LOAD_IN);
+            } else {
+                self.load.go(1.0, LOAD_END);
+                self.load_alpha.go(0.0, LOAD_OUT);
+            }
+            cx.notify();
+        }
+
         if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(1600)) {
             self.toast = None;
             cx.notify();
@@ -1095,7 +1137,7 @@ impl Browser {
                 "space" => self.switch_space(argument.parse().unwrap_or(0), window, cx),
                 "close" => self.run(Command::CloseTab, window, cx),
                 "update" => self.start_update(cx),
-                "make-default" => self.make_default(),
+                "make-default" => self.make_default(cx),
                 "settings" => {
                     self.panel = Some(match argument {
                         "search" => settings_view::Section::Search,
@@ -1375,16 +1417,31 @@ impl Browser {
 
     /// Inscrit Vela parmi les navigateurs et ouvre la page de Windows où le
     /// choisir : Windows ne laisse aucun programme le faire à sa place.
-    pub(crate) fn make_default(&mut self) {
-        match default_browser::register() {
-            Ok(()) => {
-                if !vela_shell::dev_background() {
-                    default_browser::open_windows_settings();
-                }
-                self.say(t("Choisissez Vela dans la fenêtre de Windows qui s'ouvre", "Choose Vela in the Windows page that opens"));
+    ///
+    /// Tout se passe hors du fil de l'interface : aucun de ces appels à
+    /// Windows ne doit pouvoir figer la fenêtre.
+    pub(crate) fn make_default(&mut self, cx: &mut Context<Self>) {
+        self.say(t("Choisissez Vela dans la fenêtre de Windows qui s'ouvre", "Choose Vela in the Windows page that opens"));
+        let quiet = vela_shell::dev_background();
+        let working = cx.background_spawn(async move {
+            default_browser::register()?;
+            if !quiet {
+                default_browser::open_windows_settings();
             }
-            Err(error) => self.say(format!("{} : {error}", t("Inscription impossible", "Could not register"))),
-        }
+            default_browser::announce();
+            Ok::<(), String>(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = working.await;
+            mark(&format!("navigateur par défaut : inscription {result:?}"));
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.say(format!("{} : {error}", t("Inscription impossible", "Could not register")));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn start_update(&mut self, cx: &mut Context<Self>) {
@@ -1758,7 +1815,7 @@ impl Browser {
                 .flex_none()
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _window, cx| {
-                    this.make_default();
+                    this.make_default(cx);
                     cx.notify();
                 }))
                 .child(self.glass_under(ROW_HEIGHT / 2., slide))
@@ -1959,7 +2016,8 @@ impl Render for Browser {
         let (width, height) = (f32::from(view.width), f32::from(view.height));
         let scale = window.scale_factor();
 
-        if !self.peek.done() || !self.top.done() {
+        let load_alpha = self.load_alpha.value();
+        if !self.peek.done() || !self.top.done() || !self.load.done() || !self.load_alpha.done() {
             window.request_animation_frame();
         }
         let chrome = !self.fullscreen;
@@ -1976,7 +2034,9 @@ impl Render for Browser {
         let page_left = if chrome && self.docked { SIDEBAR_WIDTH } else { 0.0 };
         let page = Bounds::new(point(px(page_left), px(0.)), size(px(width - page_left), px(height)));
         let hole_left = if chrome && !self.docked { reveal * SIDEBAR_WIDTH } else { page_left };
-        let hole_top = if chrome { top_reveal * TOP_HEIGHT } else { 0.0 };
+        // Pendant un chargement, la page laisse deux pixels à sa barre.
+        let load_visible = chrome && page_visible && load_alpha > 0.01;
+        let hole_top = if chrome { (top_reveal * TOP_HEIGHT).max(if load_visible { LOAD_HEIGHT } else { 0.0 }) } else { 0.0 };
         let hole = page_visible.then(|| {
             Bounds::new(
                 point(px(hole_left), px(hole_top)),
@@ -2184,6 +2244,21 @@ impl Render for Browser {
                         .child(message),
                 );
             }
+        }
+
+        if load_visible {
+            let track = width - hole_left;
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(hole_left))
+                    .w(px(track * self.load.value()))
+                    .h(px(LOAD_HEIGHT))
+                    .rounded_r(px(LOAD_HEIGHT / 2.))
+                    .bg(rgb(th().text))
+                    .opacity(load_alpha * 0.55),
+            );
         }
 
         if let (Some(bar), Some(bounds)) = (&self.bar, bar_bounds) {

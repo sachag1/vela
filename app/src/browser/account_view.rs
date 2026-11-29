@@ -642,7 +642,11 @@ impl Browser {
                 ),
                 Some(email) => Self::setting(
                     t("Code reçu", "Code received"),
-                    format!("{} {email}.", t("Saisissez le code envoyé à", "Type the code sent to")),
+                    format!(
+                        "{} {email}. {}",
+                        t("Saisissez le code envoyé à", "Type the code sent to"),
+                        t("Rien reçu ? Regardez dans vos indésirables.", "Nothing yet? Look in your spam folder."),
+                    ),
                     vec![
                         self.field("account-code", &self.account.code, 110.0, cx),
                         self.pill("verify-code", t("Valider", "Confirm"), true, cx, |this, _, cx| this.verify_code(cx)),

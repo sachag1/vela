@@ -415,7 +415,7 @@ impl Browser {
                     if self.is_default {
                         vec![self.pill("is-default", t("Vela est le navigateur par défaut", "Vela is the default browser"), true, cx, |_, _, _| {})]
                     } else {
-                        vec![self.pill("make-default", t("Définir par défaut", "Make default"), false, cx, |this, _, _| this.make_default())]
+                        vec![self.pill("make-default", t("Définir par défaut", "Make default"), false, cx, |this, _, cx| this.make_default(cx))]
                     },
                 ),
                 Self::setting(
