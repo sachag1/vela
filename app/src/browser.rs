@@ -68,6 +68,8 @@ const TICK: Duration = Duration::from_millis(16); // une image à 60 Hz
 const EDGE_ZONE: f32 = 16.0; // pixels du bord gauche qui font venir la barre
 /// L'écart entre deux recherches de mise à jour, tant que Vela reste ouvert.
 const UPDATE_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
+/// Après ce temps sans être regardé, un onglet est mis en pause.
+const SLEEP_AFTER: Duration = Duration::from_secs(10 * 60);
 const EDGE_DELAY: Duration = Duration::from_millis(30);
 /// La barre de chargement, tout en haut de la page : fine, et elle avance
 /// vite puis de plus en plus lentement tant que la page n'a pas fini.
@@ -241,6 +243,8 @@ pub struct Browser {
     load_alpha: Anim,
     load_tab: Option<TabId>,
     load_on: bool,
+    /// Depuis quand chaque onglet chargé n'est plus celui qu'on regarde.
+    unseen: HashMap<TabId, Instant>,
     toast: Option<(SharedString, Instant)>,
     /// Le compte Vela et sa synchronisation.
     account: account_view::AccountState,
@@ -443,6 +447,7 @@ impl Browser {
             load_alpha: Anim::at(0.0),
             load_tab: None,
             load_on: false,
+            unseen: HashMap::new(),
             toast: None,
             dirty: false,
             ticks: 0,
@@ -1102,6 +1107,7 @@ impl Browser {
             self.come_forward();
         }
         if self.ticks % 300 == 0 {
+            self.sleep_idle_tabs();
             let is_default = default_browser::is_default();
             if is_default != self.is_default {
                 self.is_default = is_default;
@@ -1397,6 +1403,34 @@ impl Browser {
     }
 
     /// Télécharge la version publiée, se remplace par elle et redémarre.
+    /// Met en pause les onglets chargés qu'on n'a pas regardés depuis un
+    /// moment : leurs scripts s'arrêtent et le moteur reprend leur mémoire.
+    /// Ils repartent d'eux-mêmes dès qu'on y revient.
+    fn sleep_idle_tabs(&mut self) {
+        // (`VELA_SLEEP_AFTER` : le délai en secondes, pour les essais)
+        let after = dev::var("VELA_SLEEP_AFTER")
+            .and_then(|seconds| seconds.parse().ok())
+            .map_or(SLEEP_AFTER, Duration::from_secs);
+        let active = self.active;
+        let loaded: Vec<TabId> = self.tabs.iter().filter(|tab| tab.loaded).map(|tab| tab.id).collect();
+        self.unseen.retain(|id, _| loaded.contains(id) && Some(*id) != active);
+        if !self.settings.sleep_tabs {
+            return;
+        }
+        for id in loaded {
+            if Some(id) == active {
+                continue;
+            }
+            let since = self.unseen.entry(id).or_insert_with(Instant::now);
+            if since.elapsed() >= after {
+                // (redemandé à chaque délai : une page qui jouait du son
+                // a pu se taire entre-temps)
+                *since = Instant::now();
+                self.engine.send(Cmd::Sleep { id });
+            }
+        }
+    }
+
     /// Passe devant les autres fenêtres (un lien vient d'être ouvert ici).
     fn come_forward(&self) {
         if vela_shell::dev_background() {
@@ -1622,7 +1656,10 @@ impl Browser {
                     .gap(px(10.))
                     .child(Self::favicon(tab, 16.))
                     .child(div().flex_1().min_w_0().truncate().child(tab.title.clone()))
-                    .when(tab.loaded, |row| {
+                    // La croix : sur tout onglet ordinaire, même pas encore
+                    // chargé ; sur un onglet épinglé, seulement s'il est
+                    // chargé (elle le décharge, elle ne le retire pas).
+                    .when(tab.loaded || tab.kind == Kind::Normal, |row| {
                         row.child(
                             div()
                                 .id(("close", id as usize))

@@ -182,6 +182,8 @@ pub struct Settings {
     /// Proposer, dans le panneau latéral, de faire de Vela le navigateur par
     /// défaut. Éteint dès qu'on écarte la proposition.
     pub default_prompt: bool,
+    /// Mettre en pause les onglets qu'on ne regarde plus, pour la mémoire.
+    pub sleep_tabs: bool,
 }
 
 impl Default for Settings {
@@ -195,6 +197,7 @@ impl Default for Settings {
             assistant: "claude".into(),
             blocker_level: 3,
             default_prompt: true,
+            sleep_tabs: true,
         }
     }
 }

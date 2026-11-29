@@ -260,6 +260,17 @@ impl Browser {
                             }),
                         ],
                     ),
+                    Self::setting(
+                        t("Onglets en veille", "Sleeping tabs"),
+                        t(
+                            "Un onglet que vous ne regardez plus depuis dix minutes se met en pause et rend sa mémoire. Il reprend dès que vous y revenez ; un onglet qui joue du son ne s'endort pas.",
+                            "A tab you have not looked at for ten minutes pauses and gives its memory back. It resumes as soon as you return; a tab playing sound never sleeps.",
+                        ),
+                        self.on_off("sleep-tabs", self.settings.sleep_tabs, cx, |this, on| {
+                            this.settings.sleep_tabs = on;
+                            this.settings.save();
+                        }),
+                    ),
                     Self::setting(t("Langue", "Language"), t("La langue de l'interface de Vela.", "The language of Vela's interface."), languages),
                 ]
             }

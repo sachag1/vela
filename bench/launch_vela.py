@@ -21,7 +21,8 @@ import bench
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUT = HERE / "out"
-EXE = ROOT / "target" / "release" / "vela.exe"
+# (`VELA_EXE` : mesurer un autre exécutable, par exemple une variante de compilation)
+EXE = Path(os.environ.get("VELA_EXE") or ROOT / "target" / "release" / "vela.exe")
 RUNS = 7
 
 

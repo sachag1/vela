@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -28,3 +28,13 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
+
+# Les versions publiées : `cargo build --profile dist -p vela`. Plus long à
+# compiler, mais le fichier pèse près d'un tiers de moins et démarre aussi
+# vite (mesuré avec bench/start_compare.py ; `opt-level = "s"` descendait à
+# 10 Mo mais démarrait nettement moins vite).
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

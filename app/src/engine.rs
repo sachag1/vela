@@ -31,7 +31,7 @@ use webview2_com::{
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
     FaviconChangedEventHandler, FocusChangedEventHandler, GetFaviconCompletedHandler,
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
-    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler,
@@ -81,6 +81,9 @@ pub enum Cmd {
     Reload { id: TabId, hard: bool },
     Focus { id: TabId },
     DevTools { id: TabId },
+    /// Met en pause une page qu'on ne regarde plus, pour rendre sa mémoire.
+    /// Sans effet sur la page montrée, ni sur une page qu'on écoute.
+    Sleep { id: TabId },
     /// Le dossier des extensions a changé : relire ce que le profil a chargé.
     SyncExtensions,
     /// Règle le bloqueur : son niveau (2 standard, 3 maximal) et des listes
@@ -293,6 +296,26 @@ impl State {
             Cmd::Show { id } => {
                 self.shown.set(id);
                 self.apply();
+                self.set_memory_levels();
+            }
+            Cmd::Sleep { id } => {
+                if self.shown.get() != Some(id) {
+                    self.with(id, |tab| unsafe {
+                        let mut playing = BOOL(0);
+                        if let Ok(webview) = tab.webview.cast::<ICoreWebView2_8>() {
+                            let _ = webview.IsDocumentPlayingAudio(&mut playing);
+                        }
+                        if playing.as_bool() {
+                            return;
+                        }
+                        if let Ok(webview) = tab.webview.cast::<ICoreWebView2_3>() {
+                            let _ = webview.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(move |_, done| {
+                                mark(&format!("moteur : page {id} en veille ({done})"));
+                                Ok(())
+                            })));
+                        }
+                    });
+                }
             }
             Cmd::Close { id } => {
                 if let Some(tab) = self.tabs.borrow_mut().remove(&id) {
@@ -360,6 +383,24 @@ impl State {
     fn with(&self, id: TabId, action: impl FnOnce(&Tab)) {
         if let Some(tab) = self.tabs.borrow().get(&id) {
             action(tab);
+        }
+    }
+
+    /// La page montrée garde toute sa mémoire ; les autres disent au moteur
+    /// qu'il peut reprendre la leur (il la range sur le disque au besoin).
+    fn set_memory_levels(&self) {
+        let shown = self.shown.get();
+        for (id, tab) in self.tabs.borrow().iter() {
+            let level = if shown == Some(*id) {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            };
+            unsafe {
+                if let Ok(webview) = tab.webview.cast::<ICoreWebView2_19>() {
+                    let _ = webview.SetMemoryUsageTargetLevel(level);
+                }
+            }
         }
     }
 

@@ -183,3 +183,14 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   sont acceptés.
 - Essais : `VELA_REGISTRY_TEST=1` inscrit sous `HKCU\Software\VelaTest` au lieu
   des vrais réglages ; l'action `make-default` joue le bouton.
+
+## Mémoire
+
+- La page montrée garde toute sa mémoire ; les autres sont passées en
+  « mémoire basse » (`SetMemoryUsageTargetLevel`) dès qu'on les quitte.
+- Après dix minutes sans être regardé, un onglet est mis en pause
+  (`TrySuspend`) : ses scripts s'arrêtent, il repart dès qu'on y revient. Un
+  onglet qui joue du son n'est jamais mis en pause. Réglage : Apparence ›
+  Onglets en veille.
+- Essais : `VELA_SLEEP_AFTER=20` (secondes) et `bench/memory_sleep.py`.
+

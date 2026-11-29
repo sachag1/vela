@@ -49,6 +49,9 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
 - **Import from your current browser**, from Settings: history and bookmarks
   from Chrome, Edge, Brave and Vivaldi; tabs too from Firefox; and spaces,
   Essentials, pinned tabs and icons from Zen. Passwords are never read.
+- **Sleeping tabs**: a tab you have not looked at for ten minutes pauses and
+  gives its memory back, and resumes when you return. Tabs playing sound stay
+  awake.
 - **Default browser**, if you want it: Settings › About, or the button at the
   bottom of the sidebar, registers Vela with Windows and opens the Windows
   page where you confirm. Links from other apps then open in the Vela window
