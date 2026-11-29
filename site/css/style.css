@@ -394,6 +394,23 @@ section[id] { scroll-margin-top: 4.5rem; }
 .foot nav a:hover { color: var(--moon-100); }
 .foot__small { margin-top: 1.25rem; color: var(--moon-500); font-size: var(--text-xs); max-width: 52rem; line-height: 1.6; }
 
+/* ---------- Les pages de texte (mentions légales, page introuvable) ---------- */
+
+.plain { min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; }
+.plain .top { position: sticky; }
+.plain .foot { margin-top: auto; }
+.doc { width: min(100% - 2 * var(--gutter), 44rem); margin-inline: auto; padding-block: clamp(3.5rem, 10vh, 7rem) clamp(4rem, 12vh, 8rem); }
+.doc h1 { font-size: var(--text-h2); line-height: 0.98; letter-spacing: -0.038em; margin: 0 0 1.5rem -0.04em; }
+.doc__lead { font-size: var(--text-lg); line-height: 1.55; color: var(--moon-300); }
+.doc section { margin-top: clamp(2.75rem, 7vh, 4.5rem); padding-top: 1.75rem; border-top: 1px solid var(--hair); }
+.doc h2 { font-size: var(--text-h3); line-height: 1.14; letter-spacing: -0.02em; margin: 0 0 1.1rem; }
+.doc p + p, .doc ul + p, .doc p + ul { margin-top: 1rem; }
+.doc li { position: relative; padding-left: 1.75rem; }
+.doc li + li { margin-top: 0.7rem; }
+.doc li::before { content: ""; position: absolute; left: 0; top: 0.82em; width: 0.8rem; height: 1px; background: var(--moon-500); }
+.doc--lost { margin-block: auto; }
+.doc--lost .button { margin-top: 2.25rem; }
+
 /* ---------- Les apparitions au défilement ---------- */
 
 .js [data-reveal] {

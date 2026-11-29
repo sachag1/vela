@@ -5,6 +5,8 @@
 A fast, quiet browser for Windows, in the spirit of Arc and Zen: the page takes
 the whole window, and everything else stays out of the way until you reach for it.
 
+**[velabrowser.vercel.app](https://velabrowser.vercel.app)** is its website.
+
 Vela started when I came across [Orbit](https://github.com/emilnator/orbit),
 Emil's browser for the Mac (Rust and [gpui](https://www.gpui.rs/) around
 Chromium), and found it a pity that it was not planned for Windows. Vela is my
