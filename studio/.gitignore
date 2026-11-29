@@ -1,0 +1,5 @@
+assets/
+out/
+*.blend
+*.blend1
+fetch.log

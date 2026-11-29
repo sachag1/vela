@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vela · A quiet browser for Windows</title>
+  <meta name="description" content="Vela is a free, open-source browser for Windows, written in Rust. The page takes the whole window, and everything else stays out of sight until you reach for it.">
+  <meta name="theme-color" content="#0c1424">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:title" content="Vela · A quiet browser for Windows">
+  <meta property="og:description" content="The page takes the whole window, and everything else stays out of sight until you reach for it. Free and open source.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="img/og.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="img/favicon.png" type="image/png">
+  <link rel="apple-touch-icon" href="img/icon-192.png">
+  <link rel="preload" href="fonts/Geist-Medium.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="fonts/Geist-Regular.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+  <script>document.documentElement.classList.add("js")</script>
+</head>
+<body>
+  <a class="skip" href="#browser">Skip to the browser</a>
+
+  <!-- Le ciel : un seul champ d'étoiles derrière toute la page. -->
+  <canvas class="stars" id="stars" aria-hidden="true"></canvas>
+
+  <header class="top" id="top-bar">
+    <a class="brand" href="#arrival" aria-label="Vela, back to the top">
+      <svg class="brand__mark" viewBox="40 36 176 204" aria-hidden="true">
+        <path d="M133 46Q188 96 202 176H133Z"/>
+        <path d="M119 74V176H58Q74 122 119 74Z"/>
+        <path d="M50 192Q128 232 206 192Q128 208 50 192Z"/>
+      </svg>
+      <span>Vela</span>
+    </a>
+    <nav class="top__nav" aria-label="Main">
+      <a href="#browser">The browser</a>
+      <a href="#hood">Under the hood</a>
+      <a href="https://github.com/sachag1/vela">GitHub</a>
+      <a class="button button--small" href="https://github.com/sachag1/vela/releases/latest/download/Vela-windows-x64.zip">Download</a>
+    </nav>
+  </header>
+
+  <main>
+    <!-- 1. L'arrivée -->
+    <section class="arrival" id="arrival">
+      <div class="arrival__stage">
+        <div class="film" id="arrival-film">
+          <picture>
+            <source media="(max-width: 720px)" srcset="img/arrival-portrait.jpg">
+            <img class="film__still" src="img/arrival.jpg" alt="" width="1920" height="1080" fetchpriority="high">
+          </picture>
+          <video class="film__video" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"
+                 data-src-webm="video/arrival.webm" data-src-mp4="video/arrival.mp4"></video>
+        </div>
+        <div class="arrival__shade" aria-hidden="true"></div>
+        <div class="arrival__text">
+          <h1 class="arrival__name"><span>Vela</span></h1>
+          <p class="arrival__line">A quiet browser for Windows. The page takes the whole window, and everything else stays out of sight until you reach for it.</p>
+          <div class="arrival__actions">
+            <a class="button" href="https://github.com/sachag1/vela/releases/latest/download/Vela-windows-x64.zip">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8.2m0 0L4.6 6.4M8 9.7l3.4-3.3M2.5 12.5v1a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Download for Windows
+            </a>
+            <a class="quiet-link" href="https://github.com/sachag1/vela">Read the source on GitHub</a>
+          </div>
+          <p class="arrival__note">Free and open source. Windows 10 and 11, 64-bit.</p>
+        </div>
+        <a class="arrival__down" href="#sky" aria-label="Scroll to the sky">
+          <span aria-hidden="true"></span>
+        </a>
+      </div>
+    </section>
+
+    <!-- 2. Le ciel -->
+    <section class="sky" id="sky" aria-labelledby="sky-title">
+      <div class="sky__stage">
+        <div class="sky__text">
+          <p class="eyebrow">The name</p>
+          <h2 id="sky-title">Vela,<br>the Sails.</h2>
+          <p>Argo Navis was the great ship of the ancient sky, the vessel of Jason and the Argonauts. In 1752 it was divided into three constellations: the keel, the stern and the sails.</p>
+          <p>Vela is the sails. It seemed the right name for a browser that stays out of the way and lets the page carry you.</p>
+        </div>
+        <div class="sky__chart" id="chart" role="img"
+             aria-label="The constellation Vela: eight stars joined in a ring, from Gamma Velorum round to Delta Velorum."></div>
+      </div>
+    </section>
+
+    <!-- 3. Le navigateur -->
+    <section class="browser" id="browser" aria-labelledby="browser-title">
+      <div class="wrap">
+        <header class="head" data-reveal>
+          <p class="eyebrow">The browser</p>
+          <h2 id="browser-title">The page,<br>and nothing else.</h2>
+          <p class="lead">No toolbar, no tab strip, no margins. Tabs, spaces and the address bar are one gesture away, and gone again when you are done.</p>
+        </header>
+
+        <figure class="window-demo" id="window-demo" data-reveal>
+          <div class="window" data-state="page">
+            <img class="window__page" src="img/page.webp" width="1360" height="861" loading="lazy" decoding="async"
+                 alt="Vela showing a Wikipedia article edge to edge: no toolbar and no tab strip.">
+            <div class="window__side" aria-hidden="true"><img src="img/sidebar.webp" width="1360" height="861" loading="lazy" decoding="async" alt=""></div>
+            <div class="window__strip" aria-hidden="true"><img src="img/sidebar.webp" width="1360" height="861" loading="lazy" decoding="async" alt=""></div>
+          </div>
+          <figcaption class="window-demo__caption">
+            <ol>
+              <li data-step="page"><span>The page</span> takes the whole window.</li>
+              <li data-step="side"><span>Left edge.</span> The sidebar slides in over the page: spaces, pinned tabs, tabs.</li>
+              <li data-step="strip"><span>Top edge.</span> The window controls drop down.</li>
+            </ol>
+          </figcaption>
+        </figure>
+
+        <div class="bar" data-reveal>
+          <div class="bar__text">
+            <h3>One bar for everything.</h3>
+            <p><kbd>Ctrl</kbd> <kbd>T</kbd>, then type. An address, a search, a tab you already have open, a bookmark, a sum, a command, or a question for an AI.</p>
+          </div>
+          <img class="bar__shot" src="img/command-bar.webp" width="620" height="192" loading="lazy" decoding="async"
+               alt="Vela's command bar with the word vela typed: search, ask an AI, or jump to the open Wikipedia tab.">
+        </div>
+
+        <div class="pair">
+          <figure class="pair__item pair__item--wide" data-reveal>
+            <img src="img/settings.webp" width="820" height="560" loading="lazy" decoding="async"
+                 alt="Vela's settings: four dark themes, liquid glass, sidebar behaviour and language.">
+            <figcaption>
+              <h3>Dark, and quiet about it.</h3>
+              <p>Four sober themes, the Geist typeface, and a discreet glass on the address bar and the active tab. Nothing glows that does not need to.</p>
+            </figcaption>
+          </figure>
+          <figure class="pair__item pair__item--low" data-reveal>
+            <img src="img/privacy.webp" width="820" height="560" loading="lazy" decoding="async"
+                 alt="Vela's privacy settings: uBlock Origin Lite active, blocking level, history and cookies.">
+            <figcaption>
+              <h3>Ads blocked. Nothing sent home.</h3>
+              <p>uBlock Origin Lite installs in one click, straight from its official repository. Vela has no telemetry and no analytics.</p>
+            </figcaption>
+          </figure>
+        </div>
+
+        <div class="log">
+          <article data-reveal>
+            <h3>Bring your browser with you.</h3>
+            <p>History and bookmarks from Chrome, Edge, Brave and Vivaldi. Tabs too from Firefox. Spaces, Essentials and pinned tabs from Zen. Passwords are never read.</p>
+          </article>
+          <article data-reveal>
+            <h3>An account, only if you want one.</h3>
+            <p>Sign in and your spaces, pinned tabs and settings follow you to your other computers. Nothing else is synced, and Vela works the same without it.</p>
+          </article>
+          <article data-reveal>
+            <h3>Keyboard first.</h3>
+            <p class="keys"><span><kbd>Ctrl</kbd> <kbd>S</kbd> dock the sidebar</span><span><kbd>Ctrl</kbd> <kbd>D</kbd> pin a tab</span><span><kbd>Alt</kbd> <kbd>1</kbd>…<kbd>9</kbd> change space</span></p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Sous le capot -->
+    <section class="hood" id="hood" aria-labelledby="hood-title">
+      <div class="wrap hood__grid">
+        <header class="head head--side" data-reveal>
+          <p class="eyebrow">Under the hood</p>
+          <h2 id="hood-title">Rust,<br>all the way to the glass.</h2>
+          <p>Vela began as an answer to <a href="https://github.com/emilnator/orbit">Orbit</a>, Emil's browser for the Mac. It borrows Orbit's ideas, shortcuts and timings. The code is new.</p>
+        </header>
+        <dl class="spec">
+          <div data-reveal>
+            <dt>Shell</dt>
+            <dd>Rust and gpui, the interface framework of the Zed editor, drawn with DirectX 11.</dd>
+          </div>
+          <div data-reveal>
+            <dt>Engine</dt>
+            <dd>Microsoft Edge WebView2, the Chromium that ships with Windows: every video codec, DRM, passkeys through Windows Hello, and security updates from Microsoft.</dd>
+          </div>
+          <div data-reveal>
+            <dt>Page</dt>
+            <dd>A native window under the interface. Sliding the sidebar never resizes the page; only the edge of the opening moves.</dd>
+          </div>
+          <div data-reveal>
+            <dt>Start</dt>
+            <dd>The engine runs on its own thread and begins loading the first page before the interface exists.</dd>
+          </div>
+          <div data-reveal>
+            <dt>Weight</dt>
+            <dd>One 18 MB executable. A 7 MB download.</dd>
+          </div>
+          <div data-reveal>
+            <dt>Source</dt>
+            <dd>GPL-3.0, <a href="https://github.com/sachag1/vela">on GitHub</a>. The server side of the optional account is one SQL file, in the repository.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- 5. Ce qu'il ne fait pas encore -->
+    <section class="limits" id="limits" aria-labelledby="limits-title">
+      <div class="wrap limits__grid">
+        <header class="head" data-reveal>
+          <p class="eyebrow">Said frankly</p>
+          <h2 id="limits-title">What it does not do yet.</h2>
+        </header>
+        <ul class="limits__list">
+          <li data-reveal>No split view, folders, tab renaming, reader mode, downloads list or private windows.</li>
+          <li data-reveal>No extension toolbar. uBlock Origin Lite is managed from Settings.</li>
+          <li data-reveal>Saved passwords cannot be listed or imported, a limit of WebView2.</li>
+          <li data-reveal>The executable is not code-signed, so SmartScreen warns on first launch.</li>
+          <li data-reveal>It is a few weeks old and made by one person. Expect rough edges, and <a href="https://github.com/sachag1/vela/issues">tell me about them</a>.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 6. Le départ -->
+    <section class="departure" id="download" aria-labelledby="download-title">
+      <div class="film film--departure" id="departure-film">
+        <picture>
+          <source media="(max-width: 720px)" srcset="img/departure-portrait.jpg">
+          <img class="film__still" src="img/departure.jpg" alt="" width="1920" height="1080" loading="lazy" decoding="async">
+        </picture>
+        <video class="film__video" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"
+               data-src-webm="video/departure.webm" data-src-mp4="video/departure.mp4"></video>
+      </div>
+      <div class="departure__text" data-reveal>
+        <h2 id="download-title">Get Vela.</h2>
+        <p>Unzip it anywhere and run <code>vela.exe</code>. Updates arrive inside the browser, and nothing is installed without a click.</p>
+        <a class="button button--large" href="https://github.com/sachag1/vela/releases/latest/download/Vela-windows-x64.zip">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v8.2m0 0L4.6 6.4M8 9.7l3.4-3.3M2.5 12.5v1a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download for Windows
+        </a>
+        <p class="departure__note">Free. Windows 10 and 11, 64-bit. <a href="https://github.com/sachag1/vela/releases/latest">Release notes</a></p>
+        <p class="departure__support">Vela is a personal project. The best support is to try it and <a href="https://github.com/sachag1/vela/issues/new/choose">say what you think</a>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="foot__row">
+      <p class="foot__made">Made by Sacha Ganem</p>
+      <nav aria-label="Elsewhere">
+        <a href="https://www.linkedin.com/in/sachaganem">LinkedIn</a>
+        <a href="https://github.com/sachag1">GitHub</a>
+        <a href="https://github.com/sachag1/vela/blob/main/PRIVACY.md">Privacy</a>
+        <a href="https://github.com/sachag1/vela/blob/main/LEGAL.md">Legal</a>
+      </nav>
+    </div>
+    <p class="foot__small">The ship is a scanned model from Poly Haven (CC0). The screenshots show Wikipedia (CC BY-SA 4.0). Vela is not affiliated with Orbit, Zen, Arc or Microsoft.</p>
+  </footer>
+
+  <script src="js/main.js" defer></script>
+</body>
+</html>

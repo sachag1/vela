@@ -1,0 +1,454 @@
+/* Vela, le site : une traversée de nuit.
+   Une seule famille de caractères (Geist, celle du navigateur), un bleu nuit,
+   l'argent de la lune, et une seule couleur chaude : l'ambre de la lanterne,
+   réservé au téléchargement. */
+
+@font-face { font-family: "Geist"; src: url("../fonts/Geist-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Geist"; src: url("../fonts/Geist-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Geist"; src: url("../fonts/Geist-SemiBold.ttf") format("truetype"); font-weight: 600; font-display: swap; }
+
+:root {
+  color-scheme: dark;
+
+  --night-950: oklch(0.135 0.034 262);
+  --night-900: oklch(0.165 0.04 261);
+  --night-800: oklch(0.215 0.046 259);
+  --night-700: oklch(0.29 0.05 257);
+  --moon-100: oklch(0.955 0.012 240);
+  --moon-300: oklch(0.83 0.022 246);
+  --moon-500: oklch(0.69 0.032 250);
+  --hair: oklch(0.955 0.012 240 / 0.13);
+  --hair-strong: oklch(0.955 0.012 240 / 0.26);
+  --lantern: oklch(0.82 0.145 72);
+  --lantern-hot: oklch(0.885 0.135 82);
+  --lantern-glow: oklch(0.76 0.16 62 / 0.55);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+
+  --gutter: clamp(1.25rem, 5vw, 5rem);
+  --measure: 34rem;
+
+  --text-xs: 0.8125rem;
+  --text-sm: 0.9375rem;
+  --text-base: 1.0625rem;
+  --text-lg: clamp(1.1875rem, 0.6vw + 1rem, 1.4375rem);
+  --text-h3: clamp(1.375rem, 0.9vw + 1.05rem, 1.875rem);
+  --text-h2: clamp(2.6rem, 5.4vw + 0.6rem, 5.5rem);
+  /* Le nom reste sous la lune : sa taille suit aussi la hauteur de l'écran. */
+  --text-name: clamp(5.5rem, min(13.5vw, 25vh), 17rem);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  background: var(--night-950);
+  scroll-behavior: smooth;
+  scrollbar-color: var(--night-700) var(--night-950);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  /* Le ciel : un peu plus clair en haut, là où le film de l'arrivée s'y fond. */
+  background: linear-gradient(to bottom, oklch(0.185 0.047 261), var(--night-950) 70%) fixed;
+  color: var(--moon-300);
+  font-family: "Geist", "Segoe UI", system-ui, sans-serif;
+  font-size: var(--text-base);
+  line-height: 1.68;
+  letter-spacing: 0.005em;
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: clip;
+}
+
+::selection { background: oklch(0.82 0.145 72 / 0.32); color: var(--moon-100); }
+
+h1, h2, h3, p, figure, ol, ul, dl, dd { margin: 0; }
+ol, ul { padding: 0; list-style: none; }
+img, video, canvas, svg { display: block; max-width: 100%; }
+a { color: inherit; }
+
+h1, h2, h3 { color: var(--moon-100); font-weight: 500; text-wrap: balance; }
+h2 { font-size: var(--text-h2); line-height: 0.98; letter-spacing: -0.038em; margin-left: -0.04em; }
+h3 { font-size: var(--text-h3); line-height: 1.14; letter-spacing: -0.02em; }
+p { text-wrap: pretty; }
+
+p a, li a, dd a {
+  color: var(--moon-100);
+  text-decoration-line: underline;
+  text-decoration-color: var(--hair-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+  transition: text-decoration-color 200ms var(--ease-quart);
+}
+p a:hover, li a:hover, dd a:hover { text-decoration-color: var(--moon-100); }
+
+:focus-visible { outline: 2px solid var(--moon-100); outline-offset: 4px; border-radius: 4px; }
+
+kbd, code {
+  font: inherit;
+  font-size: 0.86em;
+  font-variant-numeric: tabular-nums;
+  color: var(--moon-100);
+  padding: 0.12em 0.46em 0.14em;
+  border: 1px solid var(--hair-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: oklch(0.955 0.012 240 / 0.05);
+  white-space: nowrap;
+}
+code { border-bottom-width: 1px; }
+
+.skip {
+  position: fixed; top: 0.75rem; left: 0.75rem; z-index: 60;
+  padding: 0.6rem 1rem; border-radius: 999px;
+  background: var(--moon-100); color: var(--night-950); text-decoration: none; font-weight: 500;
+  transform: translateY(-220%);
+}
+.skip:focus { transform: none; }
+
+.wrap { width: min(100% - 2 * var(--gutter), 82rem); margin-inline: auto; }
+
+.eyebrow {
+  display: flex; align-items: center; gap: 0.9rem;
+  font-size: var(--text-xs); letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--moon-500); margin-bottom: 1.5rem;
+}
+/* Une petite étoile à quatre branches, comme sur une carte du ciel. */
+.eyebrow::before { content: ""; width: 0.7rem; height: 0.7rem; background: var(--moon-300); clip-path: polygon(50% 0, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0 50%, 40% 40%); }
+
+.lead { font-size: var(--text-lg); line-height: 1.55; color: var(--moon-300); max-width: var(--measure); }
+
+/* ---------- Le bouton : la lanterne ---------- */
+
+.button {
+  display: inline-flex; align-items: center; gap: 0.7rem;
+  padding: 0.95rem 1.55rem 0.95rem 1.3rem;
+  border-radius: 999px;
+  background: var(--lantern);
+  color: oklch(0.2 0.05 60);
+  font-weight: 500; font-size: var(--text-base); line-height: 1; letter-spacing: 0;
+  text-decoration: none; white-space: nowrap;
+  box-shadow: 0 0 0 1px oklch(0.9 0.12 85 / 0.5) inset, 0 10px 44px -10px var(--lantern-glow);
+  transition: background-color 220ms var(--ease-quart), box-shadow 320ms var(--ease-quart), transform 160ms var(--ease-quart);
+}
+.button svg { width: 1.05rem; height: 1.05rem; flex: none; }
+.button:hover { background: var(--lantern-hot); box-shadow: 0 0 0 1px oklch(0.94 0.1 88 / 0.7) inset, 0 14px 70px -8px var(--lantern-glow), 0 0 26px -4px var(--lantern-glow); }
+.button:active { transform: scale(0.975); }
+.button:focus-visible { outline-color: var(--lantern-hot); }
+.button--small { padding: 0.62rem 1.05rem; font-size: var(--text-sm); box-shadow: 0 0 0 1px oklch(0.9 0.12 85 / 0.5) inset; }
+.button--large { padding: 1.15rem 1.9rem 1.15rem 1.6rem; font-size: 1.1875rem; }
+
+.quiet-link {
+  color: var(--moon-100); font-size: var(--text-base);
+  text-decoration: underline; text-decoration-color: var(--hair-strong); text-decoration-thickness: 1px; text-underline-offset: 0.3em;
+  transition: text-decoration-color 200ms var(--ease-quart);
+  padding-block: 0.6rem;
+}
+.quiet-link:hover { text-decoration-color: var(--moon-100); }
+
+/* ---------- Le ciel étoilé, derrière tout ---------- */
+
+.stars { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
+main, .foot { position: relative; z-index: 1; }
+section[id] { scroll-margin-top: 4.5rem; }
+
+/* ---------- La barre du haut ---------- */
+
+.top {
+  position: fixed; inset: 0 0 auto 0; z-index: 40;
+  display: flex; align-items: center; justify-content: space-between; gap: 1.5rem;
+  padding: 1.1rem var(--gutter);
+  transition: background-color 400ms var(--ease-quart), border-color 400ms var(--ease-quart), backdrop-filter 400ms;
+  border-bottom: 1px solid transparent;
+}
+.top.is-solid {
+  background: oklch(0.135 0.034 262 / 0.62);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+  border-bottom-color: var(--hair);
+}
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--moon-100); text-decoration: none; font-weight: 500; font-size: 1.125rem; letter-spacing: -0.01em; padding-block: 0.35rem; }
+.brand__mark { width: 1.35rem; height: auto; fill: currentColor; }
+.top__nav { display: flex; align-items: center; gap: clamp(1rem, 2.4vw, 2.2rem); font-size: var(--text-sm); }
+.top__nav a:not(.button) { color: var(--moon-300); text-decoration: none; padding-block: 0.6rem; transition: color 200ms var(--ease-quart); }
+.top__nav a:not(.button):hover { color: var(--moon-100); }
+
+/* ---------- 1. L'arrivée ---------- */
+
+.arrival { position: relative; height: 185vh; --p: 0; --fade: 1; --text: 1; }
+.arrival__stage { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; }
+
+.film { position: absolute; inset: 0; overflow: hidden; background: oklch(0.1 0.03 262); }
+.film picture, .film__still, .film__video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.film__video { opacity: 0; transition: opacity 1400ms var(--ease-quart); }
+.film.is-playing .film__video { opacity: 1; }
+
+#arrival-film {
+  opacity: var(--fade);
+  transform: translate3d(0, calc(var(--p) * 16vh), 0) scale(calc(1 + var(--p) * 0.09));
+  transform-origin: 62% 70%;
+  will-change: transform, opacity;
+}
+#arrival-film .film__still, #arrival-film .film__video { object-position: 60% 50%; }
+
+/* Un voile sombre, en bas à gauche, pour que le texte se lise sur la mer. */
+.arrival__shade {
+  position: absolute; inset: 0; pointer-events: none; opacity: var(--fade);
+  background:
+    linear-gradient(to top, oklch(0.1 0.03 262 / 0.72), transparent 46%),
+    linear-gradient(to right, oklch(0.1 0.03 262 / 0.5), transparent 52%),
+    linear-gradient(to bottom, oklch(0.1 0.03 262 / 0.45), transparent 22%);
+}
+
+.arrival__text {
+  position: absolute; left: var(--gutter); bottom: clamp(2.5rem, 9vh, 6.5rem);
+  max-width: min(46rem, 100% - 2 * var(--gutter));
+  opacity: var(--text);
+  transform: translate3d(0, calc((1 - var(--text)) * -3.5rem), 0);
+}
+.arrival.is-gone .arrival__text, .arrival.is-gone .arrival__down { visibility: hidden; }
+.arrival__name {
+  font-size: var(--text-name); font-weight: 600; line-height: 0.8; letter-spacing: -0.062em;
+  margin: 0 0 clamp(1.4rem, 3.4vh, 2.6rem) -0.065em;
+  overflow: hidden; padding-block: 0.04em 0.11em;
+  text-shadow: 0 2px 60px oklch(0.1 0.03 262 / 0.55);
+}
+.arrival__name span { display: block; }
+.arrival__line { font-size: var(--text-lg); line-height: 1.5; color: var(--moon-100); max-width: 31rem; text-shadow: 0 1px 24px oklch(0.1 0.03 262 / 0.8); }
+.arrival__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.75rem; margin-top: clamp(1.5rem, 3.6vh, 2.4rem); }
+.arrival__note { margin-top: 1.15rem; font-size: var(--text-sm); color: var(--moon-300); }
+
+.arrival__down {
+  position: absolute; right: var(--gutter); bottom: clamp(2.5rem, 9vh, 6.5rem);
+  width: 2.75rem; height: 4.5rem; display: grid; place-items: center; opacity: var(--text);
+}
+.arrival__down span { width: 1px; height: 100%; background: linear-gradient(to bottom, transparent, var(--moon-100)); transform-origin: top; animation: sound 3.2s var(--ease-in-out) infinite; }
+@keyframes sound { 0% { transform: scaleY(0); opacity: 0; } 35% { transform: scaleY(1); opacity: 1; } 100% { transform: scaleY(1) translateY(60%); opacity: 0; } }
+
+/* L'entrée en scène : le film monte du noir, le nom se lève. */
+.js .arrival .film__still { opacity: 0; transition: opacity 1800ms var(--ease-quart); }
+.js.is-ready .arrival .film__still { opacity: 1; }
+.js .arrival__name span { transform: translateY(104%); transition: transform 1500ms var(--ease-out) 350ms; }
+.js.is-ready .arrival__name span { transform: none; }
+.js .arrival__line, .js .arrival__actions, .js .arrival__note, .js .arrival__down span {
+  opacity: 0; translate: 0 1.4rem; filter: blur(6px);
+  transition: opacity 1100ms var(--ease-quart), translate 1300ms var(--ease-out), filter 1100ms var(--ease-quart);
+}
+.js .arrival__line { transition-delay: 800ms; }
+.js .arrival__actions { transition-delay: 980ms; }
+.js .arrival__note { transition-delay: 1140ms; }
+.js.is-ready .arrival__line, .js.is-ready .arrival__actions, .js.is-ready .arrival__note { opacity: 1; translate: none; filter: none; }
+
+/* ---------- 2. Le ciel ---------- */
+
+.sky { position: relative; height: 270vh; margin-top: -30vh; }
+.sky__stage {
+  position: sticky; top: 0; height: 100vh; height: 100svh;
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center;
+  gap: clamp(1.5rem, 4vw, 5rem);
+  padding: 6rem var(--gutter) 3rem;
+}
+.sky__text { max-width: 30rem; opacity: var(--in, 0); transform: translate3d(0, calc((1 - var(--in, 0)) * 2.5rem), 0); }
+.sky__text h2 { margin-bottom: clamp(1.5rem, 3.5vh, 2.5rem); }
+.sky__text p + p { margin-top: 1.1rem; }
+.sky__text p:not(.eyebrow) { font-size: var(--text-lg); line-height: 1.55; }
+.sky__chart { align-self: stretch; min-height: 18rem; }
+
+/* ---------- 3. Le navigateur ---------- */
+
+.browser { padding-block: clamp(5rem, 14vh, 10rem) clamp(6rem, 16vh, 12rem); }
+.head h2 { margin-bottom: clamp(1.4rem, 3vh, 2.2rem); }
+.browser > .wrap > .head { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: clamp(2rem, 5vw, 6rem); align-items: end; }
+.browser > .wrap > .head .eyebrow, .browser > .wrap > .head h2 { grid-column: 1; }
+.browser > .wrap > .head h2 { margin-bottom: 0; }
+.browser > .wrap > .head .lead { grid-column: 2; grid-row: 2; padding-bottom: 0.5rem; }
+
+.window-demo { margin-top: clamp(3rem, 8vh, 6rem); display: grid; grid-template-columns: minmax(0, 9fr) minmax(0, 3fr); gap: clamp(1.5rem, 3.2vw, 4rem); align-items: center; }
+.window {
+  position: relative; overflow: hidden; aspect-ratio: 1360 / 861;
+  border-radius: clamp(8px, 1vw, 14px);
+  background: var(--night-900);
+  box-shadow:
+    0 0 0 1px var(--hair-strong),
+    0 1px 0 0 oklch(0.955 0.012 240 / 0.35) inset,
+    0 60px 140px -40px oklch(0.06 0.03 262 / 0.95),
+    0 0 120px -30px oklch(0.6 0.08 250 / 0.28);
+}
+.window__page { width: 100%; height: 100%; object-fit: cover; }
+/* Le panneau latéral et la bande du haut : découpés dans la vraie capture,
+   ils glissent par-dessus la page comme dans Vela. */
+.window__side {
+  position: absolute; inset: 0 auto 0 0; width: 18.235%; overflow: hidden;
+  transform: translateX(-102%);
+  transition: transform 900ms var(--ease-out);
+  box-shadow: 18px 0 50px -18px oklch(0.06 0.03 262 / 0.8);
+}
+.window__side img { width: 548.39%; max-width: none; height: 100%; }
+.window__strip {
+  position: absolute; top: 0; left: 18.235%; right: 0; height: 4.3%; overflow: hidden;
+  transform: translateY(-104%);
+  transition: transform 700ms var(--ease-out);
+}
+.window__strip img { width: 122.302%; max-width: none; margin-left: -22.302%; }
+.window[data-state="side"] .window__side, .window[data-state="strip"] .window__side { transform: none; }
+.window[data-state="strip"] .window__strip { transform: none; }
+
+.window-demo__caption ol { display: grid; }
+.window-demo__caption li {
+  position: relative; padding-block: 1.15rem 1.5rem; font-size: var(--text-base); line-height: 1.5; color: var(--moon-500);
+  transition: color 500ms var(--ease-quart);
+}
+.window-demo__caption li::before, .window-demo__caption li::after { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: var(--hair); }
+.window-demo__caption li::after { background: var(--moon-100); transform: scaleX(0); transform-origin: left; }
+.window-demo__caption li span { color: var(--moon-300); font-weight: 500; transition: color 500ms var(--ease-quart); }
+.window-demo__caption li.is-on { color: var(--moon-300); }
+.window-demo__caption li.is-on span { color: var(--moon-100); }
+.window-demo__caption li.is-on::after { animation: hold var(--hold, 3600ms) linear forwards; }
+@keyframes hold { to { transform: scaleX(1); } }
+
+.bar {
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center;
+  gap: clamp(2rem, 6vw, 7rem); margin-top: clamp(6rem, 18vh, 12rem);
+}
+.bar__text h3 { margin-bottom: 1rem; }
+.bar__text p { max-width: 26rem; }
+.bar__shot {
+  width: 100%; max-width: 46rem; height: auto; justify-self: end;
+  border-radius: 3.1% / 10%;
+  box-shadow: 0 0 0 1px var(--hair-strong), 0 50px 110px -34px oklch(0.06 0.03 262 / 0.95), 0 0 90px -30px oklch(0.6 0.08 250 / 0.3);
+}
+
+.pair {
+  display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: start;
+  gap: clamp(2rem, 5vw, 6rem); margin-top: clamp(6rem, 18vh, 12rem);
+}
+.pair__item img {
+  width: 100%; height: auto; border-radius: 2.2% / 3.2%;
+  box-shadow: 0 0 0 1px var(--hair-strong), 0 50px 110px -34px oklch(0.06 0.03 262 / 0.95);
+}
+.pair__item--low { margin-top: clamp(4rem, 16vh, 11rem); }
+.pair__item figcaption { margin-top: clamp(1.4rem, 3vh, 2.2rem); max-width: 27rem; }
+.pair__item h3 { margin-bottom: 0.75rem; }
+
+.log {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(2rem, 4vw, 4.5rem); margin-top: clamp(6rem, 18vh, 12rem);
+}
+.log article { border-top: 1px solid var(--hair-strong); padding-top: 1.5rem; }
+.log h3 { margin-bottom: 0.9rem; }
+.keys { display: grid; gap: 0.7rem; }
+.keys span { display: block; }
+
+/* ---------- 4. Sous le capot ---------- */
+
+.hood { padding-block: clamp(5rem, 14vh, 10rem); }
+.hood__grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(2.5rem, 6vw, 7rem); align-items: start; }
+.head--side { position: sticky; top: 7.5rem; }
+.head--side p:not(.eyebrow) { max-width: 26rem; }
+.spec > div { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1.5rem; padding-block: 1.6rem; border-top: 1px solid var(--hair); }
+.spec > div:last-child { border-bottom: 1px solid var(--hair); }
+.spec dt { font-size: var(--text-xs); letter-spacing: 0.16em; text-transform: uppercase; color: var(--moon-500); padding-top: 0.42em; }
+.spec dd { font-size: var(--text-lg); line-height: 1.5; color: var(--moon-100); max-width: 36rem; }
+
+/* ---------- 5. Ce qu'il ne fait pas encore ---------- */
+
+.limits { padding-block: clamp(4rem, 12vh, 9rem) clamp(6rem, 16vh, 12rem); }
+.limits__grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(2.5rem, 6vw, 7rem); align-items: start; }
+.limits__list li { position: relative; padding: 1.35rem 0 1.35rem 2.25rem; border-top: 1px solid var(--hair); font-size: var(--text-lg); line-height: 1.5; max-width: 38rem; }
+.limits__list li:last-child { border-bottom: 1px solid var(--hair); }
+.limits__list li::before { content: ""; position: absolute; left: 0; top: 2.1rem; width: 1rem; height: 1px; background: var(--moon-500); }
+
+/* ---------- 6. Le départ ---------- */
+
+/* Le texte est dans le ciel, au-dessus du film ; le film occupe le bas de la
+   section, à sa pleine largeur, pour que la lune reste dégagée. */
+.departure { position: relative; min-height: max(100vh, 80vw); overflow: hidden; }
+.film--departure {
+  inset: auto 0 0 0; aspect-ratio: 16 / 9; height: auto;
+  background: none;
+  /* Le haut du film se fond dans le ciel de la page. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 34%);
+  mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 34%);
+}
+.departure__text {
+  position: relative; width: min(38rem, 100% - 2 * var(--gutter));
+  margin: 0 var(--gutter) 0 auto; padding-top: clamp(5rem, 9vw, 9rem);
+}
+.departure__text h2 { margin-bottom: 1.25rem; }
+.departure__text p { font-size: var(--text-lg); line-height: 1.5; color: var(--moon-100); text-shadow: 0 1px 30px oklch(0.1 0.03 262 / 0.9); max-width: 32rem; }
+.departure__text .button { margin-top: 1.9rem; }
+.departure__text .departure__note { margin-top: 1.2rem; font-size: var(--text-sm); color: var(--moon-300); }
+.departure__text .departure__support { margin-top: 0.5rem; font-size: var(--text-sm); color: var(--moon-300); }
+
+/* ---------- Le pied de page ---------- */
+
+.foot { padding: 2.25rem var(--gutter) 2.5rem; background: oklch(0.1 0.028 262); border-top: 1px solid var(--hair); font-size: var(--text-sm); }
+.foot__row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.75rem 2rem; }
+.foot__made { color: var(--moon-100); font-weight: 500; font-size: var(--text-base); }
+.foot nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.75rem; }
+.foot nav a { color: var(--moon-300); text-decoration: none; padding-block: 0.5rem; transition: color 200ms var(--ease-quart); }
+.foot nav a:hover { color: var(--moon-100); }
+.foot__small { margin-top: 1.25rem; color: var(--moon-500); font-size: var(--text-xs); max-width: 52rem; line-height: 1.6; }
+
+/* ---------- Les apparitions au défilement ---------- */
+
+.js [data-reveal] {
+  opacity: 0; translate: 0 2rem; filter: blur(8px);
+  transition: opacity 1000ms var(--ease-quart), translate 1300ms var(--ease-out), filter 1000ms var(--ease-quart);
+  transition-delay: calc(var(--i, 0) * 90ms);
+}
+.js [data-reveal].is-in { opacity: 1; translate: none; filter: none; }
+
+/* ---------- Écrans étroits ---------- */
+
+@media (max-width: 60rem) {
+  .top__nav a[href^="#"] { display: none; }
+  .sky { height: 230vh; }
+  .sky__stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; align-items: end; padding-top: 5rem; gap: 1rem; }
+  .sky__chart { order: -1; min-height: 0; }
+  .sky__text { max-width: 34rem; }
+  .browser > .wrap > .head { grid-template-columns: minmax(0, 1fr); }
+  .browser > .wrap > .head .lead { grid-column: 1; grid-row: auto; margin-top: 1.5rem; }
+  .bar, .pair, .hood__grid, .limits__grid { grid-template-columns: minmax(0, 1fr); }
+  .bar__shot { justify-self: start; }
+  .pair__item--low { margin-top: 0; }
+  .log { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
+  .head--side { position: static; }
+  .window-demo { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 45rem) {
+  :root { --text-name: clamp(4.75rem, 25vw, 8rem); }
+  .arrival { height: 165vh; }
+  #arrival-film .film__still { object-position: 50% 50%; }
+  .arrival__shade { background: linear-gradient(to top, oklch(0.1 0.03 262 / 0.92) 10%, oklch(0.1 0.03 262 / 0.55) 26%, transparent 40%), linear-gradient(to bottom, oklch(0.1 0.03 262 / 0.45), transparent 16%); }
+  .arrival__down { display: none; }
+  /* Sur téléphone l'image est en hauteur : le nom se place dans le ciel,
+     entre la lune et les mâts, et le reste sous le navire. */
+  .arrival__text { left: var(--gutter); right: var(--gutter); top: 0; bottom: clamp(1.1rem, 3.5vh, 2.25rem); max-width: none; display: flex; flex-direction: column; justify-content: flex-end; }
+  .arrival__name { position: absolute; top: 24svh; left: 0; margin: 0 0 0 -0.065em; }
+  .arrival__actions .quiet-link { display: none; }   /* GitHub est déjà dans la barre du haut */
+  .arrival__line { font-size: var(--text-base); line-height: 1.5; max-width: 21.5rem; }
+  .arrival__actions { flex-direction: column; align-items: flex-start; gap: 0.1rem; margin-top: 1rem; }
+  .arrival__note { margin-top: 0.35rem; }
+  .spec > div { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
+  .departure { min-height: 0; display: grid; }
+  .film--departure { position: relative; aspect-ratio: 3 / 4; order: 2; margin-top: -3rem; -webkit-mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 30%); mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 30%); }
+  .departure__text { margin: 0 var(--gutter); padding-top: 4rem; }
+  .button--large { font-size: var(--text-base); padding: 1rem 1.5rem 1rem 1.3rem; }
+}
+
+/* ---------- Moins de mouvement ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0ms !important; }
+  .js [data-reveal], .js .arrival__line, .js .arrival__actions, .js .arrival__note { translate: none; filter: none; }
+  #arrival-film { transform: none; }
+  .arrival__text { transform: none; }
+  .arrival__down { display: none; }
+}

@@ -1,0 +1,382 @@
+// Vela, le site : le ciel étoilé, la constellation qui se trace, le fondu du
+// film de l'arrivée, les apparitions et la démonstration du panneau latéral.
+(() => {
+  "use strict";
+
+  const root = document.documentElement;
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const narrow = window.matchMedia("(max-width: 45rem)");
+  const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, value));
+  const smooth = (t) => t * t * (3 - 2 * t);
+
+  const arrival = document.getElementById("arrival");
+  const sky = document.getElementById("sky");
+  const skyText = sky.querySelector(".sky__text");
+  const chart = document.getElementById("chart");
+  const topBar = document.getElementById("top-bar");
+
+  // ---------- les étoiles de Vela (positions réelles) ----------
+  // Ascension droite en heures, déclinaison en degrés, magnitude.
+  const STARS = {
+    gam: { letter: "γ", name: "Regor", ra: 8.1589, dec: -47.337, mag: 1.75 },
+    del: { letter: "δ", name: "Alsephina", ra: 8.745, dec: -54.708, mag: 1.95 },
+    lam: { letter: "λ", name: "Suhail", ra: 9.1333, dec: -43.433, mag: 2.21 },
+    kap: { letter: "κ", name: "Markeb", ra: 9.3686, dec: -55.011, mag: 2.48 },
+    mu: { letter: "μ", name: "", ra: 10.7795, dec: -49.42, mag: 2.69 },
+    phi: { letter: "φ", name: "", ra: 9.9478, dec: -54.568, mag: 3.52 },
+    psi: { letter: "ψ", name: "", ra: 9.5117, dec: -40.467, mag: 3.6 },
+    q: { letter: "q", name: "", ra: 10.2456, dec: -42.122, mag: 3.85 },
+    // Hors du tracé, pour la justesse du ciel autour.
+    omi: { letter: "ο", name: "", ra: 8.6717, dec: -52.922, mag: 3.6, loose: true },
+    n: { letter: "N", name: "", ra: 9.5203, dec: -57.034, mag: 3.16, loose: true },
+    p: { letter: "p", name: "", ra: 10.6217, dec: -48.226, mag: 3.84, loose: true },
+  };
+  const RING = ["gam", "lam", "psi", "q", "mu", "phi", "kap", "del", "gam"];
+
+  // Projection du ciel sur un plan, centrée sur la constellation : le nord
+  // en haut, l'est à gauche, comme sur une carte du ciel.
+  (() => {
+    const rad = Math.PI / 180;
+    const ra0 = 9.47 * 15 * rad;
+    const dec0 = -48.6 * rad;
+    for (const star of Object.values(STARS)) {
+      const ra = star.ra * 15 * rad;
+      const dec = star.dec * rad;
+      star.x = -Math.cos(dec) * Math.sin(ra - ra0);
+      star.y = -(Math.cos(dec0) * Math.sin(dec) - Math.sin(dec0) * Math.cos(dec) * Math.cos(ra - ra0));
+    }
+    const all = Object.values(STARS);
+    const minX = Math.min(...all.map((s) => s.x));
+    const maxX = Math.max(...all.map((s) => s.x));
+    const minY = Math.min(...all.map((s) => s.y));
+    const maxY = Math.max(...all.map((s) => s.y));
+    for (const star of all) {
+      star.u = (star.x - minX) / (maxX - minX);
+      star.v = (star.y - minY) / (maxY - minY);
+    }
+    STARS.aspect = (maxX - minX) / (maxY - minY);
+  })();
+  const aspect = STARS.aspect;
+  delete STARS.aspect;
+
+  // ---------- le champ d'étoiles ----------
+  const canvas = document.getElementById("stars");
+  const context = canvas.getContext("2d");
+  let width = 0;
+  let height = 0;
+  let field = [];
+  const TILE = 1.7;   // hauteur du champ, en hauteurs d'écran : il défile en boucle
+
+  function random(seed) {
+    return () => {
+      seed |= 0;
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function resize() {
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+
+    const next = random(1752);   // l'année où Argo Navis fut partagée
+    const count = Math.round(clamp((width * height) / 1500, 260, 1300));
+    field = [];
+    for (let index = 0; index < count; index++) {
+      const magnitude = Math.pow(next(), 3.2);   // beaucoup de faibles, peu de brillantes
+      const warm = next();
+      field.push({
+        x: next(),
+        y: next() * TILE,
+        radius: 0.35 + magnitude * 1.25,
+        alpha: 0.3 + magnitude * 0.7,
+        depth: 0.35 + magnitude * 0.65,
+        phase: next() * Math.PI * 2,
+        speed: 0.35 + next() * 0.9,
+        twinkles: magnitude > 0.18,
+        color: warm > 0.86 ? "255, 226, 190" : warm < 0.3 ? "196, 216, 255" : "236, 240, 247",
+      });
+    }
+  }
+
+  let scrollY = 0;
+  let starAlpha = 0;
+  let drawn = 0;       // avancée du tracé de la constellation, de 0 à 1
+
+  function drawField(time) {
+    const drift = scrollY * 0.05;
+    for (const star of field) {
+      let y = (star.y * height - drift * star.depth) % (TILE * height);
+      if (y < 0) y += TILE * height;
+      if (y > height + 2) continue;
+      const flicker = star.twinkles && !calm.matches ? 0.78 + 0.22 * Math.sin(time * 0.001 * star.speed + star.phase) : 1;
+      context.fillStyle = `rgba(${star.color}, ${(star.alpha * flicker).toFixed(3)})`;
+      const x = star.x * width;
+      if (star.radius < 0.8) {
+        context.fillRect(x, y, star.radius * 1.6, star.radius * 1.6);
+      } else {
+        context.beginPath();
+        context.arc(x, y, star.radius, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+  }
+
+  function drawConstellation() {
+    const box = chart.getBoundingClientRect();
+    if (box.bottom < 0 || box.top > height || box.width < 40) return;
+    // La constellation tient dans le cadre, sans être déformée.
+    // (sur les côtés, la place des noms d'étoiles)
+    const padY = Math.min(box.width, box.height) * 0.11;
+    const padX = Math.max(padY, 84);
+    let w = box.width - 2 * padX;
+    let h = w / aspect;
+    if (h > box.height - 2 * padY) {
+      h = box.height - 2 * padY;
+      w = h * aspect;
+    }
+    const left = box.left + (box.width - w) / 2;
+    const top = box.top + (box.height - h) / 2;
+    const place = (star) => [left + star.u * w, top + star.v * h];
+    const unit = clamp(w / 520, 0.6, 1.5);
+
+    // Le tracé : il avance d'étoile en étoile avec le défilement.
+    const points = RING.map((id) => place(STARS[id]));
+    const lengths = [];
+    let total = 0;
+    for (let index = 1; index < points.length; index++) {
+      const length = Math.hypot(points[index][0] - points[index - 1][0], points[index][1] - points[index - 1][1]);
+      lengths.push(length);
+      total += length;
+    }
+    let remaining = drawn * total;
+    const reached = { [RING[0]]: clamp(drawn * 14) };
+    context.lineWidth = 1;
+    context.lineCap = "round";
+    context.strokeStyle = "rgba(236, 240, 247, 0.5)";
+    context.beginPath();
+    context.moveTo(points[0][0], points[0][1]);
+    for (let index = 0; index < lengths.length; index++) {
+      const part = clamp(remaining / lengths[index]);
+      if (part <= 0) break;
+      const [x0, y0] = points[index];
+      const [x1, y1] = points[index + 1];
+      context.lineTo(x0 + (x1 - x0) * part, y0 + (y1 - y0) * part);
+      if (part >= 1) reached[RING[index + 1]] = Math.max(reached[RING[index + 1]] || 0, clamp((remaining - lengths[index]) / 40 + 0.25));
+      remaining -= lengths[index];
+    }
+    context.stroke();
+
+    const cx = left + w / 2;
+    const cy = top + h / 2;
+    context.textBaseline = "middle";
+    for (const [id, star] of Object.entries(STARS)) {
+      const [x, y] = place(star);
+      const lit = star.loose ? clamp((drawn - 0.5) * 2.5) * 0.7 : reached[id] || 0;
+      const size = (1.5 + (4.2 - star.mag) * 1.25) * unit;
+      // Le halo, puis le cœur de l'étoile.
+      if (lit > 0.01) {
+        const halo = context.createRadialGradient(x, y, 0, x, y, size * 7);
+        halo.addColorStop(0, `rgba(214, 228, 255, ${(0.34 * lit).toFixed(3)})`);
+        halo.addColorStop(1, "rgba(214, 228, 255, 0)");
+        context.fillStyle = halo;
+        context.beginPath();
+        context.arc(x, y, size * 7, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.fillStyle = `rgba(244, 247, 252, ${(0.3 + 0.7 * lit).toFixed(3)})`;
+      context.beginPath();
+      context.arc(x, y, size * (0.55 + 0.45 * lit), 0, Math.PI * 2);
+      context.fill();
+
+      // Son nom, à l'extérieur du tracé.
+      if (star.loose || lit < 0.05 || (w < 300 && !star.name)) continue;
+      const angle = Math.atan2(y - cy, x - cx);
+      const gap = size + 12 * unit;
+      const lx = x + Math.cos(angle) * gap;
+      const ly = y + Math.sin(angle) * gap;
+      context.textAlign = Math.cos(angle) < -0.25 ? "right" : Math.cos(angle) > 0.25 ? "left" : "center";
+      // Jamais hors de l'écran : le nom passe de l'autre côté de l'étoile.
+      if (context.textAlign === "left" && lx + 84 > width) context.textAlign = "right";
+      if (context.textAlign === "right" && lx - 84 < 0) context.textAlign = "left";
+      const shift = Math.abs(Math.cos(angle)) <= 0.25 ? Math.sign(Math.sin(angle)) * 8 : 0;
+      context.font = `500 ${Math.round(13 * Math.max(unit, 0.92))}px Geist, "Segoe UI", sans-serif`;
+      context.fillStyle = `rgba(236, 240, 247, ${(0.92 * lit).toFixed(3)})`;
+      context.fillText(`${star.letter} Velorum`, lx, ly + shift);
+      if (star.name) {
+        context.font = `400 ${Math.round(11.5 * Math.max(unit, 0.92))}px Geist, "Segoe UI", sans-serif`;
+        context.fillStyle = `rgba(170, 184, 208, ${(0.9 * lit).toFixed(3)})`;
+        context.fillText(star.name, lx, ly + shift + 16 * Math.max(unit, 0.92));
+      }
+    }
+  }
+
+  function draw(time) {
+    context.clearRect(0, 0, width, height);
+    if (starAlpha <= 0.004) return;
+    context.globalAlpha = starAlpha;
+    drawField(time);
+    drawConstellation();
+    context.globalAlpha = 1;
+  }
+
+  // ---------- le défilement ----------
+  function measure() {
+    scrollY = window.scrollY;
+    const view = window.innerHeight;
+
+    // L'arrivée : le texte s'efface d'abord, puis le film se fond dans le ciel.
+    const p = clamp(scrollY / Math.max(1, arrival.offsetHeight - view));
+    arrival.style.setProperty("--p", p.toFixed(4));
+    arrival.style.setProperty("--text", (1 - smooth(clamp(p / 0.3))).toFixed(4));
+    arrival.style.setProperty("--fade", (1 - smooth(clamp((p - 0.32) / 0.6))).toFixed(4));
+    arrival.classList.toggle("is-gone", p > 0.31);   // le texte effacé ne se clique plus
+    starAlpha = smooth(clamp((p - 0.3) / 0.55));
+    topBar.classList.toggle("is-solid", scrollY > arrival.offsetHeight - view * 0.6);
+
+    // Le ciel : le texte arrive, puis la constellation se trace.
+    const box = sky.getBoundingClientRect();
+    const q = clamp(-box.top / Math.max(1, box.height - view));
+    skyText.style.setProperty("--in", smooth(clamp(1 - box.top / (view * 0.45))).toFixed(4));
+    drawn = calm.matches ? 1 : smooth(clamp((q - 0.04) / 0.74));
+  }
+
+  let queued = false;
+  function onScroll() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      measure();
+      if (calm.matches) draw(0);
+    });
+  }
+
+  function loop(time) {
+    if (!document.hidden && !calm.matches) draw(time);
+    requestAnimationFrame(loop);
+  }
+
+  // ---------- les films ----------
+  // Chargés seulement à l'approche, sur grand écran, et mis en pause hors champ.
+  function films() {
+    const connection = navigator.connection;
+    if (calm.matches || narrow.matches || (connection && connection.saveData)) return;
+    const watcher = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const film = entry.target;
+        const video = film.querySelector("video");
+        if (entry.isIntersecting) {
+          if (!video.dataset.loaded) {
+            video.dataset.loaded = "1";
+            // AV1 d'abord (bien plus léger), H.264 pour qui ne le lit pas.
+            for (const [kind, type] of [["srcWebm", 'video/webm; codecs="av01.0.08M.10"'], ["srcMp4", 'video/mp4; codecs="avc1.640028"']]) {
+              const source = document.createElement("source");
+              source.src = video.dataset[kind];
+              source.type = type;
+              video.append(source);
+            }
+            video.addEventListener("playing", () => film.classList.add("is-playing"), { once: true });
+            video.load();
+          }
+          video.play().catch(() => {});
+        } else if (video.dataset.loaded) {
+          video.pause();
+        }
+      }
+    }, { rootMargin: "40% 0px" });
+    document.querySelectorAll(".film").forEach((film) => watcher.observe(film));
+  }
+
+  // ---------- les apparitions ----------
+  function reveals() {
+    const items = document.querySelectorAll("[data-reveal]");
+    if (!("IntersectionObserver" in window)) {
+      items.forEach((item) => item.classList.add("is-in"));
+      return;
+    }
+    const watcher = new IntersectionObserver((entries) => {
+      let order = 0;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        entry.target.style.setProperty("--i", order++);
+        entry.target.classList.add("is-in");
+        watcher.unobserve(entry.target);
+      }
+    }, { threshold: 0.14, rootMargin: "0px 0px -7% 0px" });
+    items.forEach((item) => watcher.observe(item));
+  }
+
+  // ---------- le panneau latéral qui glisse ----------
+  function windowDemo() {
+    const demo = document.getElementById("window-demo");
+    const frame = demo.querySelector(".window");
+    const captions = [...demo.querySelectorAll("li")];
+    const steps = [["page", 2600], ["side", 3800], ["strip", 3800]];
+    let timer = 0;
+    let index = 0;
+
+    function show(step, hold) {
+      frame.dataset.state = step;
+      for (const caption of captions) {
+        const on = caption.dataset.step === step;
+        caption.classList.remove("is-on");
+        if (on) {
+          caption.style.setProperty("--hold", `${hold}ms`);
+          void caption.offsetWidth;   // relance le trait qui se remplit
+          caption.classList.add("is-on");
+        }
+      }
+    }
+
+    function next() {
+      const [step, hold] = steps[index % steps.length];
+      index++;
+      show(step, hold);
+      timer = window.setTimeout(next, hold);
+    }
+
+    if (calm.matches) {
+      frame.dataset.state = "strip";
+      captions.forEach((caption) => caption.classList.add("is-on"));
+      return;
+    }
+    new IntersectionObserver(([entry]) => {
+      window.clearTimeout(timer);
+      if (entry.isIntersecting) {
+        index = 0;
+        next();
+      } else {
+        frame.dataset.state = "page";
+        captions.forEach((caption) => caption.classList.remove("is-on"));
+      }
+    }, { threshold: 0.45 }).observe(frame);
+  }
+
+  // ---------- mise en route ----------
+  resize();
+  measure();
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", () => { resize(); measure(); draw(performance.now()); });
+  reveals();
+  windowDemo();
+  films();
+  requestAnimationFrame(loop);
+  if (calm.matches) draw(0);
+
+  // L'entrée en scène, une fois l'image de l'arrivée prête.
+  const still = arrival.querySelector(".film__still");
+  const ready = () => requestAnimationFrame(() => root.classList.add("is-ready"));
+  if (still.complete) ready();
+  else {
+    still.addEventListener("load", ready, { once: true });
+    still.addEventListener("error", ready, { once: true });
+    window.setTimeout(ready, 2500);
+  }
+})();
