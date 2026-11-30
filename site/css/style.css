@@ -323,8 +323,8 @@ section[id] { scroll-margin-top: 4.5rem; }
 }
 
 /* Le lecteur : l'image, petite, passe à gauche du texte. */
-.bar--player { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
-.bar__shot--small { max-width: 22rem; justify-self: start; border-radius: 1.4rem; }
+.bar--player { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+.bar__shot--small { max-width: 22rem; justify-self: center; border-radius: 1.4rem; }
 
 .pair {
   display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: start;
