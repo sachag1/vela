@@ -30,7 +30,8 @@ use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    FaviconChangedEventHandler, FocusChangedEventHandler, GetFaviconCompletedHandler,
+    DOMContentLoadedEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+    GetFaviconCompletedHandler,
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
@@ -584,6 +585,26 @@ impl State {
             })),
             &mut token,
         )?;
+
+        // Le fond par défaut est sombre tant que rien n'est dessiné, pour ne
+        // pas éblouir au premier chargement. Mais une page qui ne fixe pas son
+        // propre fond compte sur du blanc : dès que son contenu est là, le
+        // fond par défaut redevient blanc, comme dans tout navigateur.
+        if let (Ok(webview), Some(controller)) = (
+            webview.cast::<ICoreWebView2_2>(),
+            controller.cast::<ICoreWebView2Controller2>().ok(),
+        ) {
+            let done = Cell::new(false);
+            webview.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                    if !done.replace(true) {
+                        let _ = controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 255, G: 255, B: 255 });
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
 
         let state = self.clone();
         let first = Cell::new(true);
