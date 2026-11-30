@@ -1,0 +1,96 @@
+# Builds vela.exe on GitHub, signs it with SignPath, and publishes it.
+#
+# Run it from the Actions tab (or `gh workflow run release.yml -f tag=vX.Y.Z`):
+# - with a tag: builds that tag, signs vela.exe, attaches vela.exe and the zip
+#   to the draft release of that tag, then publishes the release;
+# - without a tag: only builds, to check that the build works.
+#
+# Signing runs once the SIGNPATH_ORGANIZATION_ID variable and the
+# SIGNPATH_API_TOKEN secret exist. From then on a release is never published
+# unsigned: if signing fails, the job fails.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the draft release to build, sign and publish (e.g. v0.4.3). Empty: build only."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --locked --profile dist -p vela
+
+      - name: Upload the unsigned build
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: vela-unsigned
+          path: target/dist/vela.exe
+          if-no-files-found: error
+
+      - name: Sign with SignPath
+        if: inputs.tag != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'vela' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 86400
+          output-artifact-directory: signed
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $exe = if (Test-Path signed/vela.exe) { "signed/vela.exe" } else { "target/dist/vela.exe" }
+          New-Item -ItemType Directory -Force out/Vela | Out-Null
+          Copy-Item $exe out/Vela/vela.exe
+          Copy-Item LEGAL.md, LICENSE, NOTICE.md, PRIVACY.md, README.md, SECURITY.md, THIRD-PARTY.md out/Vela/
+          Copy-Item -Recurse licenses out/Vela/licenses
+          Copy-Item out/Vela/vela.exe out/vela.exe
+          Compress-Archive -Path out/Vela -DestinationPath out/Vela-windows-x64.zip
+          Get-FileHash out/vela.exe, out/Vela-windows-x64.zip | Format-Table -AutoSize
+          $signature = (Get-AuthenticodeSignature out/vela.exe).Status
+          "Signature: $signature"
+          if ("${{ vars.SIGNPATH_ORGANIZATION_ID }}" -ne "" -and "${{ inputs.tag }}" -ne "" -and $signature -ne "Valid") {
+            throw "vela.exe is not signed: the release is not published."
+          }
+
+      - name: Keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: vela-package
+          path: |
+            out/vela.exe
+            out/Vela-windows-x64.zip
+
+      - name: Attach to the release and publish it
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload ${{ inputs.tag }} out/vela.exe out/Vela-windows-x64.zip --clobber
+          gh release edit ${{ inputs.tag }} --draft=false --latest
