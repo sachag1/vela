@@ -88,6 +88,8 @@ pub enum Cmd {
     Forward { id: TabId },
     Reload { id: TabId, hard: bool },
     Focus { id: TabId },
+    /// Fait sortir la page de son plein écran (vidéo, visionneuse).
+    ExitFullscreen { id: TabId },
     DevTools { id: TabId },
     /// Met en pause une page qu'on ne regarde plus, pour rendre sa mémoire.
     /// Sans effet sur la page montrée, ni sur une page qu'on écoute.
@@ -375,6 +377,10 @@ impl State {
                 let _ = tab
                     .controller
                     .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }),
+            Cmd::ExitFullscreen { id } => self.with(id, |tab| unsafe {
+                let script = "document.fullscreenElement && document.exitFullscreen()";
+                let _ = tab.webview.ExecuteScript(&HSTRING::from(script), None);
             }),
             Cmd::DevTools { id } => self.with(id, |tab| unsafe {
                 let _ = tab.webview.OpenDevToolsWindow();

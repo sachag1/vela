@@ -31,7 +31,7 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, POINT, WPARAM},
     Graphics::Gdi::ScreenToClient,
     UI::{
-        Input::KeyboardAndMouse::SetFocus,
+        Input::KeyboardAndMouse::{GetFocus, SetFocus},
         WindowsAndMessaging::{
             GetAncestor, GetCursorPos, IsZoomed, PostMessageW, ShowWindowAsync, WindowFromPoint,
             GA_ROOT, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
@@ -391,6 +391,16 @@ impl Browser {
 
         // Le battement : position de la souris, sauvegardes.
         let executor = cx.background_executor().clone();
+        // Quand la fenêtre reprend la main (Alt+Tab, retour d'une autre
+        // fenêtre), Windows donne le clavier à la fenêtre elle-même, pas à la
+        // page : sans ceci, plus aucune touche n'atteindrait le site.
+        cx.observe_window_activation(window, |this, window, _cx| {
+            if window.is_window_active() {
+                this.keyboard_to_page();
+            }
+        })
+        .detach();
+
         cx.spawn_in(window, async move |this, cx| loop {
             executor.timer(TICK).await;
             if this
@@ -637,6 +647,27 @@ impl Browser {
             t("onglets importés", "tabs imported"),
             t("adresses d'historique", "history entries"),
         ));
+    }
+
+    /// L'interface attend-elle des frappes (barre de commande, réglages,
+    /// nom d'un espace) ?
+    fn interface_has_keyboard(&self) -> bool {
+        self.bar.is_some() || self.panel.is_some() || self.picker.is_some()
+    }
+
+    /// Rend le clavier à la page s'il est resté sur la fenêtre de Vela alors
+    /// que l'interface n'en a pas besoin. Les raccourcis des sites (pause,
+    /// plein écran, Échap…) n'arrivent que si la page a le clavier.
+    fn keyboard_to_page(&mut self) {
+        if self.interface_has_keyboard() {
+            return;
+        }
+        let Some(id) = self.active else { return };
+        let stranded = unsafe { GetFocus() } == HWND(self.hwnd as *mut _);
+        if stranded {
+            mark("clavier rendu à la page");
+            self.engine.send(Cmd::Focus { id });
+        }
     }
 
     fn close_panel(&mut self, cx: &mut Context<Self>) {
@@ -1618,7 +1649,18 @@ impl Browser {
             if self.bar.is_some() {
                 self.bar = None;
             }
-            self.run(command, window, cx);
+            return self.run(command, window, cx);
+        }
+        // Une touche arrivée jusqu'ici alors que l'interface n'attend rien :
+        // elle était pour la page. Échap sort au moins du plein écran, et les
+        // touches suivantes iront à la page.
+        if !self.interface_has_keyboard() {
+            if key == "escape" && self.fullscreen {
+                if let Some(id) = self.active {
+                    self.engine.send(Cmd::ExitFullscreen { id });
+                }
+            }
+            self.keyboard_to_page();
         }
     }
 
