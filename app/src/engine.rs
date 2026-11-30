@@ -30,8 +30,9 @@ use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    DOMContentLoadedEventHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
-    GetFaviconCompletedHandler,
+    DOMContentLoadedEventHandler, FaviconChangedEventHandler,
+    FocusChangedEventHandler, GetFaviconCompletedHandler, WebMessageReceivedEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
@@ -67,6 +68,9 @@ const WM_COMMANDS: u32 = WM_APP + 1;
 const WM_EXTENSIONS: u32 = WM_APP + 2;
 const WM_SERVICE_DONE: u32 = WM_APP + 3;
 
+/// Le script posé dans chaque page : il dit ce qu'elle joue (voir `media.js`).
+const MEDIA_SCRIPT: &str = include_str!("media.js");
+
 pub enum Cmd {
     /// La fenêtre de l'interface existe : y glisser le cadre de page.
     Attach { parent: isize },
@@ -99,6 +103,10 @@ pub enum Cmd {
     ConfigureBlocker { level: u8, lists: Vec<String> },
     /// Efface cookies, cache et données des sites.
     ClearData,
+    /// Appuie sur un bouton du lecteur de la page (`toggle`, `next`, `previous`).
+    Media { id: TabId, action: &'static str },
+    /// Coupe ou remet le son d'une page.
+    Mute { id: TabId, on: bool },
 }
 
 /// Une extension chargée dans le profil.
@@ -130,6 +138,8 @@ pub enum Event {
     Extensions(Vec<ExtensionState>),
     /// Une page est arrivée à l'adresse de retour d'une connexion au compte.
     SignedIn { id: TabId, url: String },
+    /// Ce que la page joue, d'après son script (`media.js`).
+    Media { id: TabId, playing: bool, title: String, artist: String, next: bool, previous: bool },
 }
 
 pub struct Engine {
@@ -404,6 +414,15 @@ impl State {
                     mark(&format!("ECHEC retrait d'extension : {error}"));
                 }
             }),
+            Cmd::Media { id, action } => self.with(id, |tab| unsafe {
+                let script = format!("window.__velaMedia && window.__velaMedia(\"{action}\")");
+                let _ = tab.webview.ExecuteScript(&HSTRING::from(script), None);
+            }),
+            Cmd::Mute { id, on } => self.with(id, |tab| unsafe {
+                if let Ok(webview) = tab.webview.cast::<ICoreWebView2_8>() {
+                    let _ = webview.SetIsMuted(on);
+                }
+            }),
             Cmd::ConfigureBlocker { level, lists } => {
                 *self.blocker_config.borrow_mut() = Some((level, lists));
                 self.configure_blocker();
@@ -540,6 +559,41 @@ impl State {
         webview: &ICoreWebView2,
     ) -> windows::core::Result<()> {
         let mut token = 0i64;
+
+        // Le lecteur : un script dans chaque page, et ses messages. Posé avant
+        // la première navigation, il est là dès le premier document.
+        webview.AddScriptToExecuteOnDocumentCreated(
+            &HSTRING::from(MEDIA_SCRIPT),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|result, _| {
+                if let Err(error) = result {
+                    mark(&format!("ECHEC script du lecteur : {error}"));
+                }
+                Ok(())
+            })),
+        )?;
+        let state = self.clone();
+        webview.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let json = pwstr(|value| unsafe { args.WebMessageAsJson(value) });
+                // Les pages peuvent écrire ici elles aussi : on ne garde que
+                // ce qui a la forme attendue.
+                let Ok(message) = serde_json::from_str::<serde_json::Value>(&json) else { return Ok(()) };
+                if message["vela"] == "media" {
+                    let text = |key: &str| message[key].as_str().unwrap_or_default().chars().take(200).collect::<String>();
+                    state.emit(Event::Media {
+                        id,
+                        playing: message["playing"].as_bool().unwrap_or(false),
+                        title: text("title"),
+                        artist: text("artist"),
+                        next: message["next"].as_bool().unwrap_or(false),
+                        previous: message["previous"].as_bool().unwrap_or(false),
+                    });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
 
         let state = self.clone();
         webview.add_DocumentTitleChanged(

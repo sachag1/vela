@@ -34,7 +34,7 @@ Besides loading the pages you ask for, Vela itself makes two kinds of request:
   address, it is sent to your search engine's suggestion service (Google by
   default) to propose completions, as most browsers do. Turn it off in
   Settings › Search.
-- **Update check.** A few seconds after start-up, then every three hours
+- **Update check.** A few seconds after start-up, then every thirty minutes
   while it stays open, Vela asks GitHub (`api.github.com`) for the latest
   published version of this repository. No
   identifier is sent beyond what any web request carries (your IP address).

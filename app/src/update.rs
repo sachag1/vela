@@ -2,7 +2,7 @@
 //! GitHub et, si on le lui demande, la télécharge et se remplace.
 //!
 //! Rien n'est installé sans qu'on clique : au démarrage, puis toutes les
-//! trois heures tant qu'il reste ouvert, Vela ne fait que lire la dernière
+//! trente minutes tant qu'il reste ouvert, Vela ne fait que lire la dernière
 //! version publiée. Le fichier téléchargé est vérifié contre
 //! l'empreinte SHA-256 que GitHub donne pour lui avant de remplacer quoi que
 //! ce soit, et l'ancienne version est gardée à côté (`vela-precedent.exe`).

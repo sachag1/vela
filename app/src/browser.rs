@@ -22,8 +22,8 @@ use std::{
 use futures::{channel::mpsc::UnboundedReceiver, StreamExt};
 use gpui::{
     canvas, div, img, point, prelude::*, px, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, RenderImage, SharedString, Size, Window,
-    WindowControlArea,
+    Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, RenderImage, SharedString, Size,
+    Window, WindowControlArea,
 };
 use image::{Frame, RgbaImage};
 use vela_shell::{frame::Cutout, glass, trace::mark, FrameRect, GlassLayer};
@@ -62,13 +62,41 @@ const BAR_ROW: f32 = 42.0;
 
 const ICONS: &str = "Segoe Fluent Icons";
 
+/// Les glyphes qu'on peut donner à un espace (Segoe Fluent Icons). Les
+/// premiers sont ceux que reçoivent, dans l'ordre, les espaces sans choix :
+/// maison, travail, outils, code…
+const SPACE_ICONS: [&str; 21] = [
+    "\u{E80F}", // maison
+    "\u{E821}", // travail
+    "\u{E90F}", // outils
+    "\u{E943}", // code
+    "\u{E7FC}", // jeu
+    "\u{E8D6}", // musique
+    "\u{E714}", // vidéo
+    "\u{E7BF}", // courses
+    "\u{EB51}", // cœur
+    "\u{E734}", // étoile
+    "\u{E774}", // globe
+    "\u{E736}", // livre
+    "\u{E715}", // courrier
+    "\u{E8BD}", // discussion
+    "\u{E722}", // appareil photo
+    "\u{E709}", // avion
+    "\u{E716}", // personnes
+    "\u{E787}", // calendrier
+    "\u{EA80}", // ampoule
+    "\u{E72E}", // cadenas
+    "\u{E7C1}", // drapeau
+];
+
 // La barre latérale et le bandeau du haut. Orbit attend 90 ms au bord puis
 // glisse en 210 ms ; ici c'est plus vif : on part presque aussitôt, et
 // le gros du chemin est fait dans les premières images.
 const TICK: Duration = Duration::from_millis(16); // une image à 60 Hz
 const EDGE_ZONE: f32 = 16.0; // pixels du bord gauche qui font venir la barre
 /// L'écart entre deux recherches de mise à jour, tant que Vela reste ouvert.
-const UPDATE_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
+/// Court : une version qu'on vient de publier doit se voir vite.
+const UPDATE_EVERY: Duration = Duration::from_secs(30 * 60);
 /// Après ce temps sans être regardé, un onglet est mis en pause.
 const SLEEP_AFTER: Duration = Duration::from_secs(10 * 60);
 const EDGE_DELAY: Duration = Duration::from_millis(30);
@@ -181,6 +209,35 @@ pub struct Tab {
     can_forward: bool,
 }
 
+/// Ce que joue la page source du lecteur de la barre latérale.
+struct Media {
+    tab: TabId,
+    playing: bool,
+    title: String,
+    artist: String,
+    /// La page a un gestionnaire « suivant » (« précédent » marche toujours :
+    /// sans gestionnaire, il revient au début du morceau).
+    next: bool,
+}
+
+/// Une infobulle : quelques mots dans une petite plaque.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(rgb(th().panel))
+            .border_1()
+            .border_color(rgba(th().stroke))
+            .text_size(px(11.))
+            .text_color(rgb(th().text))
+            .child(self.0.clone())
+    }
+}
+
 struct Bar {
     rows: Vec<Row>,
     selected: usize,
@@ -227,6 +284,16 @@ pub struct Browser {
 
     input: Entity<TextInput>,
     bar: Option<Bar>,
+    /// Le sélecteur d'un espace (nom et icône), ouvert dans la barre latérale :
+    /// l'identifiant de l'espace, et le champ de son nom.
+    picker: Option<String>,
+    picker_input: Entity<TextInput>,
+    /// Quand un clic à côté l'a refermé : le clic qui suit sur l'icône ne le
+    /// rouvre pas aussitôt.
+    picker_closed: Option<Instant>,
+    /// Le lecteur : la page qui joue, et les pages dont le son est coupé.
+    media: Option<Media>,
+    muted: HashSet<TabId>,
     fullscreen: bool,
     window_fullscreen: bool,
     /// Les extensions chargées dans le moteur, avec leur état.
@@ -249,6 +316,8 @@ pub struct Browser {
     /// Depuis quand chaque onglet chargé n'est plus celui qu'on regarde.
     unseen: HashMap<TabId, Instant>,
     toast: Option<(SharedString, Instant)>,
+    /// L'adresse vient d'être copiée : son bouton montre une coche un instant.
+    copied: Option<Instant>,
     /// Le compte Vela et sa synchronisation.
     account: account_view::AccountState,
     /// Les adresses que Windows demande d'ouvrir (un lien cliqué ailleurs).
@@ -291,6 +360,18 @@ impl Browser {
         let input = cx.new(|cx| TextInput::new(t("Rechercher ou saisir une adresse", "Search or enter an address"), cx));
         cx.subscribe_in(&input, window, |this, _, _: &InputChanged, window, cx| {
             this.bar_changed(window, cx);
+        })
+        .detach();
+
+        let picker_input = cx.new(|cx| TextInput::new(t("Nom de l'espace", "Space name"), cx));
+        cx.subscribe_in(&picker_input, window, |this, _, _: &InputChanged, _window, cx| {
+            // Le nom change à chaque frappe, sans attendre qu'on ferme le sélecteur.
+            let name = this.picker_input.read(cx).text().to_string();
+            if let Some(space) = this.picker.clone().and_then(|id| this.spaces.iter_mut().find(|space| space.id == id)) {
+                space.name = name;
+                this.dirty = true;
+                cx.notify();
+            }
         })
         .detach();
 
@@ -440,6 +521,11 @@ impl Browser {
             top_away_since: None,
             input,
             bar: None,
+            picker: None,
+            picker_input,
+            picker_closed: None,
+            media: None,
+            muted: HashSet::new(),
             fullscreen: false,
             window_fullscreen: false,
             extensions: Vec::new(),
@@ -454,6 +540,7 @@ impl Browser {
             load_on: false,
             unseen: HashMap::new(),
             toast: None,
+            copied: None,
             dirty: false,
             ticks: 0,
             dev_actions,
@@ -678,6 +765,12 @@ impl Browser {
         let order = self.visible_tabs();
         self.engine.send(Cmd::Close { id });
         self.ready.remove(&id);
+        // Plus de page, plus de lecteur : le son coupé ne la suit pas non plus
+        // (un onglet épinglé qui revient aura une page neuve).
+        if self.media.as_ref().is_some_and(|media| media.tab == id) {
+            self.media = None;
+        }
+        self.muted.remove(&id);
         if self.tabs[index].kind == Kind::Normal {
             let tab = self.tabs.remove(index);
             self.closed.push((tab.url, tab.title, tab.space));
@@ -746,6 +839,96 @@ impl Browser {
         cx.notify();
     }
 
+    // ---------- espaces ----------
+
+    /// Le glyphe d'un espace : le sien, sinon celui de son rang.
+    fn space_icon(&self, index: usize) -> &str {
+        match self.spaces.get(index) {
+            Some(space) if !space.icon.is_empty() => &space.icon,
+            _ => SPACE_ICONS[index % SPACE_ICONS.len()],
+        }
+    }
+
+    fn set_space_icon(&mut self, id: &str, glyph: String) {
+        if let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) {
+            space.icon = glyph;
+            self.save();
+        }
+    }
+
+    /// Crée un espace, y bascule et ouvre son sélecteur pour le nommer.
+    fn add_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let number = self.spaces.len() + 1;
+        // Le premier glyphe de la grille qu'aucun espace n'utilise encore.
+        let used: Vec<String> = (0..self.spaces.len()).map(|index| self.space_icon(index).to_string()).collect();
+        let icon = SPACE_ICONS
+            .iter()
+            .find(|glyph| !used.iter().any(|other| other == *glyph))
+            .unwrap_or(&SPACE_ICONS[number % SPACE_ICONS.len()]);
+        // Un identifiant daté : deux ordinateurs qui créent chacun un espace
+        // ne doivent pas se confondre à la synchronisation.
+        let mut id = format!("space-{:x}", store::now());
+        while self.spaces.iter().any(|space| space.id == id) {
+            id.push('x');
+        }
+        self.spaces.push(SavedSpace {
+            id: id.clone(),
+            name: format!("{} {number}", t("Espace", "Space")),
+            icon: icon.to_string(),
+        });
+        let index = self.spaces.len() - 1;
+        self.switch_space(index, window, cx);
+        self.open_picker(id, window, cx);
+    }
+
+    fn open_picker(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.spaces.iter().find(|space| space.id == id).map(|space| space.name.clone()) else {
+            return;
+        };
+        self.bar = None;
+        self.picker = Some(id);
+        self.picker_input.update(cx, |input, cx| input.set_text(&name, true, cx));
+        let field = self.picker_input.clone();
+        self.focus_field(&field, window, cx);
+        cx.notify();
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.picker.take() else { return };
+        // Un nom vidé retrouve un nom par défaut.
+        if let Some(index) = self.spaces.iter().position(|space| space.id == id) {
+            if self.spaces[index].name.trim().is_empty() {
+                self.spaces[index].name = format!("{} {}", t("Espace", "Space"), index + 1);
+            }
+        }
+        self.save();
+        if self.bar.is_none() {
+            if let Some(id) = self.active {
+                self.engine.send(Cmd::Focus { id });
+            }
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    // ---------- lecteur ----------
+
+    fn media_action(&mut self, action: &'static str) {
+        if let Some(media) = &self.media {
+            self.engine.send(Cmd::Media { id: media.tab, action });
+        }
+    }
+
+    fn toggle_mute(&mut self) {
+        let Some(id) = self.media.as_ref().map(|media| media.tab) else { return };
+        let on = self.muted.insert(id);
+        if !on {
+            self.muted.remove(&id);
+        }
+        mark(&format!("média : son {}", if on { "coupé" } else { "remis" }));
+        self.engine.send(Cmd::Mute { id, on });
+    }
+
     fn update_title(&self, window: &mut Window) {
         let title = match self.active_tab() {
             Some(tab) if !tab.title.is_empty() => format!("{} — Vela", tab.title),
@@ -799,6 +982,7 @@ impl Browser {
             Command::CopyUrl => {
                 if let Some(url) = self.active_tab().map(|tab| store::without_trackers(&tab.url)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    self.copied = Some(Instant::now());
                     self.say(t("Adresse copiée", "URL copied"));
                 }
             }
@@ -926,6 +1110,22 @@ impl Browser {
                 if let Some(tab) = self.tab_mut(id) {
                     tab.loading = loading;
                 }
+                // La page source part ailleurs : sa musique s'arrête avec elle
+                // (si elle rejoue, le script le redira).
+                if loading && self.media.as_ref().is_some_and(|media| media.tab == id) {
+                    self.media = None;
+                }
+            }
+            Event::Media { id, playing, title, artist, next, previous } => {
+                mark(&format!(
+                    "média : onglet {id} playing={playing} titre « {title} » artiste « {artist} » suivant={next} précédent={previous}"
+                ));
+                // Le dernier onglet à jouer devient la source ; la pause d'un
+                // autre onglet ne lui prend pas la place.
+                let takes = playing || self.media.as_ref().is_none_or(|media| media.tab == id);
+                if takes && self.tab(id).is_some_and(|tab| tab.loaded) {
+                    self.media = Some(Media { tab: id, playing, title, artist, next });
+                }
             }
             Event::History { id, back, forward } => {
                 if let Some(tab) = self.tab_mut(id) {
@@ -961,6 +1161,7 @@ impl Browser {
                     self.bar = None;
                 }
                 self.panel = None;
+                self.close_picker(window, cx);
             }
             Event::Fullscreen { on } => self.set_fullscreen(on, window),
             Event::Extensions(list) => self.extensions = list,
@@ -998,7 +1199,8 @@ impl Browser {
 
         // La barre latérale : elle vient quand la souris reste au bord gauche,
         // repart quand elle s'en éloigne.
-        if !self.docked && !self.fullscreen && !self.hold_peek {
+        // (tenue ouverte tant que le sélecteur d'espace l'est : on y tape un nom)
+        if !self.docked && !self.fullscreen && !self.hold_peek && self.picker.is_none() {
             let at_edge = pointer.is_some_and(|(x, _)| x <= EDGE_ZONE);
             let near = pointer.is_some_and(|(x, _)| x <= SIDEBAR_WIDTH + AWAY_MARGIN);
             if !self.peek_open {
@@ -1086,6 +1288,10 @@ impl Browser {
             cx.notify();
         }
 
+        if self.copied.is_some_and(|since| since.elapsed() > Duration::from_millis(1400)) {
+            self.copied = None;
+            cx.notify();
+        }
         if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(1600)) {
             self.toast = None;
             cx.notify();
@@ -1166,6 +1372,33 @@ impl Browser {
                 "install-blocker" => self.install_blocker(cx),
                 "ext-install" | "ext-off" | "ext-on" | "ext-remove" => self.extensions_dev_action(name, argument, cx),
                 "pin" => self.run(Command::TogglePin, window, cx),
+                "space-add" => self.add_space(window, cx),
+                "space-picker" => {
+                    let id = self.space_id();
+                    self.open_picker(id, window, cx);
+                }
+                // Un glyphe, son code en hexadécimal, ou un rang de la grille.
+                "space-icon" => {
+                    let glyph = match argument.parse::<usize>() {
+                        Ok(rank) => Some(SPACE_ICONS[rank % SPACE_ICONS.len()].to_string()),
+                        Err(_) => u32::from_str_radix(argument, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .or_else(|| argument.chars().next())
+                            .map(String::from),
+                    };
+                    if let Some(glyph) = glyph {
+                        let id = self.space_id();
+                        self.set_space_icon(&id, glyph);
+                    }
+                }
+                "media" => match argument {
+                    "toggle" => self.media_action("toggle"),
+                    "next" => self.media_action("next"),
+                    "previous" => self.media_action("previous"),
+                    "mute" => self.toggle_mute(),
+                    _ => {}
+                },
                 "sign-in-test" | "sync" | "sign-out" | "first-sync" | "delete-account" | "oauth-test" => self.account_dev_action(name, cx),
                 "import" => {
                     let source = crate::import::detected().into_iter().find(|source| source.name().eq_ignore_ascii_case(argument));
@@ -1369,6 +1602,9 @@ impl Browser {
                 _ => {}
             }
         }
+        if self.picker.is_some() && (key == "escape" || key == "enter") {
+            return self.close_picker(window, cx);
+        }
         if self.panel.is_some() && key == "escape" {
             return self.close_panel(cx);
         }
@@ -1419,13 +1655,15 @@ impl Browser {
             .and_then(|seconds| seconds.parse().ok())
             .map_or(SLEEP_AFTER, Duration::from_secs);
         let active = self.active;
+        // La page du lecteur ne dort jamais : on veut pouvoir la commander.
+        let source = self.media.as_ref().map(|media| media.tab);
         let loaded: Vec<TabId> = self.tabs.iter().filter(|tab| tab.loaded).map(|tab| tab.id).collect();
         self.unseen.retain(|id, _| loaded.contains(id) && Some(*id) != active);
         if !self.settings.sleep_tabs {
             return;
         }
         for id in loaded {
-            if Some(id) == active {
+            if Some(id) == active || Some(id) == source {
                 continue;
             }
             let since = self.unseen.entry(id).or_insert_with(Instant::now);
@@ -1579,6 +1817,36 @@ impl Browser {
             .child(glyph)
     }
 
+    /// Un bouton du lecteur : estompé et sans effet quand la page ne sait pas
+    /// faire ce qu'il demande.
+    fn media_button(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        enabled: bool,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .size(px(26.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .font_family(ICONS)
+            .text_size(px(12.))
+            .text_color(if enabled { rgb(th().text) } else { rgba(th().faint) })
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgba(th().hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
+            })
+            .child(glyph)
+    }
+
     fn favicon(tab: &Tab, size_px: f32) -> gpui::AnyElement {
         match &tab.icon {
             Some(icon) => img(icon.clone())
@@ -1723,7 +1991,31 @@ impl Browser {
                             .text_color(rgb(th().dim))
                             .child(command_bar::ICON_SEARCH),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(host)),
+                    .child(div().flex_1().min_w_0().truncate().child(host))
+                    // Copier le lien de la page, sans ouvrir la barre : une
+                    // coche confirme, puis le bouton revient.
+                    .when(self.active.is_some(), |row| {
+                        row.child(
+                            div()
+                                .id("copy-address")
+                                .size(px(24.))
+                                .mr(px(-8.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .font_family(ICONS)
+                                .text_size(px(11.))
+                                .text_color(rgb(if self.copied.is_some() { th().text } else { th().dim }))
+                                .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.run(Command::CopyUrl, window, cx);
+                                }))
+                                .child(if self.copied.is_some() { "\u{E73E}" } else { "\u{E8C8}" }),
+                        )
+                    }),
             );
 
         // Les essentiels : une grille de tuiles, quatre par ligne.
@@ -1796,27 +2088,182 @@ impl Browser {
             .child(div().flex_1())
             .child(div().pr(px(12.)).text_size(px(11.)).text_color(rgba(th().faint)).child("Ctrl+T"));
 
-        // Les espaces, en bas.
-        let mut switcher = div().flex().gap(px(4.)).flex_none();
+        // Les espaces, en bas : une icône chacun (son nom en infobulle), puis
+        // « + ». Elles rétrécissent quand elles sont nombreuses, plutôt que de
+        // déborder du panneau.
+        let count = self.spaces.len() + 1;
+        let gap = 2.0;
+        let room = SIDEBAR_WIDTH - 2. * 10. - 2. * 28. - 2. * 4.;
+        let tile = ((room - gap * (count as f32 - 1.)) / count as f32).clamp(16., 26.);
+        let mut switcher = div().flex().flex_shrink().min_w_0().overflow_hidden().items_center().gap(px(gap));
         for (index, item) in self.spaces.iter().enumerate() {
             let current = index == self.current_space;
+            let id = item.id.clone();
+            let right_id = item.id.clone();
+            let name = SharedString::from(item.name.clone());
             switcher = switcher.child(
                 div()
                     .id(("space", index))
-                    .h(px(28.))
-                    .px(px(12.))
+                    .size(px(tile))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .rounded(px(14.))
+                    .justify_center()
+                    .rounded(px(8.))
                     .cursor_pointer()
-                    .text_size(px(11.))
+                    .font_family(ICONS)
+                    .text_size(px(13.))
                     .text_color(if current { rgb(th().text) } else { rgb(th().dim) })
-                    .when(current, |pill| pill.bg(rgba(0xffffff1c)))
-                    .when(!current, |pill| pill.hover(|style| style.bg(rgba(th().hover))))
-                    .on_click(cx.listener(move |this, _, window, cx| this.switch_space(index, window, cx)))
-                    .child(item.name.clone()),
+                    .when(current, |icon| icon.bg(rgba(0xffffff1c)))
+                    .when(!current, |icon| icon.hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text))))
+                    .tooltip(move |_window, cx| cx.new(|_| Tip(name.clone())).into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if index != this.current_space {
+                            this.switch_space(index, window, cx);
+                        } else if this.picker.as_deref() == Some(id.as_str()) {
+                            this.close_picker(window, cx);
+                        } else if this.picker_closed.is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
+                            // (un clic qui vient de refermer le sélecteur ne le rouvre pas)
+                            this.open_picker(id.clone(), window, cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, window, cx| this.open_picker(right_id.clone(), window, cx)),
+                    )
+                    .child(self.space_icon(index).to_string()),
             );
         }
+        switcher = switcher.child(
+            div()
+                .id("space-add")
+                .size(px(tile))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .font_family(ICONS)
+                .text_size(px(12.))
+                .text_color(rgb(th().dim))
+                .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
+                .tooltip(|_window, cx| cx.new(|_| Tip(t("Nouvel espace", "New space").into())).into())
+                .on_click(cx.listener(|this, _, window, cx| this.add_space(window, cx)))
+                .child("\u{E710}"),
+        );
+
+        // Le lecteur : la page qui joue, ses commandes, son volume.
+        let player = self.media.as_ref().and_then(|media| {
+            let source = self.tab(media.tab)?;
+            let tab_id = media.tab;
+            let muted = self.muted.contains(&tab_id);
+            let tip = SharedString::from(if media.artist.is_empty() {
+                media.title.clone()
+            } else {
+                format!("{} · {}", media.title, media.artist)
+            });
+            Some(
+                div()
+                    .relative()
+                    .h(px(ROW_HEIGHT))
+                    .flex_none()
+                    .child(self.glass_under(ROW_HEIGHT / 2., slide))
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("media-source")
+                                    .size(px(26.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(rgba(th().hover)))
+                                    .tooltip(move |_window, cx| cx.new(|_| Tip(tip.clone())).into())
+                                    .on_click(cx.listener(move |this, _, window, cx| this.select(tab_id, window, cx)))
+                                    .child(Self::favicon(source, 16.)),
+                            )
+                            .child(div().flex_1())
+                            .child(self.media_button("media-previous", "\u{E892}", true, |this, _, _| this.media_action("previous"), cx))
+                            .child(self.media_button(
+                                "media-toggle",
+                                if media.playing { "\u{E769}" } else { "\u{E768}" },
+                                true,
+                                |this, _, _| this.media_action("toggle"),
+                                cx,
+                            ))
+                            .child(self.media_button("media-next", "\u{E893}", media.next, |this, _, _| this.media_action("next"), cx))
+                            .child(div().flex_1())
+                            .child(self.media_button(
+                                "media-mute",
+                                if muted { "\u{E74F}" } else { "\u{E767}" },
+                                true,
+                                |this, _, _| this.toggle_mute(),
+                                cx,
+                            )),
+                    ),
+            )
+        });
+
+        // Le sélecteur de l'espace choisi : son nom, et la grille des glyphes.
+        let picker = self.picker.as_ref().and_then(|id| {
+            let index = self.spaces.iter().position(|space| space.id == *id)?;
+            let chosen = self.space_icon(index).to_string();
+            let mut grid = div().flex().flex_wrap().gap(px(3.));
+            for (rank, glyph) in SPACE_ICONS.iter().enumerate() {
+                let selected = chosen == *glyph;
+                let id = id.clone();
+                grid = grid.child(
+                    div()
+                        .id(("space-glyph", rank))
+                        .size(px(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .font_family(ICONS)
+                        .text_size(px(13.))
+                        .text_color(if selected { rgb(th().text) } else { rgb(th().dim) })
+                        .when(selected, |cell| cell.bg(rgba(0xffffff1c)))
+                        .when(!selected, |cell| cell.hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text))))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.set_space_icon(&id, glyph.to_string());
+                            cx.notify();
+                        }))
+                        .child(*glyph),
+                );
+            }
+            Some(
+                div()
+                    .id("space-picker")
+                    .flex_none()
+                    .p(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .rounded(px(14.))
+                    .bg(rgb(th().panel))
+                    .border_1()
+                    .border_color(rgba(th().stroke))
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        if this.picker.is_some() {
+                            this.picker_closed = Some(Instant::now());
+                            this.close_picker(window, cx);
+                        }
+                    }))
+                    .child(self.field("space-name", &self.picker_input, SIDEBAR_WIDTH - 2. * 10. - 2. * 10. - 2., cx))
+                    .child(grid),
+            )
+        });
 
         let blocking = self.ad_blocker().is_some();
         // Une version plus récente existe : le bouton pour l'installer.
@@ -1936,14 +2383,17 @@ impl Browser {
             .child(normal)
             .children(default_button)
             .children(update_button)
+            .children(player)
+            .children(picker)
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
+                    .gap(px(4.))
+                    .child(self.icon_button("settings", "\u{E713}", true, Command::Settings, cx))
                     .child(switcher)
                     .child(div().flex_1())
-                    .child(self.icon_button("settings", "\u{E713}", true, Command::Settings, cx))
                     // Le bloqueur de publicité : allumé quand il est chargé.
                     .child(self.icon_button("shield", "\u{EA18}", blocking, Command::AdBlocker, cx)),
             )

@@ -102,6 +102,7 @@ que demandent les outils de `bench/`). Une version publiée les ignore.
 | `VELA_DEBUG_PORT` | Ouvre le protocole DevTools sur ce port. Essais seulement : tout programme local pourrait alors piloter le navigateur. |
 | `VELA_EAGER=1` | Charge tous les onglets au démarrage. |
 | `VELA_MUTE=1` | Coupe le son. |
+| `VELA_AUTOPLAY=1` | Lit un média sans clic (`--autoplay-policy=no-user-gesture-required`), pour `bench/media_test.html`. |
 | `VELA_TRACE` | Fichier où écrire les repères de temps. |
 | `VELA_CEF_STYLE=alloy` | CEF en style Alloy, pour comparer. |
 
@@ -219,3 +220,27 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   Onglets en veille.
 - Essais : `VELA_SLEEP_AFTER=20` (secondes) et `bench/memory_sleep.py`.
 
+## Lecteur de la barre latérale et icônes d'espaces
+
+- `app/src/media.js` est injecté dans chaque page (`AddScriptToExecuteOnDocumentCreated`,
+  avant la première navigation), cadre principal seulement. Il enveloppe
+  `navigator.mediaSession.setActionHandler` pour garder les gestionnaires de la
+  page, écoute `play`, `pause`, `ended` et `emptied` en capture, et envoie
+  `{ vela: "media", playing, title, artist, next, previous }` par
+  `chrome.webview.postMessage` (au plus un message toutes les 250 ms, rien tant
+  qu'aucun média n'a joué ; le titre est relu chaque seconde, car un morceau
+  suivant ne déclenche aucun événement).
+- Le moteur répond par `Event::Media`. Dans l'autre sens, `Cmd::Media` appelle
+  `window.__velaMedia("toggle" | "next" | "previous")` et `Cmd::Mute` règle
+  `SetIsMuted` (`ICoreWebView2_8`). Le son coupé est retenu par onglet.
+- Limites : une page qui n'expose pas `mediaSession` n'a pas de « suivant »
+  (« précédent » revient au début) ; les médias dans une iframe ne sont pas vus ;
+  une vidéo muette en boucle (décor) est ignorée ; la pastille disparaît quand
+  la page source navigue ailleurs, est fermée ou déchargée.
+- Les espaces portent un glyphe Segoe Fluent (`SavedSpace.icon`, vide = celui de
+  son rang, synchronisé par le compte). Le sélecteur (clic sur l'icône active ou
+  clic droit) vit dans la barre latérale : pas de suppression d'espace, elle
+  n'existe pas encore dans Vela.
+- Essais : `bench/media_test.html` avec `VELA_AUTOPLAY=1`, et les actions
+  `media:toggle|next|previous|mute`, `space-add`, `space-icon:<rang|hex|glyphe>`,
+  `space-picker`.

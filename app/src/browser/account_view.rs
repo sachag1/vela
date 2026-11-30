@@ -76,7 +76,7 @@ impl Browser {
     /// Ce qui se partage entre les ordinateurs d'un compte. Ni les onglets
     /// ordinaires, ni l'historique : seulement ce qu'on a choisi de garder.
     fn sync_document(&self) -> Value {
-        let spaces: Vec<Value> = self.spaces.iter().map(|space| json!({ "id": space.id, "name": space.name })).collect();
+        let spaces: Vec<Value> = self.spaces.iter().map(|space| json!({ "id": space.id, "name": space.name, "icon": space.icon })).collect();
         let tabs: Vec<Value> = self
             .tabs
             .iter()
@@ -117,6 +117,8 @@ impl Browser {
                 Some(SavedSpace {
                     id: space["id"].as_str().filter(|id| !id.is_empty())?.to_string(),
                     name: space["name"].as_str().unwrap_or_default().to_string(),
+                    // (absent chez un ordinateur plus ancien : l'icône de son rang)
+                    icon: space["icon"].as_str().unwrap_or_default().to_string(),
                 })
             })
             .collect();

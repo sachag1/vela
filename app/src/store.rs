@@ -49,6 +49,9 @@ pub struct SavedTab {
 pub struct SavedSpace {
     pub id: String,
     pub name: String,
+    /// Le glyphe de l'espace dans la barre latérale (vide : celui de son rang).
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -77,6 +80,7 @@ impl Session {
             session.spaces.push(SavedSpace {
                 id: "vela".into(),
                 name: "Vela".into(),
+                icon: String::new(),
             });
         }
         session.current_space = session.current_space.min(session.spaces.len() - 1);
@@ -95,6 +99,18 @@ impl Session {
                 let _ = fs::rename(&temporary, dir.join("session.json"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_session_without_icons_still_loads() {
+        let old = r#"{"spaces":[{"id":"vela","name":"Vela"}],"tabs":[]}"#;
+        let session: Session = serde_json::from_str(old).unwrap();
+        assert_eq!(session.spaces[0].icon, "");
     }
 }
 

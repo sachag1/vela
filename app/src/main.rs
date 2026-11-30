@@ -78,6 +78,10 @@ fn main() {
     if std::env::var("VELA_MUTE").is_ok_and(|value| value == "1") {
         arguments.push("--mute-audio".to_string());
     }
+    // Essais : une page de test lit son média sans qu'on clique dessus.
+    if dev::var("VELA_AUTOPLAY").is_some_and(|value| value == "1") {
+        arguments.push("--autoplay-policy=no-user-gesture-required".to_string());
+    }
     if let Some(port) = dev::var("VELA_DEBUG_PORT") {
         arguments.push(format!("--remote-debugging-port={port}"));
     }
