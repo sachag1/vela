@@ -239,6 +239,14 @@ def main():
             press(window, 0x46, 0x21, "F (entrer en plein écran)")
         time.sleep(3.0)
         describe(window)
+        if os.environ.get("TEST_HOLD"):
+            # Laisser jouer les actions de VELA_DEV_ACTIONS (fermer l'onglet,
+            # en ouvrir un autre), puis voir si l'interface est revenue.
+            time.sleep(float(os.environ["TEST_HOLD"]))
+            describe(window)
+            style = user32.GetWindowLongW(window, -16) & 0xFFFFFFFF
+            note("fenêtre " + ("avec son cadre" if style & 0x00C00000 else "sans cadre (plein écran)"))
+            return
         if os.environ.get("TEST_AWAY"):
             # Comme un Alt+Tab aller-retour : la fenêtre perd puis reprend la main.
             note("-> la fenêtre est désactivée puis réactivée")
@@ -260,7 +268,7 @@ def main():
         log = DATA / "vela.log"
         if log.exists():
             for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-                if "média" in line or "plein écran" in line:
+                if "média" in line or "plein écran" in line or "page" in line:
                     print("   journal :", line)
         kernel32.TerminateProcess(process.hProcess, 0)
         time.sleep(0.5)

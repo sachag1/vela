@@ -135,7 +135,8 @@ pub enum Event {
     Command(Command),
     /// La page a pris le focus (un clic dedans).
     PageFocused,
-    Fullscreen { on: bool },
+    /// Une page entre en plein écran (vidéo, visionneuse) ou en sort.
+    Fullscreen { id: TabId, on: bool },
     /// Les extensions du profil et leur état, après chaque changement.
     Extensions(Vec<ExtensionState>),
     /// Une page est arrivée à l'adresse de retour d'une connexion au compte.
@@ -739,7 +740,7 @@ impl State {
                     unsafe {
                         let _ = webview.ContainsFullScreenElement(&mut on);
                     }
-                    state.emit(Event::Fullscreen { on: on.as_bool() });
+                    state.emit(Event::Fullscreen { id, on: on.as_bool() });
                 }
                 Ok(())
             })),

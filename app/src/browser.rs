@@ -296,6 +296,10 @@ pub struct Browser {
     muted: HashSet<TabId>,
     fullscreen: bool,
     window_fullscreen: bool,
+    /// L'onglet dont la page est en plein écran (une vidéo), s'il y en a un.
+    /// Il faut l'en sortir quand on le quitte, sinon l'interface reste
+    /// cachée sur les autres onglets.
+    page_fullscreen: Option<TabId>,
     /// Les extensions chargées dans le moteur, avec leur état.
     extensions: Vec<ExtensionState>,
     /// La section Extensions des réglages.
@@ -538,6 +542,7 @@ impl Browser {
             muted: HashSet::new(),
             fullscreen: false,
             window_fullscreen: false,
+            page_fullscreen: None,
             extensions: Vec::new(),
             extensions_panel,
             panel: None,
@@ -752,6 +757,9 @@ impl Browser {
                 self.current_space = index;
             }
         }
+        if self.page_fullscreen.is_some_and(|other| other != id) {
+            self.leave_page_fullscreen(window);
+        }
         self.active = Some(id);
         self.last_active.insert(self.space_id(), id);
         if !was_loaded {
@@ -794,6 +802,9 @@ impl Browser {
             return;
         };
         let order = self.visible_tabs();
+        if self.page_fullscreen == Some(id) {
+            self.leave_page_fullscreen(window);
+        }
         self.engine.send(Cmd::Close { id });
         self.ready.remove(&id);
         // Plus de page, plus de lecteur : le son coupé ne la suit pas non plus
@@ -1075,7 +1086,13 @@ impl Browser {
                     });
                 }
             }
-            Command::Fullscreen => self.set_fullscreen(!self.window_fullscreen, window),
+            Command::Fullscreen => {
+                if self.page_fullscreen.is_some() {
+                    self.leave_page_fullscreen(window);
+                } else {
+                    self.set_fullscreen(!self.window_fullscreen, window);
+                }
+            }
             Command::DevTools => {
                 if let Some(id) = active {
                     self.engine.send(Cmd::DevTools { id });
@@ -1194,7 +1211,17 @@ impl Browser {
                 self.panel = None;
                 self.close_picker(window, cx);
             }
-            Event::Fullscreen { on } => self.set_fullscreen(on, window),
+            // Seule la page affichée peut cacher l'interface ; une page qui
+            // sort du plein écran ne le défait que si c'était elle.
+            Event::Fullscreen { id, on } => {
+                if on && self.active == Some(id) {
+                    self.page_fullscreen = Some(id);
+                    self.set_fullscreen(true, window);
+                } else if !on && self.page_fullscreen == Some(id) {
+                    self.page_fullscreen = None;
+                    self.set_fullscreen(false, window);
+                }
+            }
             Event::Extensions(list) => self.extensions = list,
             Event::SignedIn { id, url } => self.finish_oauth(id, url, window, cx),
         }
@@ -1370,6 +1397,8 @@ impl Browser {
                     self.top_open = true;
                     self.top.go(1.0, PEEK_IN);
                 }
+                // une demi-seconde sans rien faire
+                "wait" => {}
                 "dock" => self.run(Command::ToggleSidebar, window, cx),
                 "bar" => self.open_bar(true, window, cx),
                 "address" => self.open_bar(false, window, cx),
@@ -1655,10 +1684,8 @@ impl Browser {
         // elle était pour la page. Échap sort au moins du plein écran, et les
         // touches suivantes iront à la page.
         if !self.interface_has_keyboard() {
-            if key == "escape" && self.fullscreen {
-                if let Some(id) = self.active {
-                    self.engine.send(Cmd::ExitFullscreen { id });
-                }
+            if key == "escape" && self.page_fullscreen.is_some() {
+                self.leave_page_fullscreen(window);
             }
             self.keyboard_to_page();
         }
@@ -1819,6 +1846,16 @@ impl Browser {
     /// Met la fenêtre en plein écran ou l'en sort. L'état voulu est tenu ici :
     /// gpui ne change le sien qu'un peu plus tard, on ne peut pas s'y fier
     /// pour savoir s'il faut basculer.
+    /// Fait sortir la page de son plein écran et rend l'interface tout de
+    /// suite, sans attendre sa réponse (elle peut ne jamais venir si
+    /// l'onglet se ferme).
+    fn leave_page_fullscreen(&mut self, window: &mut Window) {
+        if let Some(id) = self.page_fullscreen.take() {
+            self.engine.send(Cmd::ExitFullscreen { id });
+            self.set_fullscreen(false, window);
+        }
+    }
+
     fn set_fullscreen(&mut self, on: bool, window: &mut Window) {
         mark(&format!("plein écran : {on}"));
         self.fullscreen = on;
