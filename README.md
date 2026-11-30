@@ -119,6 +119,12 @@ when the blocker is active.
 No ad blocker catches everything, and sites change constantly: if an ad gets
 through, the blocker's own settings (Privacy › Advanced) let you add lists.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+Releases are built on GitHub Actions from this repository and each signing is approved by hand: see
+[CODE_SIGNING.md](CODE_SIGNING.md).
+
 ## Shortcuts
 
 | Keys | Action |
