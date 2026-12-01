@@ -21,9 +21,9 @@ use std::{
 
 use futures::{channel::mpsc::UnboundedReceiver, StreamExt};
 use gpui::{
-    canvas, div, img, point, prelude::*, px, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, RenderImage, SharedString, Size,
-    Window, WindowControlArea,
+    canvas, deferred, div, img, point, prelude::*, px, rgb, rgba, size, App, Bounds, ClipboardItem,
+    Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    RenderImage, SharedString, Size, Window, WindowControlArea,
 };
 use image::{Frame, RgbaImage};
 use vela_shell::{frame::Cutout, glass, trace::mark, FrameRect, GlassLayer};
@@ -220,6 +220,84 @@ struct Media {
     next: bool,
 }
 
+/// Le menu clic droit d'un onglet : l'onglet visé, et l'endroit du clic.
+struct TabMenu {
+    tab: TabId,
+    at: Point<Pixels>,
+}
+
+/// Ce que fait une entrée du menu d'un onglet.
+#[derive(Clone)]
+enum MenuAction {
+    Reload,
+    Duplicate,
+    CopyUrl,
+    ToggleMute,
+    TogglePin,
+    ToggleEssential,
+    ResetHome,
+    MoveToSpace(String),
+    Close,
+    CloseOthers,
+    CloseBelow,
+}
+
+/// Une ligne du menu : une entrée (son glyphe, son texte, le même en anglais
+/// pour les essais, ce qu'elle fait), un séparateur, ou un petit intitulé.
+enum MenuRow {
+    Item(String, SharedString, String, MenuAction),
+    Separator,
+    Heading(SharedString),
+}
+
+const MENU_WIDTH: f32 = 232.0;
+const MENU_ROW: f32 = 30.0;
+const MENU_PAD: f32 = 6.0;
+const MENU_HEADING: f32 = 24.0;
+const MENU_SEPARATOR: f32 = 9.0;
+
+/// Un onglet qu'on fait glisser : de quoi le reconnaître et dessiner son aperçu.
+#[derive(Clone)]
+struct DraggedTab {
+    id: TabId,
+    title: SharedString,
+    icon: Option<Arc<RenderImage>>,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(200.))
+            .h(px(30.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(15.))
+            .bg(rgb(th().panel))
+            .border_1()
+            .border_color(rgba(th().stroke))
+            .opacity(0.9)
+            .text_size(px(13.))
+            .text_color(rgb(th().text))
+            .when_some(self.icon.clone(), |row, icon| row.child(img(icon).size(px(14.)).rounded(px(3.))))
+            .child(div().flex_1().min_w_0().truncate().child(self.title.clone()))
+    }
+}
+
+/// Où l'on dépose un onglet glissé.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DropTarget {
+    /// Sur un autre onglet : il prend sa place (et son type, épinglé ou non).
+    OnTab(TabId),
+    /// Sur le nom de l'espace : en haut des épinglés.
+    PinnedTop,
+    /// Sur « Nouvel onglet » : en haut des onglets ordinaires.
+    NormalTop,
+    /// Dans le vide sous la liste : tout en bas des onglets ordinaires.
+    NormalEnd,
+}
+
 /// Une infobulle : quelques mots dans une petite plaque.
 struct Tip(SharedString);
 
@@ -294,6 +372,8 @@ pub struct Browser {
     /// Le lecteur : la page qui joue, et les pages dont le son est coupé.
     media: Option<Media>,
     muted: HashSet<TabId>,
+    /// Le menu clic droit d'un onglet, s'il est ouvert.
+    tab_menu: Option<TabMenu>,
     fullscreen: bool,
     window_fullscreen: bool,
     /// L'onglet dont la page est en plein écran (une vidéo), s'il y en a un.
@@ -540,6 +620,7 @@ impl Browser {
             picker_closed: None,
             media: None,
             muted: HashSet::new(),
+            tab_menu: None,
             fullscreen: false,
             window_fullscreen: false,
             page_fullscreen: None,
@@ -657,7 +738,7 @@ impl Browser {
     /// L'interface attend-elle des frappes (barre de commande, réglages,
     /// nom d'un espace) ?
     fn interface_has_keyboard(&self) -> bool {
-        self.bar.is_some() || self.panel.is_some() || self.picker.is_some()
+        self.bar.is_some() || self.panel.is_some() || self.picker.is_some() || self.tab_menu.is_some()
     }
 
     /// Rend le clavier à la page s'il est resté sur la fenêtre de Vela alors
@@ -849,6 +930,304 @@ impl Browser {
         cx.notify();
     }
 
+    fn reload_tab(&mut self, id: TabId, hard: bool) {
+        if self.tab(id).is_some_and(|tab| tab.loaded) {
+            self.engine.send(Cmd::Reload { id, hard });
+        }
+    }
+
+    fn duplicate_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(url) = self.tab(id).map(|tab| tab.url.clone()) {
+            self.open(url, window, cx);
+        }
+    }
+
+    fn copy_tab_url(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if let Some(url) = self.tab(id).map(|tab| store::without_trackers(&tab.url)) {
+            cx.write_to_clipboard(ClipboardItem::new_string(url));
+            self.copied = Some(Instant::now());
+            self.say(t("Adresse copiée", "URL copied"));
+        }
+    }
+
+    /// Épingle un onglet ordinaire, ou désépingle un épinglé. L'adresse du
+    /// moment devient celle où l'onglet revient quand on le ferme.
+    fn toggle_pin_tab(&mut self, id: TabId) {
+        let Some(tab) = self.tab_mut(id) else { return };
+        tab.kind = match tab.kind {
+            Kind::Normal => Kind::Pinned,
+            Kind::Pinned => Kind::Normal,
+            Kind::Essential => return,
+        };
+        tab.home = tab.url.clone();
+        let pinned = tab.kind == Kind::Pinned;
+        self.say(if pinned { t("Onglet épinglé", "Tab pinned") } else { t("Onglet désépinglé", "Tab unpinned") });
+        self.save();
+    }
+
+    /// Fait d'un onglet une tuile Essentials, ou le remet parmi les onglets
+    /// ordinaires de l'espace affiché.
+    fn toggle_essential_tab(&mut self, id: TabId) {
+        let space = self.space_id();
+        let Some(tab) = self.tab_mut(id) else { return };
+        if tab.kind == Kind::Essential {
+            tab.kind = Kind::Normal;
+            tab.space = space;
+            tab.home = tab.url.clone();
+        } else {
+            if tab.kind == Kind::Normal {
+                tab.home = tab.url.clone();
+            }
+            tab.kind = Kind::Essential;
+        }
+        self.save();
+    }
+
+    /// Un onglet épinglé retourne à l'adresse où il a été épinglé.
+    fn reset_to_home(&mut self, id: TabId) {
+        let Some(tab) = self.tab_mut(id) else { return };
+        if tab.loaded {
+            let url = tab.home.clone();
+            self.engine.send(Cmd::Navigate { id, url });
+        }
+    }
+
+    /// Envoie un onglet dans un autre espace. S'il est celui qu'on regarde,
+    /// on le suit dans son nouvel espace.
+    fn move_to_space(&mut self, id: TabId, space: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut(id) else { return };
+        if tab.kind == Kind::Essential || tab.space == space {
+            return;
+        }
+        tab.space = space;
+        if self.active == Some(id) {
+            self.select(id, window, cx);
+        }
+        self.save();
+    }
+
+    /// Ferme les onglets ordinaires de l'espace de `id` que `which` retient
+    /// (d'après leur rang dans la liste et celui de `id`), puis garde `id`.
+    fn close_normals(
+        &mut self,
+        id: TabId,
+        which: impl Fn(usize, usize) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.tab(id).map(|tab| tab.space.clone()) else { return };
+        let list: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.kind == Kind::Normal && tab.space == space)
+            .map(|tab| tab.id)
+            .collect();
+        let Some(here) = list.iter().position(|other| *other == id) else { return };
+        for (rank, other) in list.into_iter().enumerate() {
+            if rank != here && which(rank, here) {
+                self.close(other, window, cx);
+            }
+        }
+        if self.active != Some(id) {
+            self.select(id, window, cx);
+        }
+    }
+
+    /// Déplace un onglet glissé : il prend le type (épinglé ou ordinaire) de
+    /// l'endroit où on le lâche, et s'y insère. Retourne faux s'il ne bouge pas.
+    fn move_tab(&mut self, id: TabId, target: DropTarget) -> bool {
+        let space = self.space_id();
+        let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else { return false };
+        if self.tabs[from].kind == Kind::Essential {
+            return false;
+        }
+        // Le type qu'il prend, et l'onglet devant lequel il s'insère (aucun :
+        // tout à la fin).
+        let first_of = |kind: Kind| {
+            self.tabs
+                .iter()
+                .find(|tab| tab.id != id && tab.kind == kind && tab.space == space)
+                .map(|tab| tab.id)
+        };
+        let (kind, before) = match target {
+            DropTarget::OnTab(other) => {
+                let Some(other) = self.tab(other).filter(|tab| tab.kind != Kind::Essential) else { return false };
+                if other.id == id {
+                    return false;
+                }
+                (other.kind, Some(other.id))
+            }
+            DropTarget::PinnedTop => (Kind::Pinned, first_of(Kind::Pinned)),
+            DropTarget::NormalTop => (Kind::Normal, first_of(Kind::Normal)),
+            DropTarget::NormalEnd => (Kind::Normal, None),
+        };
+        // Vers le bas dans un même groupe, il passe derrière la cible : il
+        // prend sa place, comme dans une liste qu'on réordonne.
+        let after = before
+            .and_then(|other| self.tabs.iter().position(|tab| tab.id == other))
+            .is_some_and(|to| to > from && kind == self.tabs[from].kind);
+        let mut tab = self.tabs.remove(from);
+        if tab.kind != kind {
+            tab.kind = kind;
+            tab.home = tab.url.clone();
+        }
+        let at = match before.and_then(|other| self.tabs.iter().position(|tab| tab.id == other)) {
+            Some(to) => to + usize::from(after),
+            None => self.tabs.len(),
+        };
+        self.tabs.insert(at, tab);
+        self.save();
+        true
+    }
+
+    // ---------- menu d'un onglet ----------
+
+    fn open_tab_menu(&mut self, tab: TabId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.bar = None;
+        if self.picker.is_some() {
+            self.close_picker(window, cx);
+        }
+        self.tab_menu = Some(TabMenu { tab, at });
+        // Le clavier passe de la page à l'interface (pour Échap).
+        unsafe {
+            let _ = SetFocus(Some(HWND(self.hwnd as *mut _)));
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    fn close_tab_menu(&mut self, cx: &mut Context<Self>) {
+        if self.tab_menu.take().is_some() {
+            if self.bar.is_none() && self.picker.is_none() {
+                if let Some(id) = self.active {
+                    self.engine.send(Cmd::Focus { id });
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    /// Les lignes du menu d'un onglet : seulement ce qui a un sens pour lui,
+    /// par groupes séparés d'un trait fin.
+    fn menu_rows(&self, id: TabId) -> Vec<MenuRow> {
+        let Some(tab) = self.tab(id) else { return Vec::new() };
+        let item = |glyph: &str, fr: &'static str, en: &'static str, action: MenuAction| {
+            MenuRow::Item(glyph.to_string(), t(fr, en).into(), en.to_string(), action)
+        };
+        let mut groups: Vec<Vec<MenuRow>> = Vec::new();
+
+        let mut page = Vec::new();
+        if tab.loaded {
+            page.push(item("\u{E72C}", "Recharger", "Reload", MenuAction::Reload));
+        }
+        page.push(item("\u{E8C8}", "Dupliquer", "Duplicate", MenuAction::Duplicate));
+        page.push(item("\u{E71B}", "Copier l'adresse", "Copy address", MenuAction::CopyUrl));
+        if tab.loaded {
+            if self.muted.contains(&id) {
+                page.push(item("\u{E767}", "Réactiver le son", "Unmute", MenuAction::ToggleMute));
+            } else {
+                page.push(item("\u{E74F}", "Couper le son", "Mute", MenuAction::ToggleMute));
+            }
+        }
+        groups.push(page);
+
+        let mut place = Vec::new();
+        match tab.kind {
+            Kind::Normal => place.push(item("\u{E718}", "Épingler", "Pin", MenuAction::TogglePin)),
+            Kind::Pinned => place.push(item("\u{E77A}", "Désépingler", "Unpin", MenuAction::TogglePin)),
+            Kind::Essential => {}
+        }
+        if tab.kind == Kind::Essential {
+            place.push(item("\u{E735}", "Retirer des Essentials", "Remove from Essentials", MenuAction::ToggleEssential));
+        } else {
+            place.push(item("\u{E734}", "Ajouter aux Essentials", "Add to Essentials", MenuAction::ToggleEssential));
+        }
+        if tab.kind == Kind::Pinned && tab.loaded {
+            place.push(item("\u{E7A7}", "Revenir à l'adresse épinglée", "Back to pinned address", MenuAction::ResetHome));
+        }
+        groups.push(place);
+
+        if tab.kind != Kind::Essential && self.spaces.len() > 1 {
+            let mut spaces = vec![MenuRow::Heading(t("Déplacer vers", "Move to").into())];
+            for (index, space) in self.spaces.iter().enumerate().filter(|(_, space)| space.id != tab.space) {
+                spaces.push(MenuRow::Item(
+                    self.space_icon(index).to_string(),
+                    space.name.clone().into(),
+                    format!("Move to {}", space.name),
+                    MenuAction::MoveToSpace(space.id.clone()),
+                ));
+            }
+            groups.push(spaces);
+        }
+
+        let mut close = Vec::new();
+        if tab.loaded || tab.kind == Kind::Normal {
+            close.push(item("\u{E711}", "Fermer l'onglet", "Close tab", MenuAction::Close));
+        }
+        if tab.kind == Kind::Normal {
+            let list: Vec<TabId> = self
+                .tabs
+                .iter()
+                .filter(|other| other.kind == Kind::Normal && other.space == tab.space)
+                .map(|other| other.id)
+                .collect();
+            let here = list.iter().position(|other| *other == id).unwrap_or(0);
+            if list.len() > 1 {
+                close.push(item("\u{E8BB}", "Fermer les autres onglets", "Close other tabs", MenuAction::CloseOthers));
+            }
+            if here + 1 < list.len() {
+                close.push(item("\u{E74B}", "Fermer ceux en dessous", "Close tabs below", MenuAction::CloseBelow));
+            }
+        }
+        groups.push(close);
+
+        let mut rows = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            if !rows.is_empty() {
+                rows.push(MenuRow::Separator);
+            }
+            rows.extend(group);
+        }
+        rows
+    }
+
+    fn run_menu_action(&mut self, id: TabId, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        // Le menu se referme avant l'action : elle peut changer d'onglet.
+        self.tab_menu = None;
+        match action {
+            MenuAction::Reload => self.reload_tab(id, false),
+            MenuAction::Duplicate => self.duplicate_tab(id, window, cx),
+            MenuAction::CopyUrl => self.copy_tab_url(id, cx),
+            MenuAction::ToggleMute => self.toggle_mute_tab(id),
+            MenuAction::TogglePin => self.toggle_pin_tab(id),
+            MenuAction::ToggleEssential => self.toggle_essential_tab(id),
+            MenuAction::ResetHome => self.reset_to_home(id),
+            MenuAction::MoveToSpace(space) => self.move_to_space(id, space, window, cx),
+            MenuAction::Close => self.close(id, window, cx),
+            MenuAction::CloseOthers => self.close_normals(id, |_, _| true, window, cx),
+            MenuAction::CloseBelow => self.close_normals(id, |rank, here| rank > here, window, cx),
+        }
+        if self.bar.is_none() && self.picker.is_none() {
+            if let Some(active) = self.active {
+                self.engine.send(Cmd::Focus { id: active });
+            }
+        }
+        cx.notify();
+    }
+
+    /// La hauteur du menu, pour le garder dans la fenêtre.
+    fn menu_height(rows: &[MenuRow]) -> f32 {
+        2. * MENU_PAD
+            + rows
+                .iter()
+                .map(|row| match row {
+                    MenuRow::Item(..) => MENU_ROW,
+                    MenuRow::Heading(_) => MENU_HEADING,
+                    MenuRow::Separator => MENU_SEPARATOR,
+                })
+                .sum::<f32>()
+    }
+
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.visible_tabs();
         if order.is_empty() {
@@ -973,6 +1352,11 @@ impl Browser {
 
     fn toggle_mute(&mut self) {
         let Some(id) = self.media.as_ref().map(|media| media.tab) else { return };
+        self.toggle_mute_tab(id);
+    }
+
+    /// Coupe le son d'une page, ou le remet.
+    fn toggle_mute_tab(&mut self, id: TabId) {
         let on = self.muted.insert(id);
         if !on {
             self.muted.remove(&id);
@@ -1014,28 +1398,18 @@ impl Browser {
                 }
             }
             Command::TogglePin => {
-                if let Some(tab) = active.and_then(|id| self.tab_mut(id)) {
-                    tab.kind = match tab.kind {
-                        Kind::Normal => Kind::Pinned,
-                        Kind::Pinned => Kind::Normal,
-                        Kind::Essential => Kind::Essential,
-                    };
-                    tab.home = tab.url.clone();
-                    let pinned = tab.kind == Kind::Pinned;
-                    self.say(if pinned { t("Onglet épinglé", "Tab pinned") } else { t("Onglet désépinglé", "Tab unpinned") });
-                    self.save();
+                if let Some(id) = active {
+                    self.toggle_pin_tab(id);
                 }
             }
             Command::DuplicateTab => {
-                if let Some(url) = self.active_tab().map(|tab| tab.url.clone()) {
-                    self.open(url, window, cx);
+                if let Some(id) = active {
+                    self.duplicate_tab(id, window, cx);
                 }
             }
             Command::CopyUrl => {
-                if let Some(url) = self.active_tab().map(|tab| store::without_trackers(&tab.url)) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
-                    self.copied = Some(Instant::now());
-                    self.say(t("Adresse copiée", "URL copied"));
+                if let Some(id) = active {
+                    self.copy_tab_url(id, cx);
                 }
             }
             Command::ToggleSidebar => {
@@ -1090,10 +1464,7 @@ impl Browser {
             }
             Command::Reload | Command::HardReload => {
                 if let Some(id) = active {
-                    self.engine.send(Cmd::Reload {
-                        id,
-                        hard: command == Command::HardReload,
-                    });
+                    self.reload_tab(id, command == Command::HardReload);
                 }
             }
             Command::Fullscreen => {
@@ -1267,8 +1638,8 @@ impl Browser {
 
         // La barre latérale : elle vient quand la souris reste au bord gauche,
         // repart quand elle s'en éloigne.
-        // (tenue ouverte tant que le sélecteur d'espace l'est : on y tape un nom)
-        if !self.docked && !self.fullscreen && !self.hold_peek && self.picker.is_none() {
+        // (tenue ouverte tant que le sélecteur d'espace ou le menu d'un onglet l'est)
+        if !self.docked && !self.fullscreen && !self.hold_peek && self.picker.is_none() && self.tab_menu.is_none() {
             let at_edge = pointer.is_some_and(|(x, _)| x <= EDGE_ZONE);
             let near = pointer.is_some_and(|(x, _)| x <= SIDEBAR_WIDTH + AWAY_MARGIN);
             if !self.peek_open {
@@ -1443,6 +1814,43 @@ impl Browser {
                 "ext-install" | "ext-off" | "ext-on" | "ext-remove" => self.extensions_dev_action(name, argument, cx),
                 "pin" => self.run(Command::TogglePin, window, cx),
                 "fold" => self.toggle_fold(cx),
+                // Le menu de l'onglet visible n° N, puis l'une de ses entrées.
+                "tab-menu" => {
+                    let id = self.visible_tabs().get(argument.parse().unwrap_or(0)).copied();
+                    if let Some(id) = id {
+                        let at = point(px(150.), px(120. + 36. * argument.parse::<f32>().unwrap_or(0.)));
+                        self.open_tab_menu(id, at, window, cx);
+                    }
+                }
+                "menu-item" => {
+                    let wanted = argument.to_lowercase();
+                    let found = self.tab_menu.as_ref().and_then(|menu| {
+                        self.menu_rows(menu.tab).into_iter().find_map(|row| match row {
+                            MenuRow::Item(_, _, en, action) if en.to_lowercase().starts_with(&wanted) => {
+                                Some((menu.tab, action))
+                            }
+                            _ => None,
+                        })
+                    });
+                    if let Some((id, action)) = found {
+                        self.run_menu_action(id, action, window, cx);
+                    }
+                }
+                // `drag:N:M` : l'onglet visible N lâché sur le M ; M peut aussi
+                // être `header`, `top` (sous « Nouvel onglet ») ou `end`.
+                "drag" => {
+                    let (from, to) = argument.split_once(':').unwrap_or((argument, ""));
+                    let order = self.visible_tabs();
+                    let target = match to {
+                        "header" => Some(DropTarget::PinnedTop),
+                        "top" => Some(DropTarget::NormalTop),
+                        "end" => Some(DropTarget::NormalEnd),
+                        _ => to.parse::<usize>().ok().and_then(|n| order.get(n)).map(|id| DropTarget::OnTab(*id)),
+                    };
+                    if let (Some(id), Some(target)) = (from.parse::<usize>().ok().and_then(|n| order.get(n)), target) {
+                        self.move_tab(*id, target);
+                    }
+                }
                 "space-add" => self.add_space(window, cx),
                 "space-picker" => {
                     let id = self.space_id();
@@ -1673,6 +2081,9 @@ impl Browser {
                 _ => {}
             }
         }
+        if self.tab_menu.is_some() && key == "escape" {
+            return self.close_tab_menu(cx);
+        }
         if self.picker.is_some() && (key == "escape" || key == "enter") {
             return self.close_picker(window, cx);
         }
@@ -1689,6 +2100,7 @@ impl Browser {
             if self.bar.is_some() {
                 self.bar = None;
             }
+            self.tab_menu = None;
             return self.run(command, window, cx);
         }
         // Une touche arrivée jusqu'ici alors que l'interface n'attend rien :
@@ -2006,10 +2418,40 @@ impl Browser {
             .flex_none()
             .rounded(px(ROW_HEIGHT / 2.))
             .cursor_pointer()
-            .text_color(if active || tab.loaded { rgb(th().text) } else { rgb(th().dim) })
-            .when(active, |row| row.child(self.glass_under(ROW_HEIGHT / 2., slide)))
+            // Trois états : l'onglet qu'on regarde (verre, fond clair, texte
+            // plein et un peu gras), un onglet chargé (texte normal), un onglet
+            // endormi (texte atténué, favicon à demi transparent).
+            .text_color(if active {
+                rgb(0xffffff)
+            } else if tab.loaded {
+                rgb(th().text)
+            } else {
+                rgb(th().dim)
+            })
+            .when(active, |row| {
+                row.bg(rgba(0xffffff1f))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(self.glass_under(ROW_HEIGHT / 2., slide))
+            })
             .when(!active, |row| row.hover(|style| style.bg(rgba(th().hover))))
             .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_tab_menu(id, event.position, window, cx)
+                }),
+            )
+            .on_drag(
+                DraggedTab { id, title: tab.title.clone().into(), icon: tab.icon.clone() },
+                |dragged, _offset, _window, cx| cx.new(|_| dragged.clone()),
+            )
+            .drag_over::<DraggedTab>(move |style, dragged, _window, _cx| {
+                if dragged.id == id { style } else { style.bg(rgba(0xffffff2e)) }
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _window, cx| {
+                this.move_tab(dragged.id, DropTarget::OnTab(id));
+                cx.notify();
+            }))
             .child(
                 div()
                     .relative()
@@ -2019,7 +2461,12 @@ impl Browser {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(Self::favicon(tab, 16.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(!active && !tab.loaded, |icon| icon.opacity(0.5))
+                            .child(Self::favicon(tab, 16.)),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(tab.title.clone()))
                     // La croix : sur tout onglet ordinaire, même pas encore
                     // chargé ; sur un onglet épinglé, seulement s'il est
@@ -2127,6 +2574,12 @@ impl Browser {
                         tile.bg(rgba(0xffffff0d)).hover(|style| style.bg(rgba(0xffffff1c)))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.open_tab_menu(id, event.position, window, cx)
+                        }),
+                    )
                     .child(
                         div()
                             .relative()
@@ -2159,6 +2612,11 @@ impl Browser {
             .text_color(rgb(th().dim))
             .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
             .on_click(cx.listener(|this, _, _window, cx| this.toggle_fold(cx)))
+            .drag_over::<DraggedTab>(|style, _, _, _| style.bg(rgba(0xffffff2e)))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
+                this.move_tab(dragged.id, DropTarget::PinnedTop);
+                cx.notify();
+            }))
             .child(
                 div()
                     .w(px(12.))
@@ -2186,10 +2644,23 @@ impl Browser {
             .gap(px(2.))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
+                this.move_tab(dragged.id, DropTarget::NormalEnd);
+                cx.notify();
+            }));
         for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Normal && tab.space == space) {
             normal = normal.child(self.tab_row(tab, slide, cx));
         }
+        // Le vide sous la dernière ligne : y lâcher un onglet le met en bas.
+        normal = normal.child(
+            div()
+                .id("tabs-end")
+                .flex_1()
+                .min_h(px(24.))
+                .rounded(px(ROW_HEIGHT / 2.))
+                .drag_over::<DraggedTab>(|style, _, _, _| style.bg(rgba(0xffffff1c))),
+        );
 
         let new_tab = div()
             .id("new-tab")
@@ -2204,6 +2675,11 @@ impl Browser {
             .text_color(rgb(th().dim))
             .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
             .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTab, window, cx)))
+            .drag_over::<DraggedTab>(|style, _, _, _| style.bg(rgba(0xffffff2e)))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
+                this.move_tab(dragged.id, DropTarget::NormalTop);
+                cx.notify();
+            }))
             .child(div().w(px(16.)).font_family(ICONS).text_size(px(12.)).child("\u{E710}"))
             .child(t("Nouvel onglet", "New Tab"))
             .child(div().flex_1())
@@ -2518,6 +2994,85 @@ impl Browser {
                     // Le bloqueur de publicité : allumé quand il est chargé.
                     .child(self.icon_button("shield", "\u{EA18}", blocking, Command::AdBlocker, cx)),
             )
+    }
+
+    /// Le menu clic droit d'un onglet. La page est une fenêtre native au-dessus
+    /// de la zone de page : le menu reste donc dans la largeur de la barre
+    /// latérale, et dans la hauteur de la fenêtre.
+    fn tab_menu_view(&self, menu: &TabMenu, window_height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = menu.tab;
+        let rows = self.menu_rows(id);
+        let height = Self::menu_height(&rows);
+        let left = f32::from(menu.at.x).min(SIDEBAR_WIDTH - MENU_WIDTH - 8.).max(8.);
+        let top = f32::from(menu.at.y).min(window_height - height - 8.).max(8.);
+        let mut list = div()
+            .id("tab-menu")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(MENU_WIDTH))
+            .p(px(MENU_PAD))
+            .flex()
+            .flex_col()
+            .rounded(px(14.))
+            .bg(rgb(th().panel))
+            .border_1()
+            .border_color(rgba(th().stroke))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _window, cx| this.close_tab_menu(cx)));
+        for (index, row) in rows.into_iter().enumerate() {
+            list = match row {
+                MenuRow::Separator => list.child(
+                    div().h(px(MENU_SEPARATOR)).flex().items_center().child(div().h(px(1.)).w_full().bg(rgba(th().stroke))),
+                ),
+                MenuRow::Heading(text) => list.child(
+                    div()
+                        .h(px(MENU_HEADING))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .text_color(rgba(th().faint))
+                        .child(text),
+                ),
+                MenuRow::Item(glyph, text, _, action) => {
+                    let group = SharedString::from(format!("menu-{index}"));
+                    list.child(
+                        div()
+                            .id(("menu-item", index))
+                            .group(group.clone())
+                            .h(px(MENU_ROW))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(rgb(th().text))
+                            .hover(|style| style.bg(rgba(th().hover)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_menu_action(id, action.clone(), window, cx)
+                            }))
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .flex_none()
+                                    .flex()
+                                    .justify_center()
+                                    .font_family(ICONS)
+                                    .text_size(px(12.))
+                                    .text_color(rgb(th().dim))
+                                    .group_hover(group, |style| style.text_color(rgb(th().text)))
+                                    .child(glyph),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(text)),
+                    )
+                }
+            };
+        }
+        deferred(list).with_priority(1)
     }
 
     fn command_bar(&self, bar: &Bar, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2882,6 +3437,10 @@ impl Render for Browser {
 
         if let (Some(section), Some(bounds)) = (self.panel, panel_bounds) {
             root = root.child(self.settings_panel(section, bounds, cx));
+        }
+
+        if let Some(menu) = &self.tab_menu {
+            root = root.child(self.tab_menu_view(menu, height, cx));
         }
 
         if let Some((text, _)) = &self.toast {
