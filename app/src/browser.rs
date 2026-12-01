@@ -891,6 +891,15 @@ impl Browser {
         }
     }
 
+    /// Replie ou déplie les onglets épinglés de l'espace affiché.
+    fn toggle_fold(&mut self, cx: &mut Context<Self>) {
+        if let Some(item) = self.spaces.get_mut(self.current_space) {
+            item.folded = !item.folded;
+            self.save();
+        }
+        cx.notify();
+    }
+
     fn set_space_icon(&mut self, id: &str, glyph: String) {
         if let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) {
             space.icon = glyph;
@@ -917,6 +926,7 @@ impl Browser {
             id: id.clone(),
             name: format!("{} {number}", t("Espace", "Space")),
             icon: icon.to_string(),
+            folded: false,
         });
         let index = self.spaces.len() - 1;
         self.switch_space(index, window, cx);
@@ -1432,6 +1442,7 @@ impl Browser {
                 "install-blocker" => self.install_blocker(cx),
                 "ext-install" | "ext-off" | "ext-on" | "ext-remove" => self.extensions_dev_action(name, argument, cx),
                 "pin" => self.run(Command::TogglePin, window, cx),
+                "fold" => self.toggle_fold(cx),
                 "space-add" => self.add_space(window, cx),
                 "space-picker" => {
                     let id = self.space_id();
@@ -2128,8 +2139,39 @@ impl Browser {
             );
         }
 
-        let mut pinned = div().flex().flex_col().gap(px(2.)).flex_none();
+        // Le nom de l'espace, puis ses onglets épinglés : un clic sur le nom
+        // les replie (l'onglet affiché, lui, reste visible, comme dans Zen).
+        let folded = self.spaces.get(self.current_space).is_some_and(|item| item.folded);
+        let name = self.spaces.get(self.current_space).map(|item| item.name.clone()).unwrap_or_default();
+        let header = div()
+            .id("space-header")
+            .h(px(28.))
+            .flex_none()
+            .pl(px(10.))
+            .pr(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(th().dim))
+            .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
+            .on_click(cx.listener(|this, _, _window, cx| this.toggle_fold(cx)))
+            .child(
+                div()
+                    .w(px(12.))
+                    .font_family(ICONS)
+                    .text_size(px(9.))
+                    .child(if folded { "\u{E76C}" } else { "\u{E70D}" }),
+            )
+            .child(div().flex_1().truncate().child(name));
+        let mut pinned = div().flex().flex_col().gap(px(2.)).flex_none().child(header);
         for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Pinned && tab.space == space) {
+            if folded && self.active != Some(tab.id) {
+                continue;
+            }
             pinned = pinned.child(self.tab_row(tab, slide, cx));
         }
         // (la liste déborde de 10 px de chaque côté, jusqu'aux bords de la

@@ -115,10 +115,15 @@ pub fn is_default() -> bool {
 /// Ouvre la page de Windows où choisir le navigateur par défaut, sur Vela
 /// quand Windows sait le faire (Windows 11).
 ///
-/// Par l'Explorateur, lancé sans l'attendre : l'appel direct à Windows
+/// Par un processus à part, lancé sans l'attendre : l'appel direct à Windows
 /// (`ShellExecute`) peut ne jamais revenir, et figeait toute l'interface.
+/// Pas par `explorer.exe <adresse>` : sur certains PC l'Explorateur ignore
+/// l'adresse et ouvre simplement le dossier Documents.
 pub fn open_windows_settings() {
-    let _ = std::process::Command::new("explorer.exe")
-        .arg(format!("ms-settings:defaultapps?registeredAppUser={NAME}"))
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("cmd.exe")
+        .raw_arg(format!("/d /c start \"\" \"ms-settings:defaultapps?registeredAppUser={NAME}\""))
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }

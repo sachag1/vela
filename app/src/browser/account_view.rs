@@ -119,6 +119,7 @@ impl Browser {
                     name: space["name"].as_str().unwrap_or_default().to_string(),
                     // (absent chez un ordinateur plus ancien : l'icône de son rang)
                     icon: space["icon"].as_str().unwrap_or_default().to_string(),
+                    folded: space["folded"].as_bool().unwrap_or(false),
                 })
             })
             .collect();

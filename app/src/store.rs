@@ -52,6 +52,9 @@ pub struct SavedSpace {
     /// Le glyphe de l'espace dans la barre latérale (vide : celui de son rang).
     #[serde(default)]
     pub icon: String,
+    /// Ses onglets épinglés repliés sous son nom, dans la barre latérale.
+    #[serde(default)]
+    pub folded: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -81,6 +84,7 @@ impl Session {
                 id: "vela".into(),
                 name: "Vela".into(),
                 icon: String::new(),
+                folded: false,
             });
         }
         session.current_space = session.current_space.min(session.spaces.len() - 1);

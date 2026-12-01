@@ -249,6 +249,7 @@ fn session(file: &Path, work: &Path) -> Result<(Vec<SavedSpace>, Vec<SavedTab>),
                         id: space["uuid"].as_str()?.to_string(),
                         name: space["name"].as_str().unwrap_or("Zen").to_string(),
                         icon: String::new(),
+                        folded: false,
                     })
                 })
                 .collect()
