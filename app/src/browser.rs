@@ -296,6 +296,8 @@ enum DropTarget {
     NormalTop,
     /// Dans le vide sous la liste : tout en bas des onglets ordinaires.
     NormalEnd,
+    /// Sur la grille des Essentials (hors d'une tuile) : à la fin de la grille.
+    EssentialsEnd,
 }
 
 /// Une infobulle : quelques mots dans une petite plaque.
@@ -1038,9 +1040,6 @@ impl Browser {
     fn move_tab(&mut self, id: TabId, target: DropTarget) -> bool {
         let space = self.space_id();
         let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else { return false };
-        if self.tabs[from].kind == Kind::Essential {
-            return false;
-        }
         // Le type qu'il prend, et l'onglet devant lequel il s'insère (aucun :
         // tout à la fin).
         let first_of = |kind: Kind| {
@@ -1051,7 +1050,7 @@ impl Browser {
         };
         let (kind, before) = match target {
             DropTarget::OnTab(other) => {
-                let Some(other) = self.tab(other).filter(|tab| tab.kind != Kind::Essential) else { return false };
+                let Some(other) = self.tab(other) else { return false };
                 if other.id == id {
                     return false;
                 }
@@ -1060,6 +1059,7 @@ impl Browser {
             DropTarget::PinnedTop => (Kind::Pinned, first_of(Kind::Pinned)),
             DropTarget::NormalTop => (Kind::Normal, first_of(Kind::Normal)),
             DropTarget::NormalEnd => (Kind::Normal, None),
+            DropTarget::EssentialsEnd => (Kind::Essential, None),
         };
         // Vers le bas dans un même groupe, il passe derrière la cible : il
         // prend sa place, comme dans une liste qu'on réordonne.
@@ -1068,8 +1068,17 @@ impl Browser {
             .is_some_and(|to| to > from && kind == self.tabs[from].kind);
         let mut tab = self.tabs.remove(from);
         if tab.kind != kind {
+            // Une adresse d'accueil neuve dès qu'il devient ou cesse d'être
+            // ordinaire ; épinglé et essentiel gardent celle qu'ils avaient.
+            if tab.kind == Kind::Normal || kind == Kind::Normal {
+                tab.home = tab.url.clone();
+            }
+            // Les Essentials sont de tous les espaces : en sortant, l'onglet
+            // arrive dans l'espace affiché.
+            if tab.kind == Kind::Essential {
+                tab.space = space.clone();
+            }
             tab.kind = kind;
-            tab.home = tab.url.clone();
         }
         let at = match before.and_then(|other| self.tabs.iter().position(|tab| tab.id == other)) {
             Some(to) => to + usize::from(after),
@@ -1638,8 +1647,16 @@ impl Browser {
 
         // La barre latérale : elle vient quand la souris reste au bord gauche,
         // repart quand elle s'en éloigne.
-        // (tenue ouverte tant que le sélecteur d'espace ou le menu d'un onglet l'est)
-        if !self.docked && !self.fullscreen && !self.hold_peek && self.picker.is_none() && self.tab_menu.is_none() {
+        // (tenue ouverte tant que le sélecteur d'espace ou le menu d'un onglet
+        // l'est, et pendant qu'on y fait glisser un onglet : sortir un instant
+        // de la barre ne doit pas la refermer sous le glisser)
+        if !self.docked
+            && !self.fullscreen
+            && !self.hold_peek
+            && self.picker.is_none()
+            && self.tab_menu.is_none()
+            && !cx.has_active_drag()
+        {
             let at_edge = pointer.is_some_and(|(x, _)| x <= EDGE_ZONE);
             let near = pointer.is_some_and(|(x, _)| x <= SIDEBAR_WIDTH + AWAY_MARGIN);
             if !self.peek_open {
@@ -2557,7 +2574,31 @@ impl Browser {
 
         // Les essentiels : une grille de tuiles, quatre par ligne.
         let tile = (SIDEBAR_WIDTH - 2. * 10. - 3. * 6.) / 4.;
-        let mut essentials = div().flex().flex_wrap().gap(px(6.)).flex_none();
+        let dragging_tab = cx.has_active_drag();
+        let mut essentials = div()
+            .id("essentials")
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .flex_none()
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
+                this.move_tab(dragged.id, DropTarget::EssentialsEnd);
+                cx.notify();
+            }));
+        // Pas encore d'Essentials : pendant un glisser, une tuile vide montre
+        // où les déposer.
+        if dragging_tab && !self.tabs.iter().any(|tab| tab.kind == Kind::Essential) {
+            essentials = essentials.child(
+                div()
+                    .id("essentials-empty")
+                    .w(px(tile))
+                    .h(px(44.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgba(th().stroke))
+                    .drag_over::<DraggedTab>(|style, _, _, _| style.bg(rgba(0xffffff2e))),
+            );
+        }
         for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Essential) {
             let id = tab.id;
             let active = self.active == Some(id);
@@ -2580,6 +2621,17 @@ impl Browser {
                             this.open_tab_menu(id, event.position, window, cx)
                         }),
                     )
+                    .on_drag(
+                        DraggedTab { id, title: tab.title.clone().into(), icon: tab.icon.clone() },
+                        |dragged, _offset, _window, cx| cx.new(|_| dragged.clone()),
+                    )
+                    .drag_over::<DraggedTab>(move |style, dragged, _window, _cx| {
+                        if dragged.id == id { style } else { style.bg(rgba(0xffffff38)) }
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTab, _window, cx| {
+                        this.move_tab(dragged.id, DropTarget::OnTab(id));
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .relative()
