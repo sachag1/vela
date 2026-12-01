@@ -57,14 +57,62 @@ fn get(url: &str) -> Result<ureq::Response, String> {
 
 /// La dernière version publiée, si elle est plus récente que celle-ci.
 /// Bloquant : à appeler hors du fil de l'interface.
-pub fn check() -> Option<Release> {
-    let url = format!("https://api.github.com/repos/{}/releases/latest", repository());
-    let body = get(&url).ok()?.into_string().ok()?;
-    let release: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let version = release.get("tag_name")?.as_str()?.trim_start_matches('v').to_string();
-    if !newer(&version, &current()) {
-        return None;
+/// Une erreur : la recherche n'a pas abouti (réseau, GitHub injoignable),
+/// à ne pas confondre avec « rien de nouveau ».
+pub fn check() -> Result<Option<Release>, String> {
+    match check_with_api() {
+        Ok(found) => Ok(found),
+        // L'API de GitHub n'accepte que 60 demandes par heure et par adresse :
+        // au-delà, la page publique des versions, qui n'a pas cette limite.
+        Err(error) => check_without_api().map_err(|other| format!("{error} / {other}")),
     }
+}
+
+fn check_with_api() -> Result<Option<Release>, String> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repository());
+    let body = get(&url)?.into_string().map_err(|error| error.to_string())?;
+    let release: serde_json::Value = serde_json::from_str(&body).map_err(|error| error.to_string())?;
+    let version = release
+        .get("tag_name")
+        .and_then(|tag| tag.as_str())
+        .ok_or("réponse sans version")?
+        .trim_start_matches('v')
+        .to_string();
+    if !newer(&version, &current()) {
+        return Ok(None);
+    }
+    Ok(release_from_api(&release, version))
+}
+
+/// Sans l'API : `releases/latest` renvoie vers la page de la dernière
+/// version, dont l'adresse donne le numéro ; l'empreinte est publiée à côté
+/// de l'exécutable (`vela.exe.sha256`).
+fn check_without_api() -> Result<Option<Release>, String> {
+    let page = get(&format!("https://github.com/{}/releases/latest", repository()))?;
+    let tag = page
+        .get_url()
+        .rsplit_once("/releases/tag/")
+        .map(|(_, tag)| tag.to_string())
+        .filter(|tag| !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+        .ok_or("page des versions inattendue")?;
+    let version = tag.trim_start_matches('v').to_string();
+    if !newer(&version, &current()) {
+        return Ok(None);
+    }
+    let base = format!("https://github.com/{}/releases/download/{tag}", repository());
+    let text = get(&format!("{base}/vela.exe.sha256"))?.into_string().map_err(|error| error.to_string())?;
+    let sha256 = text.split_whitespace().next().unwrap_or_default().to_lowercase();
+    if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("empreinte illisible".into());
+    }
+    Ok(Some(Release {
+        version,
+        url: format!("{base}/vela.exe"),
+        sha256,
+    }))
+}
+
+fn release_from_api(release: &serde_json::Value, version: String) -> Option<Release> {
     let asset = release
         .get("assets")?
         .as_array()?

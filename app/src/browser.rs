@@ -444,7 +444,7 @@ impl Browser {
             loop {
                 executor.timer(wait).await;
                 wait = again;
-                let found = cx.background_spawn(async move { update::check() }).await;
+                let found = cx.background_spawn(async move { update::check() }).await.ok().flatten();
                 mark(&format!("mise à jour : {}", found.as_ref().map_or("rien de nouveau", |release| release.version.as_str())));
                 // Une recherche qui échoue (pas de réseau) n'efface pas une
                 // version déjà trouvée.

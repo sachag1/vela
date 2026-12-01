@@ -72,6 +72,9 @@ jobs:
           Copy-Item -Recurse licenses out/Vela/licenses
           Copy-Item out/Vela/vela.exe out/vela.exe
           Compress-Archive -Path out/Vela -DestinationPath out/Vela-windows-x64.zip
+          # L'empreinte à côté de l'exécutable : la mise à jour intégrée la lit
+          # quand l'API de GitHub refuse (limite de 60 demandes par heure).
+          "$((Get-FileHash out/vela.exe -Algorithm SHA256).Hash.ToLower())  vela.exe" | Set-Content -NoNewline -Encoding ascii out/vela.exe.sha256
           Get-FileHash out/vela.exe, out/Vela-windows-x64.zip | Format-Table -AutoSize
           $signature = (Get-AuthenticodeSignature out/vela.exe).Status
           "Signature: $signature"
@@ -85,6 +88,7 @@ jobs:
           name: vela-package
           path: |
             out/vela.exe
+            out/vela.exe.sha256
             out/Vela-windows-x64.zip
 
       - name: Attach to the release and publish it
@@ -92,5 +96,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload ${{ inputs.tag }} out/vela.exe out/Vela-windows-x64.zip --clobber
+          gh release upload ${{ inputs.tag }} out/vela.exe out/vela.exe.sha256 out/Vela-windows-x64.zip --clobber
           gh release edit ${{ inputs.tag }} --draft=false --latest

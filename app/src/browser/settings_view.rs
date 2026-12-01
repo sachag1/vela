@@ -195,10 +195,17 @@ impl Browser {
             let found = checking.await;
             let _ = this.update(cx, |this, cx| {
                 match &found {
-                    Some(release) => this.say(format!("{} {}", t("Nouvelle version :", "New version:"), release.version)),
-                    None => this.say(t("Vela est à jour", "Vela is up to date")),
+                    Ok(Some(release)) => this.say(format!("{} {}", t("Nouvelle version :", "New version:"), release.version)),
+                    Ok(None) => this.say(t("Vela est à jour", "Vela is up to date")),
+                    Err(_) => this.say(t(
+                        "Vérification impossible pour l'instant, réessayez plus tard",
+                        "Could not check for updates right now, try again later",
+                    )),
                 }
-                this.update = found;
+                // (une recherche qui échoue n'efface pas une version déjà trouvée)
+                if let Ok(found) = found {
+                    this.update = found;
+                }
                 cx.notify();
             });
         })
