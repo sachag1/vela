@@ -184,6 +184,9 @@ pub struct Settings {
     pub default_prompt: bool,
     /// Mettre en pause les onglets qu'on ne regarde plus, pour la mémoire.
     pub sleep_tabs: bool,
+    /// Fenêtre privée : les réglages n'y sont jamais écrits.
+    #[serde(skip)]
+    pub private: bool,
 }
 
 impl Default for Settings {
@@ -198,6 +201,7 @@ impl Default for Settings {
             blocker_level: 3,
             default_prompt: true,
             sleep_tabs: true,
+            private: false,
         }
     }
 }
@@ -211,6 +215,9 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        if self.private {
+            return;
+        }
         let dir = store::data_dir();
         let _ = fs::create_dir_all(&dir);
         if let Ok(json) = serde_json::to_vec_pretty(self) {

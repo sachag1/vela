@@ -337,6 +337,8 @@ pub struct Browser {
     glass: Rc<RefCell<GlassLayer>>,
     settings: Settings,
     history: History,
+    /// Fenêtre de navigation privée : rien n'est écrit sur le disque.
+    private: bool,
 
     spaces: Vec<SavedSpace>,
     current_space: usize,
@@ -442,6 +444,7 @@ impl Browser {
         urls: std::sync::mpsc::Receiver<String>,
         session: Session,
         hwnd: isize,
+        private: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -502,7 +505,8 @@ impl Browser {
 
         // L'historique et les icônes : lus hors du fil de l'interface, la
         // fenêtre n'attend pas après eux.
-        let loading = cx.background_spawn(async move { History::load() });
+        // (jamais en navigation privée : ni lu, ni montré)
+        let loading = cx.background_spawn(async move { if private { History::default() } else { History::load() } });
         cx.spawn(async move |this, cx| {
             let history = loading.await;
             let _ = this.update(cx, |this, _| this.history = history);
@@ -524,6 +528,10 @@ impl Browser {
             .and_then(|seconds| seconds.parse().ok())
             .map_or(UPDATE_EVERY, Duration::from_secs);
         cx.spawn(async move |this, cx| {
+            // Pas de mise à jour depuis une fenêtre privée.
+            if private {
+                return;
+            }
             let mut wait = Duration::from_secs(4);
             loop {
                 executor.timer(wait).await;
@@ -545,7 +553,8 @@ impl Browser {
         })
         .detach();
 
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        settings.private = private;
         settings::set_theme(&settings.theme);
         let glass: Rc<RefCell<GlassLayer>> = Rc::default();
         glass.borrow_mut().set_palette(th().top, th().bottom);
@@ -579,11 +588,16 @@ impl Browser {
                 can_forward: false,
             })
             .collect();
-        let dev_actions = dev::var("VELA_DEV_ACTIONS")
+        // (une fenêtre privée a ses propres actions, sinon elle rejouerait celles de l'autre)
+        let dev_actions = dev::var(if private { "VELA_PRIVATE_ACTIONS" } else { "VELA_DEV_ACTIONS" })
             .map(|actions| actions.split(';').map(str::to_string).collect())
             .unwrap_or_default();
 
-        let account = account_view::AccountState::new(cx);
+        let mut account = account_view::AccountState::new(cx);
+        if private {
+            // Pas de compte ni de synchronisation en navigation privée.
+            account.account = None;
+        }
         let extensions_panel = extensions_view::ExtensionsState::new(cx);
 
         Self {
@@ -597,6 +611,7 @@ impl Browser {
             glass,
             settings,
             history: History::default(),
+            private,
             spaces: session.spaces,
             current_space: session.current_space,
             tabs,
@@ -805,6 +820,10 @@ impl Browser {
 
     fn save(&mut self) {
         self.dirty = false;
+        // Rien n'est gardé : ni session, ni onglets fermés.
+        if self.private {
+            return;
+        }
         Session {
             spaces: self.spaces.clone(),
             current_space: self.current_space,
@@ -1430,6 +1449,7 @@ impl Browser {
             Some(tab) if !tab.title.is_empty() => format!("{} — Vela", tab.title),
             _ => "Vela".to_string(),
         };
+        let title = if self.private { format!("{title} · {}", t("Navigation privée", "Private")) } else { title };
         window.set_window_title(&title);
     }
 
@@ -1439,6 +1459,8 @@ impl Browser {
         let active = self.active;
         match command {
             Command::NewTab => self.open_bar(true, window, cx),
+            // Ouverte après coup : on ne crée pas une fenêtre pendant la mise à jour de celle-ci.
+            Command::PrivateWindow => cx.defer(crate::private::open),
             Command::FocusAddress => self.open_bar(self.active.is_none(), window, cx),
             Command::AskAi => {
                 self.open_bar(true, window, cx);
@@ -1539,6 +1561,10 @@ impl Browser {
                     self.engine.send(Cmd::DevTools { id });
                 }
             }
+            // Les réglages écrivent sur le disque et ouvrent le compte : pas ici.
+            Command::Settings if self.private => {
+                self.say(t("Réglages indisponibles en navigation privée", "Settings are not available in a private window"));
+            }
             Command::Settings => {
                 self.bar = None;
                 if self.panel.is_some() {
@@ -1579,7 +1605,9 @@ impl Browser {
                         tab.title = title.clone();
                     }
                     let url = tab.url.clone();
-                    self.history.record(&url, &title, false);
+                    if !self.private {
+                        self.history.record(&url, &title, false);
+                    }
                     self.dirty = true;
                 }
                 if self.active == Some(id) {
@@ -1590,7 +1618,9 @@ impl Browser {
                 if let Some(tab) = self.tab_mut(id) {
                     if tab.url != url {
                         tab.url = url.clone();
-                        self.history.record(&url, "", true);
+                        if !self.private {
+                            self.history.record(&url, "", true);
+                        }
                         self.dirty = true;
                     }
                 }
@@ -1626,10 +1656,13 @@ impl Browser {
                 if let Some(icon) = decode_icon(&png) {
                     let file = format!("icons/tab-{id}.png");
                     let path = store::data_dir().join(&file);
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let saved = std::fs::write(&path, &png).is_ok();
+                    // (l'icône reste en mémoire en navigation privée)
+                    let saved = !self.private && {
+                        if let Some(parent) = path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        std::fs::write(&path, &png).is_ok()
+                    };
                     if let Some(tab) = self.tab_mut(id) {
                         tab.icon = Some(icon);
                         if saved {
@@ -1849,6 +1882,7 @@ impl Browser {
                 // une demi-seconde sans rien faire
                 "wait" => {}
                 "dock" => self.run(Command::ToggleSidebar, window, cx),
+                "private" => self.run(Command::PrivateWindow, window, cx),
                 "bar" => self.open_bar(true, window, cx),
                 "address" => self.open_bar(false, window, cx),
                 "type" => {
@@ -1947,7 +1981,7 @@ impl Browser {
                     _ => {}
                 },
                 "sign-in-test" | "sync" | "sign-out" | "first-sync" | "delete-account" | "oauth-test" => self.account_dev_action(name, cx),
-                "import" => {
+                "import" if !self.private => {
                     let source = crate::import::detected().into_iter().find(|source| source.name().eq_ignore_ascii_case(argument));
                     if let Some(source) = source {
                         self.import_from(source, cx);
@@ -2998,7 +3032,7 @@ impl Browser {
 
         // Vela n'est pas le navigateur par défaut : le proposer, sans insister
         // (la croix écarte la proposition pour de bon).
-        let default_button = (!self.is_default && self.settings.default_prompt).then(|| {
+        let default_button = (!self.private && !self.is_default && self.settings.default_prompt).then(|| {
             div()
                 .id("make-default")
                 .relative()
@@ -3093,10 +3127,30 @@ impl Browser {
                     .gap(px(4.))
                     .child(self.icon_button("settings", "\u{E713}", true, Command::Settings, cx))
                     .child(switcher)
+                    .children(self.private.then(|| self.private_badge()))
                     .child(div().flex_1())
                     // Le bloqueur de publicité : allumé quand il est chargé.
                     .child(self.icon_button("shield", "\u{EA18}", blocking, Command::AdBlocker, cx)),
             )
+    }
+
+    /// La mention de la fenêtre privée : un cadenas et un mot, en gris.
+    fn private_badge(&self) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .px(px(10.))
+            .ml(px(4.))
+            .rounded(px(13.))
+            .border_1()
+            .border_color(rgba(th().stroke))
+            .text_size(px(11.))
+            .text_color(rgb(th().dim))
+            .child(div().font_family(ICONS).text_size(px(11.)).child("\u{E72E}"))
+            .child(t("Privé", "Private"))
     }
 
     /// Le menu clic droit d'un onglet. La page est une fenêtre native au-dessus

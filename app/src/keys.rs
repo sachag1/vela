@@ -10,6 +10,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     NewTab,
+    /// Une fenêtre de navigation privée.
+    PrivateWindow,
     FocusAddress,
     CloseTab,
     ReopenTab,
@@ -45,6 +47,7 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, false, false, "l") | (false, false, false, "f6") => FocusAddress,
         (true, false, false, "w") | (true, false, false, "f4") => CloseTab,
         (true, true, false, "t") => ReopenTab,
+        (true, true, false, "n") => PrivateWindow,
         (true, false, false, "d") => TogglePin,
         (true, true, false, "c") => CopyUrl,
         (true, false, false, "s") => ToggleSidebar,
@@ -86,6 +89,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x43 => "c",
         0x44 => "d",
         0x45 => "e",
+        0x4E => "n",
         0x4B => "k",
         0x4C => "l",
         0x52 => "r",
@@ -107,6 +111,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
 /// anglais, raccourci (« Maj » y devient « Shift » en anglais).
 pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::NewTab, "Nouvel onglet", "New Tab", "Ctrl+T"),
+    (Command::PrivateWindow, "Nouvelle fenêtre privée", "New Private Window", "Ctrl+Maj+N"),
     (Command::CloseTab, "Fermer l'onglet", "Close Tab", "Ctrl+W"),
     (Command::ReopenTab, "Rouvrir l'onglet fermé", "Reopen Closed Tab", "Ctrl+Maj+T"),
     (Command::TogglePin, "Épingler / désépingler l'onglet", "Pin / Unpin Tab", "Ctrl+D"),
@@ -125,3 +130,16 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::AdBlocker, "Réglages du bloqueur de publicité", "Ad Blocker Settings", ""),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_window_shortcut() {
+        assert_eq!(command_for(true, true, false, "n"), Some(Command::PrivateWindow));
+        // Ctrl+N seul n'est pas pris, et la touche N est connue du chemin de la page.
+        assert_eq!(command_for(true, false, false, "n"), None);
+        assert_eq!(key_name(0x4E), Some("n"));
+    }
+}

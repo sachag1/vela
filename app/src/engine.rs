@@ -54,7 +54,7 @@ use windows::{
             WindowsAndMessaging::{
                 DispatchMessageW, EnumWindows, GetClassNameW, GetMessageW, GetWindowThreadProcessId,
                 IsWindowVisible, PeekMessageW, PostMessageW, PostThreadMessageW, ShowWindow,
-                TranslateMessage, MSG, PM_NOREMOVE, SW_HIDE, WM_APP, WM_CLOSE, WM_USER,
+                TranslateMessage, MSG, PM_NOREMOVE, SW_HIDE, WM_APP, WM_CLOSE, WM_QUIT, WM_USER,
             },
         },
     },
@@ -150,14 +150,26 @@ pub struct Engine {
     thread: u32,
 }
 
+impl Drop for Engine {
+    /// La fenêtre qui le portait est fermée : le fil du moteur ferme ses pages
+    /// et s'arrête (pour une fenêtre privée, il efface aussi son profil).
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 impl Engine {
-    pub fn start(profile: PathBuf, arguments: Vec<String>) -> (Self, UnboundedReceiver<Event>) {
+    /// `private` : navigation privée (InPrivate). Le profil est alors un
+    /// dossier temporaire, effacé quand le moteur s'arrête.
+    pub fn start(profile: PathBuf, arguments: Vec<String>, private: bool) -> (Self, UnboundedReceiver<Event>) {
         let (commands, inbox) = mpsc::channel();
         let (events, outbox) = unbounded();
         let (ready, thread) = mpsc::channel();
         std::thread::Builder::new()
             .name("moteur".into())
-            .spawn(move || run(inbox, events, profile, arguments, ready))
+            .spawn(move || run(inbox, events, profile, arguments, private, ready))
             .expect("fil du moteur");
         let thread = thread.recv().expect("le moteur n'a pas démarré");
         (Self { commands, thread }, outbox)
@@ -203,6 +215,8 @@ struct State {
     service: RefCell<Option<ICoreWebView2Controller>>,
     size: Cell<(i32, i32)>,
     shown: Cell<Option<TabId>>,
+    /// Navigation privée : pages InPrivate, ni extensions ni mots de passe.
+    private: bool,
 }
 
 fn run(
@@ -210,6 +224,7 @@ fn run(
     events: UnboundedSender<Event>,
     profile: PathBuf,
     arguments: Vec<String>,
+    private: bool,
     ready: mpsc::Sender<u32>,
 ) {
     let mut message = MSG::default();
@@ -219,6 +234,7 @@ fn run(
         let _ = PeekMessageW(&mut message, None, WM_USER, WM_USER, PM_NOREMOVE);
         let _ = ready.send(GetCurrentThreadId());
     }
+    let profile_dir = profile.clone();
     let state = Rc::new(State {
         events,
         environment: RefCell::new(None),
@@ -236,6 +252,7 @@ fn run(
         service: RefCell::new(None),
         size: Cell::new((0, 0)),
         shown: Cell::new(None),
+        private,
     });
     if let Err(error) = state.clone().create_environment(profile, arguments) {
         mark(&format!("ECHEC environnement WebView2 : {error}"));
@@ -256,6 +273,67 @@ fn run(
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+        }
+        // La fenêtre est fermée : on ferme les pages et on lâche
+        // l'environnement, pour que le moteur libère son dossier.
+        for (_, tab) in state.tabs.borrow_mut().drain() {
+            let _ = tab.controller.Close();
+        }
+        if let Some(service) = state.service.borrow_mut().take() {
+            let _ = service.Close();
+        }
+        *state.extensions.borrow_mut() = None;
+        *state.environment.borrow_mut() = None;
+    }
+    if private {
+        // Le profil privé ne survit pas à la fenêtre. Le moteur met un peu de
+        // temps à lâcher ses fichiers : on réessaie ; sinon, le prochain
+        // démarrage de Vela balaie les restes (`purge_private_profiles`).
+        for _ in 0..40 {
+            if std::fs::remove_dir_all(&profile_dir).is_ok() || !profile_dir.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+/// Le dossier du profil d'une fenêtre privée : unique par fenêtre, dans le
+/// dossier temporaire (jamais dans les données de Vela).
+pub fn private_profile_dir() -> PathBuf {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("vela-private-{}-{number}", std::process::id()))
+}
+
+/// Efface les profils privés laissés par un Vela fermé de force.
+pub fn purge_private_profiles() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name.strip_prefix("vela-private-") else { continue };
+        // Le processus qui l'a créé tourne-t-il encore ? Alors on n'y touche pas.
+        let pid = rest.split('-').next().and_then(|pid| pid.parse::<u32>().ok());
+        if pid == Some(std::process::id()) || pid.is_some_and(process_alive) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(entry.path());
+    }
+}
+
+fn process_alive(pid: u32) -> bool {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                true
+            }
+            Err(_) => false,
         }
     }
 }
@@ -283,7 +361,8 @@ impl State {
         unsafe {
             options.set_additional_browser_arguments(arguments.join(" "));
             // Pour le bloqueur de publicité (uBlock Origin Lite).
-            options.set_are_browser_extensions_enabled(true);
+            // (pas en navigation privée : le bloqueur n'y est pas chargé)
+            options.set_are_browser_extensions_enabled(!self.private);
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let state = self.clone();
@@ -539,14 +618,15 @@ impl State {
                     // Enregistrement des mots de passe et remplissage des
                     // formulaires : coupés par défaut dans WebView2.
                     if let Ok(settings) = webview.Settings()?.cast::<ICoreWebView2Settings4>() {
-                        settings.SetIsPasswordAutosaveEnabled(true)?;
-                        settings.SetIsGeneralAutofillEnabled(true)?;
+                        // (rien n'est retenu en navigation privée)
+                        settings.SetIsPasswordAutosaveEnabled(!state.private)?;
+                        settings.SetIsGeneralAutofillEnabled(!state.private)?;
                     }
                     state.clone().listen(id, &controller, &webview)?;
                     webview.Navigate(&HSTRING::from(url.as_str()))?;
                 }
                 mark(&format!("moteur : page {id} créée"));
-                if state.extensions.borrow().is_none() {
+                if !state.private && state.extensions.borrow().is_none() {
                     let profile = unsafe {
                         webview
                             .cast::<ICoreWebView2_13>()
@@ -567,7 +647,21 @@ impl State {
             },
         ));
         let parent = HWND(self.frame.hwnd() as *mut _);
-        if let Err(error) = unsafe { environment.CreateCoreWebView2Controller(parent, &handler) } {
+        let created = unsafe {
+            if self.private {
+                // Une page InPrivate : ni cookies, ni historique, ni cache sur le disque.
+                environment
+                    .cast::<ICoreWebView2Environment10>()
+                    .and_then(|environment| {
+                        let options = environment.CreateCoreWebView2ControllerOptions()?;
+                        options.SetIsInPrivateModeEnabled(true)?;
+                        environment.CreateCoreWebView2ControllerWithOptions(parent, &options, &handler)
+                    })
+            } else {
+                environment.CreateCoreWebView2Controller(parent, &handler)
+            }
+        };
+        if let Err(error) = created {
             mark(&format!("ECHEC création de page : {error}"));
         }
     }
