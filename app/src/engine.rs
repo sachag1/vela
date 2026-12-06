@@ -17,7 +17,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::mpsc,
@@ -30,7 +30,7 @@ use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    DOMContentLoadedEventHandler, FaviconChangedEventHandler,
+    ContentLoadingEventHandler, DOMContentLoadedEventHandler, FaviconChangedEventHandler,
     FocusChangedEventHandler, GetFaviconCompletedHandler, WebMessageReceivedEventHandler,
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
@@ -183,6 +183,10 @@ struct State {
     /// Demandées avant que l'environnement ne soit prêt.
     waiting: RefCell<Vec<(TabId, String)>>,
     tabs: RefCell<HashMap<TabId, Tab>>,
+    /// Les pages qui ont commencé à dessiner : tant qu'une page n'a rien
+    /// peint, son cadre natif est vide (noir, ou transparent) et le décor de
+    /// la fenêtre reste à sa place.
+    painted: RefCell<HashSet<TabId>>,
     /// Le cadre de page. Il appartient à ce fil : WebView2 exige que le
     /// parent d'une page soit du même fil qu'elle.
     frame: PageFrame,
@@ -220,6 +224,7 @@ fn run(
         environment: RefCell::new(None),
         waiting: RefCell::new(Vec::new()),
         tabs: RefCell::new(HashMap::new()),
+        painted: RefCell::new(HashSet::new()),
         frame: PageFrame::detached(),
         attached: Cell::new(false),
         profile: profile.clone(),
@@ -347,6 +352,7 @@ impl State {
                 }
             }
             Cmd::Close { id } => {
+                self.painted.borrow_mut().remove(&id);
                 if let Some(tab) = self.tabs.borrow_mut().remove(&id) {
                     unsafe {
                         let _ = tab.controller.Close();
@@ -477,6 +483,14 @@ impl State {
         }
     }
 
+    /// Note qu'une page a de quoi montrer ; si c'est celle qu'on attend, le
+    /// trou s'ouvre sur elle.
+    fn mark_painted(&self, id: TabId) {
+        if self.painted.borrow_mut().insert(id) {
+            self.apply();
+        }
+    }
+
     /// Met chaque page à la bonne taille, montre la bonne, cache les autres.
     fn apply(&self) {
         let (width, height) = self.size.get();
@@ -495,7 +509,7 @@ impl State {
                 }
                 let _ = tab.controller.SetIsVisible(visible);
             }
-            if visible && width > 0 {
+            if visible && width > 0 && self.painted.borrow().contains(id) {
                 self.emit(Event::Visible { id: *id });
             }
         }
@@ -667,6 +681,16 @@ impl State {
             )?;
         }
 
+        // La page commence à dessiner : on peut ouvrir le trou sur elle.
+        let state = self.clone();
+        webview.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                state.mark_painted(id);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         let state = self.clone();
         let first = Cell::new(true);
         webview.add_NavigationCompleted(
@@ -674,6 +698,8 @@ impl State {
                 if first.replace(false) {
                     mark(&format!("moteur : page {id} chargée"));
                 }
+                // Une page en erreur ne passe pas toujours par ContentLoading.
+                state.mark_painted(id);
                 state.emit(Event::Loading { id, loading: false });
                 Ok(())
             })),

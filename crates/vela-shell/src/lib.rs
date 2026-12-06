@@ -315,8 +315,11 @@ pub fn window_options(cx: &App) -> WindowOptions {
             appears_transparent: true,
             traffic_light_position: None,
         }),
-        // En arrière-plan, c'est `prepare_window` qui montre la fenêtre.
-        show: !dev_background(),
+        // Jamais montrée à la création : gpui la montre à son activation, une
+        // fois l'interface construite. Montrée avant, sa surface est encore
+        // vide (transparente) et on voit le bureau à travers. En arrière-plan,
+        // c'est `prepare_window` qui la montre.
+        show: false,
         focus: !dev_background(),
         ..Default::default()
     }
@@ -361,6 +364,10 @@ pub fn after_open(cx: &mut App) {
     quit_when_closed(cx);
     if !dev_background() {
         cx.activate(true);
+        // La fenêtre est créée cachée : on l'affiche maintenant que l'interface existe.
+        for handle in cx.windows() {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
     }
 }
 

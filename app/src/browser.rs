@@ -347,6 +347,8 @@ pub struct Browser {
     closed: Vec<(String, String, String)>,
     /// Les pages déjà montrées une fois dans le cadre.
     ready: HashSet<TabId>,
+    /// Dernier onglet ouvert en arrière-plan, avec l'onglet qui l'a demandé.
+    last_background: Option<(TabId, TabId)>,
     /// La page réellement visible : le trou ne s'ouvre que sur elle.
     shown: Option<TabId>,
 
@@ -603,6 +605,7 @@ impl Browser {
             last_active: HashMap::new(),
             closed: Vec::new(),
             ready: HashSet::new(),
+            last_background: None,
             shown: None,
             docked: session.sidebar_docked,
             peek: Anim::at(0.0),
@@ -878,6 +881,54 @@ impl Browser {
         });
         self.select(id, window, cx);
         id
+    }
+
+    /// Ouvre un onglet en arrière-plan, juste après l'onglet courant (et après
+    /// ceux déjà ouverts de cette façon depuis lui), comme Ctrl+clic ailleurs.
+    fn open_background(&mut self, url: String, cx: &mut Context<Self>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let space = self.space_id();
+        let position = |tabs: &[Tab], wanted: TabId| tabs.iter().position(|tab| tab.id == wanted);
+        let after = match (self.active, self.last_background) {
+            (Some(active), Some((parent, last))) if parent == active && position(&self.tabs, last).is_some() => {
+                position(&self.tabs, last)
+            }
+            (Some(active), _) => position(&self.tabs, active),
+            _ => None,
+        };
+        let index = match after {
+            // Après un onglet normal ; sinon (épinglé, essentiel) en tête des normaux de l'espace.
+            Some(i) if self.tabs[i].kind == Kind::Normal => i + 1,
+            _ => self
+                .tabs
+                .iter()
+                .position(|tab| tab.kind == Kind::Normal && tab.space == space)
+                .unwrap_or(self.tabs.len()),
+        };
+        self.tabs.insert(
+            index,
+            Tab {
+                id,
+                space,
+                kind: Kind::Normal,
+                title: store::display_host(&url).to_string(),
+                home: url.clone(),
+                url: url.clone(),
+                icon: None,
+                icon_file: None,
+                loaded: true,
+                loading: true,
+                can_back: false,
+                can_forward: false,
+            },
+        );
+        self.last_background = self.active.map(|active| (active, id));
+        // Page créée cachée : elle charge sans être montrée.
+        self.engine.send(Cmd::Create { id, url });
+        self.say(t("Onglet ouvert en arrière-plan", "Tab opened in the background"));
+        self.dirty = true;
+        cx.notify();
     }
 
     fn close(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1588,9 +1639,9 @@ impl Browser {
                     }
                 }
             }
-            Event::NewTab { url } => {
-                self.open(url, window, cx);
-            }
+            // Une page demande un onglet (target=_blank, Ctrl+clic…) : il
+            // s'ouvre derrière, sans quitter la page ni lui prendre le clavier.
+            Event::NewTab { url } => self.open_background(url, cx),
             Event::Closed { id } => self.close(id, window, cx),
             Event::Command(command) => self.run(command, window, cx),
             Event::PageFocused => {
