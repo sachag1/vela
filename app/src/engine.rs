@@ -167,6 +167,9 @@ impl Engine {
         let (commands, inbox) = mpsc::channel();
         let (events, outbox) = unbounded();
         let (ready, thread) = mpsc::channel();
+        if private {
+            PRIVATE_CLEANUPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         std::thread::Builder::new()
             .name("moteur".into())
             .spawn(move || run(inbox, events, profile, arguments, private, ready))
@@ -295,6 +298,21 @@ fn run(
             }
             std::thread::sleep(Duration::from_millis(500));
         }
+        PRIVATE_CLEANUPS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Les fenêtres privées dont le profil n'est pas encore effacé.
+static PRIVATE_CLEANUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// À l'arrêt de Vela : laisse aux fenêtres privées le temps d'effacer leur
+/// profil (sinon la dernière, fermée avec l'application, laisserait le sien).
+pub fn wait_private_cleanup() {
+    for _ in 0..80 {
+        if PRIVATE_CLEANUPS.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 

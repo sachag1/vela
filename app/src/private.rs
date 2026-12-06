@@ -47,11 +47,13 @@ pub fn open(cx: &mut App) {
         browser.update(cx, |browser, cx| browser.run(Command::NewTab, window, cx));
         browser
     });
-    if opened.is_err() {
+    let Ok(opened) = opened else {
         mark("fenêtre privée : échec");
         return;
-    }
+    };
     if !dev_background() {
         cx.activate(true);
+        // La fenêtre est créée cachée : on l'affiche maintenant que l'interface existe.
+        let _ = opened.update(cx, |_, window, _| window.activate_window());
     }
 }

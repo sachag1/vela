@@ -141,4 +141,5 @@ fn main() {
         mark("fenêtre ouverte");
         after_open(cx);
     });
+    engine::wait_private_cleanup();
 }
