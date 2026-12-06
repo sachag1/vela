@@ -16,6 +16,7 @@ mod extensions;
 mod import;
 mod instance;
 mod keys;
+mod private;
 mod settings;
 mod store;
 mod text_input;
@@ -31,6 +32,26 @@ use crate::{
     engine::{Cmd, Engine},
     store::Session,
 };
+
+/// Les arguments du moteur, communs à la fenêtre normale et aux fenêtres privées.
+pub fn engine_arguments() -> Vec<String> {
+    let mut arguments = Vec::new();
+    if std::env::var("VELA_MUTE").is_ok_and(|value| value == "1") {
+        arguments.push("--mute-audio".to_string());
+    }
+    // Essais : une page de test lit son média sans qu'on clique dessus.
+    if dev::var("VELA_AUTOPLAY").is_some_and(|value| value == "1") {
+        arguments.push("--autoplay-policy=no-user-gesture-required".to_string());
+    }
+    if let Some(port) = dev::var("VELA_DEBUG_PORT") {
+        arguments.push(format!("--remote-debugging-port={port}"));
+    }
+    if dev_background() {
+        // Hors écran, Chromium croirait la page cachée et cesserait de la dessiner.
+        arguments.push("--disable-features=CalculateNativeWinOcclusion".to_string());
+    }
+    arguments
+}
 
 fn main() {
     // Un journal par lancement, dans les données : ce qui s'est passé au
@@ -74,25 +95,13 @@ fn main() {
     settings::set_theme(&settings.theme);
     let session = Session::load();
 
-    let mut arguments = Vec::new();
-    if std::env::var("VELA_MUTE").is_ok_and(|value| value == "1") {
-        arguments.push("--mute-audio".to_string());
-    }
-    // Essais : une page de test lit son média sans qu'on clique dessus.
-    if dev::var("VELA_AUTOPLAY").is_some_and(|value| value == "1") {
-        arguments.push("--autoplay-policy=no-user-gesture-required".to_string());
-    }
-    if let Some(port) = dev::var("VELA_DEBUG_PORT") {
-        arguments.push(format!("--remote-debugging-port={port}"));
-    }
-    if dev_background() {
-        // Hors écran, Chromium croirait la page cachée et cesserait de la dessiner.
-        arguments.push("--disable-features=CalculateNativeWinOcclusion".to_string());
-    }
+    // Les restes d'une fenêtre privée d'un Vela fermé de force.
+    engine::purge_private_profiles();
+    let arguments = engine_arguments();
     let profile = std::env::var_os("VELA_PROFILE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| store::data_dir().join("Profile"));
-    let (engine, events) = Engine::start(profile, arguments);
+    let (engine, events) = Engine::start(profile, arguments, false);
     if let Some(tab) = session
         .active
         .and_then(|id| session.tabs.iter().find(|tab| tab.id == id))
@@ -124,7 +133,7 @@ fn main() {
             engine.send(Cmd::Attach { parent: hwnd });
             let engine = Rc::new(engine);
             let browser =
-                cx.new(|cx| Browser::new(engine, events, urls, session, hwnd, window, cx));
+                cx.new(|cx| Browser::new(engine, events, urls, session, hwnd, false, window, cx));
             window.focus(&browser.focus_handle(cx));
             browser
         })

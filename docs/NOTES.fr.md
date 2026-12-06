@@ -47,7 +47,7 @@ mémoire.
 
 Pas encore là, entre autres : interface des extensions (icônes, panneaux),
 vue scindée, dossiers, renommage, mode lecture, téléchargements dans la barre,
-réglages, fenêtres privées, navigateur par défaut, serveur MCP pour agents.
+réglages, navigateur par défaut, serveur MCP pour agents.
 
 ## Ce qu'il y a
 
@@ -244,3 +244,25 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
 - Essais : `bench/media_test.html` avec `VELA_AUTOPLAY=1`, et les actions
   `media:toggle|next|previous|mute`, `space-add`, `space-icon:<rang|hex|glyphe>`,
   `space-picker`.
+
+## Fenêtre privée
+
+- `Ctrl+Maj+N` (ou « Nouvelle fenêtre privée » dans la barre de commande) :
+  `app/src/private.rs` ouvre une seconde fenêtre gpui avec son propre moteur
+  (`Engine::start(.., private = true)`) : un autre fil, un autre environnement
+  WebView2, des pages créées en InPrivate
+  (`CreateCoreWebView2ControllerWithOptions`, `SetIsInPrivateModeEnabled`).
+- Le profil est un dossier temporaire `%TEMP%ela-private-<pid>-<n>`, effacé à
+  la fermeture ; un Vela fermé de force laisse le sien, balayé au lancement
+  suivant (`purge_private_profiles`). Pas d'extensions (donc pas de bloqueur),
+  pas d'enregistrement de mots de passe ni de remplissage.
+- `Browser::private` coupe tout ce qui écrit : session, historique (ni lu, ni
+  gardé), icônes sur le disque, réglages (`Settings::private`), compte et
+  synchronisation, import, mise à jour, panneau Réglages (message à la place).
+  Signe visible : pastille « Privé » avec cadenas dans la barre latérale, et
+  « · Navigation privée » dans le titre de la fenêtre.
+- Chaque fenêtre quitte seule : Vela s'arrête quand la dernière est fermée
+  (`quit_when_closed`). Les liens venus de Windows vont à la fenêtre normale
+  (le canal de la fenêtre privée n'a pas d'émetteur).
+- Essais : action `private` dans `VELA_DEV_ACTIONS` ; la fenêtre privée rejoue
+  `VELA_PRIVATE_ACTIONS` (mêmes actions) et non les actions de l'autre.
