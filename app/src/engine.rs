@@ -218,7 +218,7 @@ struct State {
     service: RefCell<Option<ICoreWebView2Controller>>,
     size: Cell<(i32, i32)>,
     shown: Cell<Option<TabId>>,
-    /// Navigation privée : pages InPrivate, ni extensions ni mots de passe.
+    /// Navigation privée : pages InPrivate, bloqueur de publicité seul, pas de mots de passe.
     private: bool,
 }
 
@@ -378,9 +378,9 @@ impl State {
         let options = CoreWebView2EnvironmentOptions::default();
         unsafe {
             options.set_additional_browser_arguments(arguments.join(" "));
-            // Pour le bloqueur de publicité (uBlock Origin Lite).
-            // (pas en navigation privée : le bloqueur n'y est pas chargé)
-            options.set_are_browser_extensions_enabled(!self.private);
+            // Pour le bloqueur de publicité (uBlock Origin Lite), chargé aussi
+            // en navigation privée (seul, sans les autres extensions).
+            options.set_are_browser_extensions_enabled(true);
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let state = self.clone();
@@ -644,7 +644,7 @@ impl State {
                     webview.Navigate(&HSTRING::from(url.as_str()))?;
                 }
                 mark(&format!("moteur : page {id} créée"));
-                if !state.private && state.extensions.borrow().is_none() {
+                if state.extensions.borrow().is_none() {
                     let profile = unsafe {
                         webview
                             .cast::<ICoreWebView2_13>()
@@ -1072,6 +1072,11 @@ fn forget_in_ledger(ledger: &std::path::Path, id: &str) {
 
 impl State {
     fn extensions_folder(&self) -> Option<PathBuf> {
+        // Le profil privé est un dossier temporaire : ses extensions viennent
+        // du dossier de Vela.
+        if self.private {
+            return crate::blocker::folder().parent().map(PathBuf::from);
+        }
         crate::dev::var("VELA_EXTENSIONS_DIR")
             .map(PathBuf::from)
             .or_else(|| self.profile.parent().map(|data| data.join("Extensions")))
@@ -1114,6 +1119,10 @@ impl State {
         let known = std::fs::read_to_string(&ledger).unwrap_or_default();
         for entry in entries.flatten() {
             let path = entry.path();
+            // En navigation privée, seulement le bloqueur de publicité.
+            if self.private && path != crate::blocker::folder() {
+                continue;
+            }
             let Ok(manifest) = std::fs::read_to_string(path.join("manifest.json")) else {
                 continue;
             };

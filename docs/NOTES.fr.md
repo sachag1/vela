@@ -252,10 +252,10 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   (`Engine::start(.., private = true)`) : un autre fil, un autre environnement
   WebView2, des pages créées en InPrivate
   (`CreateCoreWebView2ControllerWithOptions`, `SetIsInPrivateModeEnabled`).
-- Le profil est un dossier temporaire `%TEMP%ela-private-<pid>-<n>`, effacé à
+- Le profil est un dossier temporaire `%TEMP%\vela-private-<pid>-<n>`, effacé à
   la fermeture ; un Vela fermé de force laisse le sien, balayé au lancement
-  suivant (`purge_private_profiles`). Pas d'extensions (donc pas de bloqueur),
-  pas d'enregistrement de mots de passe ni de remplissage.
+  suivant (`purge_private_profiles`). Seul le bloqueur de publicité est chargé
+  (aucune autre extension), pas d'enregistrement de mots de passe ni de remplissage.
 - `Browser::private` coupe tout ce qui écrit : session, historique (ni lu, ni
   gardé), icônes sur le disque, réglages (`Settings::private`), compte et
   synchronisation, import, mise à jour, panneau Réglages (message à la place).
