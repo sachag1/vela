@@ -131,6 +131,7 @@ Releases are built on GitHub Actions from this repository and each signing is ap
 |---|---|
 | `Ctrl+T` / `Ctrl+L` | New tab / edit the address (command bar) |
 | `Ctrl+W` / `Ctrl+Shift+T` | Close tab / reopen closed tab |
+| `Ctrl+Shift+N` | New private window (nothing is kept once it closes) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+1`…`8`, `Ctrl+9` | Tab by position, last tab |
 | `Alt+1`…`9`, `Ctrl+Alt+←/→` | Space by position, previous / next space |
