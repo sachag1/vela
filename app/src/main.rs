@@ -16,6 +16,7 @@ mod extensions;
 mod import;
 mod instance;
 mod keys;
+mod markdown;
 mod private;
 mod settings;
 mod store;

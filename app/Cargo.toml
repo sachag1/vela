@@ -52,6 +52,7 @@ sha2 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
 # Le bloqueur de publicité arrive en archive.
 zip = { version = "2", default-features = false, features = ["deflate"] }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 
 [build-dependencies]
 # Compile vela.rc (l'icône) dans l'exécutable.

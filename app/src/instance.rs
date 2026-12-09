@@ -107,7 +107,8 @@ pub fn listen(first: Option<String>) -> mpsc::Receiver<String> {
 }
 
 /// L'adresse donnée sur la ligne de commande, quand Windows ouvre un lien ou
-/// un fichier HTML avec Vela. Seuls le web et les fichiers sont acceptés.
+/// un fichier (HTML, PDF, Markdown…) avec Vela. Seuls le web et les fichiers
+/// sont acceptés.
 pub fn launch_url() -> Option<String> {
     let argument = std::env::args().skip(1).find(|argument| !argument.starts_with('-'))?;
     let lower = argument.to_lowercase();
@@ -115,7 +116,8 @@ pub fn launch_url() -> Option<String> {
         return Some(argument);
     }
     let path = std::path::Path::new(&argument);
-    if path.is_file() && (lower.ends_with(".html") || lower.ends_with(".htm")) {
+    let readable = crate::default_browser::FILE_TYPES.iter().any(|(extension, _)| lower.ends_with(extension));
+    if path.is_file() && readable {
         let full = path.canonicalize().ok()?;
         let text = full.to_string_lossy().trim_start_matches("\\\\?\\").replace('\\', "/");
         let encoded: String = text

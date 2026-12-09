@@ -3,7 +3,8 @@
 //! Windows ne laisse aucun programme se désigner lui-même : Vela s'inscrit
 //! dans la liste des navigateurs (pour cet utilisateur seulement, sans droits
 //! d'administrateur), puis ouvre la page des réglages de Windows où c'est à
-//! la personne de confirmer. Rien n'est inscrit tant qu'on ne le demande pas.
+//! la personne de confirmer. Seul « Ouvrir avec » (pages, PDF, Markdown) est
+//! inscrit d'office, sans rien changer aux programmes par défaut.
 
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows_registry::{Key, CURRENT_USER};
@@ -11,6 +12,25 @@ use windows_registry::{Key, CURRENT_USER};
 /// Le nom sous lequel Vela s'inscrit, et celui de son type de document.
 const NAME: &str = "Vela";
 const PROG_ID: &str = "VelaHTML";
+
+/// Les fichiers que Vela sait afficher, et le type de document de chacun.
+/// (le PDF par le lecteur intégré du moteur, le Markdown mis en page par Vela)
+pub const FILE_TYPES: &[(&str, &str)] = &[
+    (".htm", PROG_ID),
+    (".html", PROG_ID),
+    (".xhtml", PROG_ID),
+    (".svg", PROG_ID),
+    (".pdf", "VelaPDF"),
+    (".md", "VelaMarkdown"),
+    (".markdown", "VelaMarkdown"),
+];
+
+/// Les types de document : (identifiant, nom affiché).
+const CLASSES: &[(&str, &str)] = &[
+    (PROG_ID, "Vela HTML Document"),
+    ("VelaPDF", "Vela PDF Document"),
+    ("VelaMarkdown", "Vela Markdown Document"),
+];
 
 /// (`VELA_REGISTRY_TEST` : inscrit ailleurs, pour essayer sans toucher aux
 /// vrais réglages de Windows)
@@ -30,27 +50,49 @@ fn set(key: &Key, name: &str, value: &str) -> Result<(), String> {
     key.set_string(name, value).map_err(|error| error.to_string())
 }
 
-/// Inscrit Vela parmi les navigateurs de cet utilisateur.
-pub fn register() -> Result<(), String> {
+fn description() -> &'static str {
+    crate::dev::t(
+        "Un navigateur pour Windows, dans l'esprit d'Arc et de Zen.",
+        "A browser for Windows, in the spirit of Arc and Zen.",
+    )
+}
+
+/// Propose Vela dans « Ouvrir avec » pour les pages, PDF et Markdown.
+/// Fait d'office au démarrage : n'en fait pas le programme par défaut.
+fn register_files() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let exe = exe.to_string_lossy();
     let icon = format!("{exe},0");
     let open = format!("\"{exe}\" \"%1\"");
-    let description = crate::dev::t(
-        "Un navigateur pour Windows, dans l'esprit d'Arc et de Zen.",
-        "A browser for Windows, in the spirit of Arc and Zen.",
-    );
+    let description = description();
 
     // Le type de document : ce que Windows lance pour un lien ou une page.
-    let class = create(&format!("Classes\\{PROG_ID}"))?;
-    set(&class, "", "Vela HTML Document")?;
-    set(&class, "FriendlyTypeName", "Vela HTML Document")?;
-    set(&create(&format!("Classes\\{PROG_ID}\\DefaultIcon"))?, "", &icon)?;
-    set(&create(&format!("Classes\\{PROG_ID}\\shell\\open\\command"))?, "", &open)?;
-    let application = create(&format!("Classes\\{PROG_ID}\\Application"))?;
-    set(&application, "ApplicationName", NAME)?;
-    set(&application, "ApplicationIcon", &icon)?;
-    set(&application, "ApplicationDescription", description)?;
+    for (prog_id, label) in CLASSES {
+        let class = create(&format!("Classes\\{prog_id}"))?;
+        set(&class, "", label)?;
+        set(&class, "FriendlyTypeName", label)?;
+        set(&create(&format!("Classes\\{prog_id}\\DefaultIcon"))?, "", &icon)?;
+        set(&create(&format!("Classes\\{prog_id}\\shell\\open\\command"))?, "", &open)?;
+        let application = create(&format!("Classes\\{prog_id}\\Application"))?;
+        set(&application, "ApplicationName", NAME)?;
+        set(&application, "ApplicationIcon", &icon)?;
+        set(&application, "ApplicationDescription", description)?;
+    }
+    // « Ouvrir avec » : Vela proposé pour ces fichiers, sans en devenir le
+    // programme par défaut (c'est toujours à la personne de choisir).
+    for (extension, prog_id) in FILE_TYPES {
+        set(&create(&format!("Classes\\{extension}\\OpenWithProgids"))?, prog_id, "")?;
+    }
+    Ok(())
+}
+
+/// Inscrit Vela parmi les navigateurs de cet utilisateur.
+pub fn register() -> Result<(), String> {
+    register_files()?;
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let exe = exe.to_string_lossy();
+    let icon = format!("{exe},0");
+    let description = description();
 
     // Le navigateur lui-même, et ce qu'il sait ouvrir.
     let client = format!("Clients\\StartMenuInternet\\{NAME}");
@@ -67,8 +109,8 @@ pub fn register() -> Result<(), String> {
         set(&links, scheme, PROG_ID)?;
     }
     let files = create(&format!("{client}\\Capabilities\\FileAssociations"))?;
-    for extension in [".htm", ".html"] {
-        set(&files, extension, PROG_ID)?;
+    for (extension, prog_id) in FILE_TYPES {
+        set(&files, extension, prog_id)?;
     }
     set(&create("RegisteredApplications")?, NAME, &format!("{}\\{client}\\Capabilities", root()))?;
     Ok(())
@@ -87,18 +129,20 @@ pub fn registered() -> bool {
         .is_ok()
 }
 
-/// Après un déplacement du programme : l'inscription suit.
+/// Au démarrage : « Ouvrir avec » propose Vela, et l'inscription suit le
+/// programme s'il a été déplacé. Rien n'est écrit quand tout est à jour.
 pub fn refresh() {
-    if !registered() {
-        return;
-    }
     let Ok(exe) = std::env::current_exe() else { return };
     let current = CURRENT_USER
-        .open(format!("{}\\Classes\\{PROG_ID}\\shell\\open\\command", root()))
+        .open(format!("{}\\Classes\\VelaMarkdown\\shell\\open\\command", root()))
         .and_then(|key| key.get_string(""))
         .unwrap_or_default();
-    if !current.contains(exe.to_string_lossy().as_ref()) {
-        let _ = register();
+    if current.contains(exe.to_string_lossy().as_ref()) {
+        return;
+    }
+    let written = if registered() { register() } else { register_files() };
+    if written.is_ok() {
+        announce();
     }
 }
 

@@ -806,9 +806,16 @@ impl State {
         let state = self.clone();
         let first = Cell::new(true);
         webview.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+            &NavigationCompletedEventHandler::create(Box::new(move |webview, _| {
                 if first.replace(false) {
                     mark(&format!("moteur : page {id} chargée"));
+                }
+                // Un fichier Markdown local : mis en page à la place du texte brut.
+                if let Some(webview) = webview {
+                    let source = pwstr(|value| unsafe { webview.Source(value) });
+                    if let Some(script) = crate::markdown::local_file(&source).and_then(|path| crate::markdown::script(&path)) {
+                        let _ = unsafe { webview.ExecuteScript(&HSTRING::from(script), None) };
+                    }
                 }
                 // Une page en erreur ne passe pas toujours par ContentLoading.
                 state.mark_painted(id);
