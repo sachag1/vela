@@ -17,6 +17,7 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 | `Extensions\` | Extensions you installed, such as uBlock Origin Lite |
 | `settings.json` | Optional settings |
 | `account.bin` | Only if you signed in: your session with the sync service, encrypted by Windows for your user account |
+| `sync.json` | The name of this computer as your other devices see it, a random identifier for it, and what you chose to sync |
 | `vela.log` | A start-up log of the last launch (timings, errors); no addresses you visit |
 
 If you ask Vela to become your default browser, it also adds its name and
@@ -53,8 +54,8 @@ when you choose that row.
 
 Settings › Account lets you sign in (with Google, GitHub or a code sent by
 e-mail, depending on what is open at the time) so that your other computers
-show the same spaces, pinned tabs and settings. You never have to: Vela works
-the same without it.
+show the same spaces, pinned tabs and settings, and the tabs you have open, as
+you change them. You never have to: Vela works the same without it.
 
 **What is sent when you are signed in, and only then:**
 
@@ -62,10 +63,33 @@ the same without it.
 - the address and title of your Essentials and pinned tabs;
 - six settings: theme, glass, search engine, suggestions, assistant, ad
   blocking level;
-- the name of the computer that made the last change, and its date.
+- the name of the computer that made the last change, and its date;
+- for each tab open in an ordinary window: its address, its title, the space
+  it is in, how far down the page you scrolled (a number between 0 and 1) and,
+  if it plays a video or a sound, the second it has reached. This is what lets
+  another of your devices list these tabs and reopen one where you left it. It
+  is replaced every time your tabs change and erased when you sign out, remove
+  the device or turn "Open tabs" off;
+- for each computer signed in to the account: the name you see in Settings ›
+  Devices (the Windows computer name unless you change it), a random
+  identifier, and the date it was last seen.
 
-**What is never sent:** your history, your ordinary tabs, your bookmarks, your
-cookies and site data, your saved passwords.
+Settings › Devices decides what this computer sends and receives: live sync
+as a whole, and spaces, pinned tabs and open tabs separately. A type turned
+off is neither sent nor received. The same screen lists your devices and lets
+you remove one: its open tabs are erased from the service, its session is
+closed, and it is signed out.
+
+**What is never sent:** the content of pages, what you type in them, your
+history, your bookmarks, your cookies and site data, your saved passwords,
+site icons, and anything from a private window: a private window has no
+account and syncs nothing.
+
+**How changes travel.** Each signed-in Vela keeps one connection open to the
+service. When something changes on your account, the service sends on it a
+note saying only *what kind* of thing changed and on which device; Vela then
+reads the change itself with your session. Only your own devices can listen
+to your account.
 
 **What the sign-in itself leaves on the service:** your e-mail address and,
 with Google or GitHub, what they give to any "sign in with" (name, user name,
@@ -76,15 +100,18 @@ password.
 **Where it is kept.** On a database hosted by Supabase in the European Union
 (Frankfurt, Germany). Supabase acts as a processor for the author of Vela, an
 individual, who is responsible for this data. Each account can only read and
-write its own row (see [`backend/schema.sql`](backend/schema.sql), which is
+write its own rows (see [`backend/schema.sql`](backend/schema.sql), which is
 the whole server side). The data is encrypted in transit and at rest, but not
 end-to-end: as administrator of the database, the author could technically
 read it. It is not used for anything but syncing, and is never sold or shared.
 
 **How long, and how to erase it.** Until you delete it. Settings › Account ›
-Delete erases the account and its row from the service at once; nothing is
-erased on your computer. Signing out only removes the session from this
-computer. To ask anything about your data, or to exercise your rights over it,
+Delete erases the account and everything it holds on the service at once
+(spaces, pinned tabs, settings, open tabs, devices); nothing is erased on your
+computer. Signing out removes the session from this computer and erases this
+computer's open tabs and its entry in the list of devices. A device you remove
+stays in the service's records for 30 days, marked as removed, so that it
+cannot come back by itself; then it is erased. To ask anything about your data, or to exercise your rights over it,
 open an [issue](https://github.com/sachag1/vela/issues) or, for anything
 private, use the repository's
 [private reporting](https://github.com/sachag1/vela/security/advisories/new).

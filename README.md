@@ -67,8 +67,13 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   bottom of the sidebar, registers Vela with Windows and opens the Windows
   page where you confirm. Links from other apps then open in the Vela window
   you already have.
-- **An optional account** to find your spaces, pinned tabs and settings on your
-  other computers. Nothing else is synced, and Vela works the same without it.
+- **An optional account** that keeps your computers in step as you go: spaces,
+  pinned tabs and settings are the same everywhere within a second or two, and
+  the tabs open on your other devices are listed in Settings › Devices and in
+  the command bar. Reopening one brings you back to the same place in the
+  page, and in the video when the site allows it. Each kind of data can be
+  turned off, devices can be renamed or removed, and private windows never
+  sync. Vela works the same without an account.
 - **Updates**: when a newer release exists, a button appears at the bottom of
   the sidebar. Nothing is downloaded until you click it, and the download is
   checked against its SHA-256 before it replaces anything.
@@ -159,8 +164,15 @@ also need CMake and Ninja, and download CEF (about 600 MB).
 
 ## Known limits
 
-- The account syncs spaces, pinned tabs and settings only, and its sign-in
-  methods are being opened one at a time.
+- The account's sign-in methods are being opened one at a time.
+- "Continue here" restores the scroll position and, on ordinary players, the
+  time of the video. YouTube resumes through its own `t=` address. Netflix,
+  Disney+, Prime Video, Max and Spotify are left to resume by themselves from
+  your account with them: their players do not accept being moved from
+  outside. Pages that need a sign-in open on the other computer only if you
+  are signed in there too, and form contents are never carried over.
+- Synced data is encrypted in transit and at rest, not end to end (see
+  [PRIVACY.md](PRIVACY.md)).
 - No extension toolbar: extensions are managed from Settings › Extensions, and
   their window opens in a tab ("Open"). Manifest V2 extensions do not load.
 - No split view, folders, tab renaming, reader mode, downloads list, private
