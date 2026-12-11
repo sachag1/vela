@@ -9,7 +9,7 @@
 //! Tout ce qui parle au réseau ici est bloquant : à appeler hors du fil de
 //! l'interface.
 
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,6 +37,48 @@ const KEY: &str = "sb_publishable_V0Ad3TRPBzI6JKVhWeUK5A_RVRUF1Oo";
 pub const REDIRECT: &str = "https://vela.localhost/signed-in";
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// L'adresse du service. Pendant les essais (`dev-tools` seulement),
+/// `VELA_SYNC_SERVICE` désigne un faux service local à la place.
+pub fn service() -> String {
+    crate::dev::var("VELA_SYNC_SERVICE").unwrap_or_else(|| SERVICE.to_string())
+}
+
+/// La clé publique du service, pour ce qui lui parle hors de ce fichier.
+pub fn public_key() -> &'static str {
+    KEY
+}
+
+/// Un seul renouvellement de jeton à la fois : la synchronisation du compte
+/// et celle des appareils tournent sur deux fils, et un jeton de
+/// renouvellement ne sert qu'une fois.
+static RENEWING: Mutex<()> = Mutex::new(());
+
+/// De quoi parler au service au nom du compte connecté : son identifiant et
+/// un jeton d'accès valable encore au moins une minute.
+pub struct Session {
+    pub user: String,
+    pub access: String,
+    /// Fin de validité du jeton, en secondes Unix.
+    pub expires: u64,
+}
+
+/// La session du compte gardé sur cet ordinateur, jeton renouvelé au besoin.
+/// Bloquant. `Ok(None)` : personne n'est connecté.
+pub fn session() -> Result<Option<Session>, String> {
+    let Some(mut account) = Account::load() else { return Ok(None) };
+    account.fresh()?;
+    Ok(Some(Session { user: account.user, access: account.access, expires: account.expires }))
+}
+
+/// Le service vient de refuser le jeton d'accès alors qu'il semblait encore
+/// bon : on le renouvelle sans attendre sa fin. Une erreur de renouvellement
+/// dit que la session elle-même n'existe plus.
+pub fn renew() -> Result<(), String> {
+    let Some(mut account) = Account::load() else { return Ok(()) };
+    account.expires = 0;
+    account.fresh()
+}
 
 /// Les façons de se connecter que le service accepte aujourd'hui.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -98,7 +140,7 @@ fn base64url(bytes: &[u8]) -> String {
     out
 }
 
-fn random(count: usize) -> Vec<u8> {
+pub(crate) fn random(count: usize) -> Vec<u8> {
     let mut bytes = vec![0u8; count];
     unsafe {
         let _ = BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
@@ -131,7 +173,7 @@ fn file() -> PathBuf {
 }
 
 /// Le message d'une réponse d'erreur du service, ou à défaut son code.
-fn failure(error: ureq::Error) -> String {
+pub(crate) fn failure(error: ureq::Error) -> String {
     match error {
         ureq::Error::Status(code, response) => {
             let body: Value = response.into_json().unwrap_or(Value::Null);
@@ -145,7 +187,7 @@ fn failure(error: ureq::Error) -> String {
 }
 
 fn post(path: &str, token: Option<&str>, body: &Value) -> Result<Value, String> {
-    let mut request = ureq::post(&format!("{SERVICE}{path}")).timeout(TIMEOUT).set("apikey", KEY);
+    let mut request = ureq::post(&format!("{}{path}", service())).timeout(TIMEOUT).set("apikey", KEY);
     if let Some(token) = token {
         request = request.set("Authorization", &format!("Bearer {token}"));
     }
@@ -188,7 +230,7 @@ fn percent_decode(text: &str) -> String {
 /// Ce que le service accepte : il suffit d'y activer une méthode pour
 /// qu'elle apparaisse dans Vela, sans nouvelle version.
 pub fn methods() -> Methods {
-    let settings: Value = ureq::get(&format!("{SERVICE}/auth/v1/settings"))
+    let settings: Value = ureq::get(&format!("{}/auth/v1/settings", service()))
         .timeout(TIMEOUT)
         .set("apikey", KEY)
         .call()
@@ -221,7 +263,8 @@ pub fn oauth_start(provider: &str) -> (String, String) {
     let verifier = base64url(&random(48));
     let challenge = base64url(&Sha256::digest(verifier.as_bytes()));
     let url = format!(
-        "{SERVICE}/auth/v1/authorize?provider={provider}&redirect_to={}&code_challenge={challenge}&code_challenge_method=s256",
+        "{}/auth/v1/authorize?provider={provider}&redirect_to={}&code_challenge={challenge}&code_challenge_method=s256",
+        service(),
         store::encode(REDIRECT),
     );
     (url, verifier)
@@ -288,6 +331,17 @@ impl Account {
         if self.expires > store::now() + 90 {
             return Ok(());
         }
+        let _one_at_a_time = RENEWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Un autre fil vient peut-être de le renouveler : on reprend le sien
+        // plutôt que de rejouer un jeton de renouvellement déjà servi.
+        if let Some(saved) = Self::load().filter(|saved| saved.user == self.user && saved.refresh != self.refresh) {
+            self.access = saved.access;
+            self.refresh = saved.refresh;
+            self.expires = saved.expires;
+            if self.expires > store::now() + 90 {
+                return Ok(());
+            }
+        }
         let body = json!({ "refresh_token": self.refresh });
         let session = post("/auth/v1/token?grant_type=refresh_token", None, &body)?;
         let renewed = Self::from_session(&session, &self.provider)?;
@@ -295,15 +349,23 @@ impl Account {
         self.refresh = renewed.refresh;
         self.expires = renewed.expires;
         // Le jeton de renouvellement ne sert qu'une fois : on garde le nouveau
-        // tout de suite.
-        self.save();
+        // tout de suite. (Seulement les jetons : `synced` et `base` du fichier
+        // appartiennent à la synchronisation du compte.)
+        // Si le compte a été oublié entre-temps (déconnexion), on ne le
+        // ressuscite pas.
+        if let Some(mut kept) = Self::load().filter(|saved| saved.user == self.user) {
+            kept.access = self.access.clone();
+            kept.refresh = self.refresh.clone();
+            kept.expires = self.expires;
+            kept.save();
+        }
         Ok(())
     }
 
     /// Ce que le service garde pour ce compte : le document et sa date.
     fn pull(&mut self) -> Result<Option<(Value, String)>, String> {
         self.fresh()?;
-        let rows: Value = ureq::get(&format!("{SERVICE}/rest/v1/sync?select=data,updated_at"))
+        let rows: Value = ureq::get(&format!("{}/rest/v1/sync?select=data,updated_at", service()))
             .timeout(TIMEOUT)
             .set("apikey", KEY)
             .set("Authorization", &format!("Bearer {}", self.access))
@@ -314,20 +376,40 @@ impl Account {
         Ok(rows.get(0).map(|row| (row["data"].clone(), row["updated_at"].as_str().unwrap_or_default().to_string())))
     }
 
-    /// Envoie le document ; rend la date que le serveur lui a donnée.
-    fn push(&mut self, data: &Value) -> Result<String, String> {
+    /// Envoie le document, à condition que le compte en soit resté à la
+    /// version `seen` (sa date, ou rien s'il n'avait pas encore de ligne).
+    /// Rend la date que le serveur lui a donnée, ou rien si un autre
+    /// ordinateur a écrit entre-temps : il faut alors relire et refusionner,
+    /// sinon son changement serait écrasé.
+    fn push(&mut self, data: &Value, seen: Option<&str>) -> Result<Option<String>, String> {
         self.fresh()?;
         let device = std::env::var("COMPUTERNAME").unwrap_or_default();
-        let rows: Value = ureq::post(&format!("{SERVICE}/rest/v1/sync?on_conflict=user_id&select=updated_at"))
+        let body = json!({ "data": data, "device": device.chars().take(60).collect::<String>() });
+        let request = match seen {
+            None => ureq::post(&format!("{}/rest/v1/sync?select=updated_at", service())),
+            Some(date) => ureq::request(
+                "PATCH",
+                &format!(
+                    "{}/rest/v1/sync?user_id=eq.{}&updated_at=eq.{}&select=updated_at",
+                    service(),
+                    self.user,
+                    store::encode(date),
+                ),
+            ),
+        };
+        let sent = request
             .timeout(TIMEOUT)
             .set("apikey", KEY)
             .set("Authorization", &format!("Bearer {}", self.access))
-            .set("Prefer", "resolution=merge-duplicates,return=representation")
-            .send_json(json!({ "data": data, "device": device.chars().take(60).collect::<String>() }))
-            .map_err(failure)?
-            .into_json()
-            .map_err(|error| error.to_string())?;
-        Ok(rows[0]["updated_at"].as_str().unwrap_or_default().to_string())
+            .set("Prefer", "return=representation")
+            .send_json(body);
+        let rows: Value = match sent {
+            Ok(response) => response.into_json().map_err(|error| error.to_string())?,
+            // La ligne existe déjà : un autre ordinateur l'a créée entre-temps.
+            Err(ureq::Error::Status(409, _)) if seen.is_none() => return Ok(None),
+            Err(error) => return Err(failure(error)),
+        };
+        Ok(rows[0]["updated_at"].as_str().map(str::to_string))
     }
 
     /// Une synchronisation : `local` est l'état d'ici.
@@ -336,35 +418,67 @@ impl Account {
     /// deux sont fusionnés par rapport à la dernière version commune : ce qui
     /// a été ajouté ou retiré d'un côté l'est aussi de l'autre.
     pub fn sync(&mut self, local: &Value) -> Result<Outcome, String> {
-        let outcome = match self.pull()? {
-            None => {
-                self.synced = self.push(local)?;
-                self.base = Some(local.clone());
-                Outcome::Sent
-            }
-            Some((remote, date)) if date == self.synced && !self.synced.is_empty() => {
-                self.base = Some(local.clone());
-                if remote == *local {
-                    Outcome::Same
-                } else {
-                    self.synced = self.push(local)?;
+        // Chaque envoi est conditionnel : si un autre ordinateur a écrit
+        // entre la lecture et l'envoi, on relit et on refusionne.
+        for _ in 0..4 {
+            let outcome = match self.pull()? {
+                None => {
+                    let Some(date) = self.push(local, None)? else { continue };
+                    self.synced = date;
+                    self.base = Some(local.clone());
                     Outcome::Sent
                 }
-            }
-            Some((remote, date)) => {
-                let merged = merge(self.base.as_ref(), local, &remote);
-                self.synced = if merged == remote { date } else { self.push(&merged)? };
-                self.base = Some(merged.clone());
-                if merged == *local { Outcome::Sent } else { Outcome::Received(merged) }
-            }
-        };
+                Some((remote, date)) if date == self.synced && !self.synced.is_empty() => {
+                    if remote == *local {
+                        self.base = Some(local.clone());
+                        Outcome::Same
+                    } else {
+                        let Some(sent) = self.push(local, Some(&date))? else { continue };
+                        self.synced = sent;
+                        self.base = Some(local.clone());
+                        Outcome::Sent
+                    }
+                }
+                Some((remote, date)) => {
+                    let merged = merge(self.base.as_ref(), local, &remote);
+                    self.synced = if merged == remote {
+                        date
+                    } else {
+                        let Some(sent) = self.push(&merged, Some(&date))? else { continue };
+                        sent
+                    };
+                    self.base = Some(merged.clone());
+                    if merged == *local { Outcome::Sent } else { Outcome::Received(merged) }
+                }
+            };
+            self.save_sync();
+            return Ok(outcome);
+        }
+        Err("le compte change trop vite ailleurs".to_string())
+    }
+
+    /// Garde `synced` et `base`, sans toucher aux jetons du fichier : l'autre
+    /// fil les a peut-être renouvelés pendant cette synchronisation.
+    fn save_sync(&mut self) {
+        let _one_at_a_time = RENEWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // (un compte oublié entre-temps, par une déconnexion, le reste)
+        let Some(saved) = Self::load().filter(|saved| saved.user == self.user) else { return };
+        if saved.expires > self.expires {
+            self.access = saved.access;
+            self.refresh = saved.refresh;
+            self.expires = saved.expires;
+        }
         self.save();
-        Ok(outcome)
     }
 
     /// Ferme la session sur le service et oublie le compte sur cet ordinateur.
-    pub fn sign_out(mut self) {
+    /// `device` : cet appareil, qui quitte alors la liste de ceux du compte
+    /// (ses onglets ouverts sont effacés du service).
+    pub fn sign_out(mut self, device: Option<&str>) {
         if self.fresh().is_ok() {
+            if let Some(device) = device {
+                let _ = post("/rest/v1/rpc/leave_device", Some(&self.access), &json!({ "device": device }));
+            }
             let _ = post("/auth/v1/logout?scope=local", Some(&self.access), &json!({}));
         }
         Self::forget();
