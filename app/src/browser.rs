@@ -8,6 +8,7 @@
 //! seulement le bord du trou et la découpe du cadre, ce qui ne coûte rien.
 
 mod account_view;
+mod devices_view;
 mod extensions_view;
 mod settings_view;
 
@@ -410,6 +411,8 @@ pub struct Browser {
     copied: Option<Instant>,
     /// Le compte Vela et sa synchronisation.
     account: account_view::AccountState,
+    /// La synchronisation en direct entre les appareils du compte.
+    live: devices_view::LiveState,
     /// Les adresses que Windows demande d'ouvrir (un lien cliqué ailleurs).
     urls: std::sync::mpsc::Receiver<String>,
     /// Vela est-il le navigateur par défaut de Windows ?
@@ -603,6 +606,7 @@ impl Browser {
         Self {
             engine,
             account,
+            live: devices_view::LiveState::new(private, cx),
             urls,
             is_default: default_browser::is_default(),
             framed: Rc::default(),
@@ -1589,6 +1593,7 @@ impl Browser {
     }
 
     fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        self.live_event(&event);
         match event {
             Event::Visible { id } => {
                 self.ready.insert(id);
@@ -1676,6 +1681,8 @@ impl Browser {
             // s'ouvre derrière, sans quitter la page ni lui prendre le clavier.
             Event::NewTab { url } => self.open_background(url, cx),
             Event::Closed { id } => self.close(id, window, cx),
+            // (déjà noté par live_event)
+            Event::Position { .. } => {}
             Event::Command(command) => self.run(command, window, cx),
             Event::PageFocused => {
                 // Un clic dans la page referme la barre de commande.
@@ -1843,6 +1850,7 @@ impl Browser {
             self.history.save_if_dirty();
         }
         self.account_tick(cx);
+        self.live_tick(cx);
         self.extensions_tick(cx);
 
         // Un lien ouvert depuis Windows, ou un second lancement de Vela.
@@ -1902,10 +1910,12 @@ impl Browser {
                         "extensions" => settings_view::Section::Extensions,
                         "data" => settings_view::Section::Data,
                         "account" => settings_view::Section::Account,
+                        "devices" => settings_view::Section::Devices,
                         "about" => settings_view::Section::About,
                         _ => settings_view::Section::Appearance,
                     });
                 }
+                "live" => self.live_dev_action(argument, window, cx),
                 "theme" => {
                     self.settings.theme = argument.to_string();
                     settings::set_theme(argument);
@@ -2050,6 +2060,13 @@ impl Browser {
             })
             .collect();
         let mut rows = command_bar::rows(&typed, &open, &self.history, &bar.suggestions, &self.settings);
+        // Les onglets ouverts sur les autres appareils du compte, après la
+        // première réponse.
+        for row in self.remote_rows(&typed).into_iter().rev() {
+            if !rows.iter().any(|known| matches!((&known.action, &row.action), (Action::Go(a), Action::Go(b)) if a == b)) {
+                rows.insert(rows.len().min(1), row);
+            }
+        }
         // Une adresse complétée (« you » -> « youtube.com ») passe devant tout.
         if input.has_suggestion() {
             let full = input.text().to_string();
@@ -2143,10 +2160,12 @@ impl Browser {
                     if let Some(tab) = self.tab_mut(id) {
                         tab.loading = true;
                     }
+                    self.resume_if_remote(id, &url);
                     self.engine.send(Cmd::Navigate { id, url });
                 }
                 _ => {
-                    self.open(url, window, cx);
+                    let id = self.open(url.clone(), window, cx);
+                    self.resume_if_remote(id, &url);
                 }
             },
             Action::Switch(id) => self.select(id, window, cx),
@@ -2194,6 +2213,9 @@ impl Browser {
         }
         if self.panel == Some(settings_view::Section::Account) && key == "enter" {
             return self.account_enter(window, cx);
+        }
+        if self.panel == Some(settings_view::Section::Devices) && key == "enter" {
+            return self.devices_enter(cx);
         }
         if self.panel == Some(settings_view::Section::Extensions) && key == "enter" {
             return self.extensions_enter(cx);
