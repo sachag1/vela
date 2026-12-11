@@ -36,8 +36,11 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Le texte Markdown mis en HTML. Le HTML brut du fichier est montré comme
-/// du texte, jamais exécuté, et les liens `javascript:` sont neutralisés.
+/// Le texte Markdown mis en HTML. Rien de ce que contient le fichier ne doit
+/// pouvoir s'exécuter : le HTML brut est montré comme du texte, les titres ne
+/// gardent que leur ancre et leurs classes (un attribut libre comme
+/// `{onmouseover=…}` serait du script), et un lien ou une image ne passe que
+/// si son adresse est d'un genre connu.
 pub fn to_html(source: &str) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -46,10 +49,13 @@ pub fn to_html(source: &str) -> String {
         | Options::ENABLE_HEADING_ATTRIBUTES;
     let events = Parser::new_ext(source, options).map(|event| match event {
         Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
-        Event::Start(Tag::Link { link_type, dest_url, title, id }) if is_script(&dest_url) => {
+        Event::Start(Tag::Heading { level, id, classes, .. }) => {
+            Event::Start(Tag::Heading { level, id, classes, attrs: Vec::new() })
+        }
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) if !is_safe_link(&dest_url, false) => {
             Event::Start(Tag::Link { link_type, dest_url: "#".into(), title, id })
         }
-        Event::Start(Tag::Image { link_type, dest_url, title, id }) if is_script(&dest_url) => {
+        Event::Start(Tag::Image { link_type, dest_url, title, id }) if !is_safe_link(&dest_url, true) => {
             Event::Start(Tag::Image { link_type, dest_url: "".into(), title, id })
         }
         other => other,
@@ -59,10 +65,33 @@ pub fn to_html(source: &str) -> String {
     body
 }
 
-fn is_script(url: &str) -> bool {
+/// Cette adresse peut-elle servir de lien (ou d'image) dans un document ?
+/// Une adresse relative, ou d'un des genres admis ; tout le reste
+/// (`javascript:`, `vbscript:`, `data:text/html`…) est refusé. Les blancs et
+/// caractères de contrôle sont ôtés d'abord, comme le fait le moteur.
+fn is_safe_link(url: &str, image: bool) -> bool {
     let compact: String = url.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect();
     let lower = compact.to_lowercase();
-    lower.starts_with("javascript:") || lower.starts_with("vbscript:") || lower.starts_with("data:text/html")
+    let Some((scheme, _)) = lower.split_once(':') else {
+        return true;
+    };
+    // Un deux-points après `/`, `?` ou `#` n'annonce pas un genre d'adresse.
+    let named = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !named {
+        return true;
+    }
+    match scheme {
+        "http" | "https" | "file" => true,
+        "mailto" | "tel" => !image,
+        "data" => {
+            image && ["data:image/png", "data:image/jpeg", "data:image/gif", "data:image/webp"]
+                .iter()
+                .any(|kind| lower.starts_with(kind))
+        }
+        // Une lettre seule : un lecteur de Windows (`C:/notes/plan.md`).
+        _ => scheme.len() == 1,
+    }
 }
 
 /// Le script qui remplace le texte brut par le document mis en page.
@@ -80,6 +109,12 @@ pub fn script(path: &std::path::Path) -> Option<String> {
   const style = document.createElement("style");
   style.textContent = {style};
   document.head.replaceChildren(style);
+  // Deuxième barrière : même si du script passait la mise en forme, la page
+  // n'a le droit d'en exécuter aucun.
+  const policy = document.createElement("meta");
+  policy.httpEquiv = "Content-Security-Policy";
+  policy.content = "script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  document.head.append(policy);
   const meta = document.createElement("meta");
   meta.name = "color-scheme";
   meta.content = "light dark";
@@ -131,5 +166,30 @@ mod tests {
         assert!(html.contains("&lt;img"));
         assert!(html.contains("<table>"));
         assert!(!to_html("[x](javascript:alert(1))").contains("javascript"));
+    }
+
+    #[test]
+    fn headings_keep_no_free_attribute() {
+        let html = to_html("# Titre {#ancre .note onmouseover=alert(1) style=x}\n");
+        assert!(html.contains("id=\"ancre\""));
+        assert!(html.contains("class=\"note\""));
+        assert!(!html.contains("onmouseover"));
+        assert!(!html.contains("style"));
+    }
+
+    #[test]
+    fn links_are_allowed_by_kind() {
+        for safe in ["https://example.com/a", "http://example.com", "page.md#titre", "../a/b.md", "#ancre", "mailto:a@example.com", "C:/notes/plan.md", "file:///C:/a.md", "a/b?x=1:2"] {
+            assert!(is_safe_link(safe, false), "{safe}");
+        }
+        for unsafe_ in ["javascript:alert(1)", "JaVa\tScript:alert(1)", " javascript:alert(1)", "vbscript:x", "data:text/html,<script>1</script>", "data:image/png;base64,AAAA", "ms-settings:x", "edge://settings", "chrome-extension://abc/x.html"] {
+            assert!(!is_safe_link(unsafe_, false), "{unsafe_}");
+        }
+        assert!(is_safe_link("data:image/png;base64,AAAA", true));
+        assert!(!is_safe_link("data:image/svg+xml,<svg onload=alert(1)>", true));
+        assert!(!is_safe_link("javascript:alert(1)", true));
+        let html = to_html("[a](javascript:alert(1)) ![b](vbscript:x) [c](https://example.com)");
+        assert!(!html.contains("javascript") && !html.contains("vbscript"));
+        assert!(html.contains("https://example.com"));
     }
 }
