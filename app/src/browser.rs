@@ -9,6 +9,7 @@
 
 mod account_view;
 mod extensions_view;
+mod motion;
 mod settings_view;
 
 use std::{
@@ -401,6 +402,8 @@ pub struct Browser {
     /// onglet (et quel état) elle a été réglée.
     load: Anim,
     load_alpha: Anim,
+    /// Les mouvements de la barre latérale et des panneaux.
+    motion: motion::Motion,
     load_tab: Option<TabId>,
     load_on: bool,
     /// Depuis quand chaque onglet chargé n'est plus celui qu'on regarde.
@@ -652,6 +655,7 @@ impl Browser {
             updating: false,
             load: Anim::at(0.0),
             load_alpha: Anim::at(0.0),
+            motion: motion::Motion::new(),
             load_tab: None,
             load_on: false,
             unseen: HashMap::new(),
@@ -968,6 +972,7 @@ impl Browser {
         self.muted.remove(&id);
         if self.tabs[index].kind == Kind::Normal {
             let tab = self.tabs.remove(index);
+            self.motion.remember(tab.id, &tab.title, tab.icon.clone());
             self.closed.push((tab.url, tab.title, tab.space));
             self.closed.truncate(30);
         } else {
@@ -1663,6 +1668,9 @@ impl Browser {
                         }
                         std::fs::write(&path, &png).is_ok()
                     };
+                    if self.tabs.iter().any(|tab| tab.id == id && tab.icon.is_none()) {
+                        self.motion.icon_arrived(id);
+                    }
                     if let Some(tab) = self.tab_mut(id) {
                         tab.icon = Some(icon);
                         if saved {
@@ -1749,7 +1757,7 @@ impl Browser {
                     let since = *self.edge_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= EDGE_DELAY {
                         self.peek_open = true;
-                        self.peek.go(1.0, PEEK_IN);
+                        self.peek.go(1.0, motion::spec(PEEK_IN));
                         cx.notify();
                     }
                 } else {
@@ -1763,7 +1771,7 @@ impl Browser {
                     let since = *self.away_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= AWAY_DELAY {
                         self.peek_open = false;
-                        self.peek.go(0.0, PEEK_OUT);
+                        self.peek.go(0.0, motion::spec(PEEK_OUT));
                         cx.notify();
                     }
                 }
@@ -1782,7 +1790,7 @@ impl Browser {
                     let since = *self.top_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= EDGE_DELAY {
                         self.top_open = true;
-                        self.top.go(1.0, PEEK_IN);
+                        self.top.go(1.0, motion::spec(PEEK_IN));
                         cx.notify();
                     }
                 } else {
@@ -1796,7 +1804,7 @@ impl Browser {
                     let since = *self.top_away_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= AWAY_DELAY {
                         self.top_open = false;
-                        self.top.go(0.0, PEEK_OUT);
+                        self.top.go(0.0, motion::spec(PEEK_OUT));
                         cx.notify();
                     }
                 }
@@ -1830,6 +1838,10 @@ impl Browser {
 
         if self.copied.is_some_and(|since| since.elapsed() > Duration::from_millis(1400)) {
             self.copied = None;
+            cx.notify();
+        }
+        // (le message s'efface sur ses derniers instants : il faut le redessiner)
+        if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(1350)) {
             cx.notify();
         }
         if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(1600)) {
@@ -1872,12 +1884,12 @@ impl Browser {
                 "peek" => {
                     self.hold_peek = true;
                     self.peek_open = true;
-                    self.peek.go(1.0, PEEK_IN);
+                    self.peek.go(1.0, motion::spec(PEEK_IN));
                 }
                 "top" => {
                     self.hold_top = true;
                     self.top_open = true;
-                    self.top.go(1.0, PEEK_IN);
+                    self.top.go(1.0, motion::spec(PEEK_IN));
                 }
                 // une demi-seconde sans rien faire
                 "wait" => {}
@@ -2415,6 +2427,7 @@ impl Browser {
             .when(enabled, |button| {
                 button
                     .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
+                    .active(|style| style.bg(rgba(0xffffff24)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.run(command, window, cx)))
             })
@@ -2530,12 +2543,10 @@ impl Browser {
             } else {
                 rgb(th().dim)
             })
-            .when(active, |row| {
-                row.bg(rgba(0xffffff1f))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(self.glass_under(ROW_HEIGHT / 2., slide))
+            .when(active, |row| row.font_weight(gpui::FontWeight::MEDIUM).child(self.highlight(id, slide)))
+            .when(!active, |row| {
+                row.hover(|style| style.bg(rgba(th().hover))).active(|style| style.bg(rgba(0xffffff24)))
             })
-            .when(!active, |row| row.hover(|style| style.bg(rgba(th().hover))))
             .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -2566,7 +2577,7 @@ impl Browser {
                     .child(
                         div()
                             .flex_none()
-                            .when(!active && !tab.loaded, |icon| icon.opacity(0.5))
+                            .opacity(self.motion.icon(id) * if !active && !tab.loaded { 0.5 } else { 1.0 })
                             .child(Self::favicon(tab, 16.)),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(tab.title.clone()))
@@ -2762,17 +2773,33 @@ impl Browser {
                     .child(if folded { "\u{E76C}" } else { "\u{E70D}" }),
             )
             .child(div().flex_1().truncate().child(name));
-        let mut pinned = div().flex().flex_col().gap(px(2.)).flex_none().child(header);
+        // Après un changement d'espace, les deux listes arrivent en glissant.
+        let (lane, lane_alpha) = self.motion.space();
+        let mut pinned = div()
+            .relative()
+            .left(px(lane))
+            .opacity(lane_alpha)
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .flex_none()
+            .child(header)
+            .children(self.motion.ghosts_after(0, None).map(Self::ghost_row));
         for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Pinned && tab.space == space) {
             if folded && self.active != Some(tab.id) {
                 continue;
             }
-            pinned = pinned.child(self.tab_row(tab, slide, cx));
+            pinned = pinned
+                .child(self.moving_row(tab, slide + lane, cx))
+                .children(self.motion.ghosts_after(0, Some(tab.id)).map(Self::ghost_row));
         }
         // (la liste déborde de 10 px de chaque côté, jusqu'aux bords de la
         // barre : sinon elle coupe net l'ombre du verre de l'onglet actif)
         let mut normal = div()
             .id("tabs")
+            .relative()
+            .left(px(lane))
+            .opacity(lane_alpha)
             .mx(px(-10.))
             .px(px(10.))
             .pb(px(40.))
@@ -2786,8 +2813,11 @@ impl Browser {
                 this.move_tab(dragged.id, DropTarget::NormalEnd);
                 cx.notify();
             }));
+        normal = normal.children(self.motion.ghosts_after(1, None).map(Self::ghost_row));
         for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Normal && tab.space == space) {
-            normal = normal.child(self.tab_row(tab, slide, cx));
+            normal = normal
+                .child(self.moving_row(tab, slide + lane, cx))
+                .children(self.motion.ghosts_after(1, Some(tab.id)).map(Self::ghost_row));
         }
         // Le vide sous la dernière ligne : y lâcher un onglet le met en bas.
         normal = normal.child(
@@ -3108,6 +3138,7 @@ impl Browser {
             .flex()
             .flex_col()
             .gap(px(10.))
+            .children(self.highlight_glide(slide))
             .child(navigation)
             .child(address)
             .child(essentials)
@@ -3118,7 +3149,7 @@ impl Browser {
             .children(default_button)
             .children(update_button)
             .children(player)
-            .children(picker)
+            .children(picker.map(|picker| div().flex_none().opacity(self.motion.picker()).child(picker)))
             .child(
                 div()
                     .flex()
@@ -3162,11 +3193,13 @@ impl Browser {
         let height = Self::menu_height(&rows);
         let left = f32::from(menu.at.x).min(SIDEBAR_WIDTH - MENU_WIDTH - 8.).max(8.);
         let top = f32::from(menu.at.y).min(window_height - height - 8.).max(8.);
+        let (alpha, drop) = self.motion.menu();
         let mut list = div()
             .id("tab-menu")
             .absolute()
             .left(px(left))
-            .top(px(top))
+            .top(px(top + drop))
+            .opacity(alpha)
             .w(px(MENU_WIDTH))
             .p(px(MENU_PAD))
             .flex()
@@ -3233,12 +3266,18 @@ impl Browser {
     }
 
     fn command_bar(&self, bar: &Bar, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+        let alpha = self.motion.bar_frame(bounds).1;
         let mut list = div().flex().flex_col().px(px(8.)).pb(px(8.));
         for (index, row) in bar.rows.iter().enumerate() {
             let selected = index == bar.selected;
+            let (row_alpha, row_drop) = self.motion.bar_row(index);
             list = list.child(
                 div()
                     .id(("row", index))
+                    .relative()
+                    .top(px(row_drop))
+                    .opacity(row_alpha)
+                    .flex_none()
                     .h(px(BAR_ROW))
                     .px(px(12.))
                     .flex()
@@ -3316,6 +3355,7 @@ impl Browser {
                     .items_center()
                     .gap(px(14.))
                     .text_size(px(17.))
+                    .opacity(alpha)
                     .child(
                         div()
                             .font_family(ICONS)
@@ -3373,6 +3413,14 @@ impl Render for Browser {
 
         let bar_bounds = self.bar.as_ref().map(|bar| Self::bar_bounds(view, bar.rows.len()));
         let panel_bounds = self.panel.map(|_| Self::panel_bounds(view));
+        // Les mouvements : ce qui a changé depuis l'image précédente part
+        // maintenant, et les deux panneaux suivent leur ouverture (la
+        // découpe de la page avec eux).
+        if self.sync_motion(bar_bounds.map(|bounds| f32::from(bounds.size.height))) {
+            window.request_animation_frame();
+        }
+        let bar_bounds = bar_bounds.map(|rest| self.motion.bar_frame(rest).0);
+        let panel_bounds = panel_bounds.map(|rest| self.motion.panel_frame(rest));
 
         // Le cadre natif suit : placement, découpes à gauche et en haut,
         // découpe de la barre de commande.
@@ -3583,8 +3631,13 @@ impl Render for Browser {
                     .w(px(track * self.load.value()))
                     .h(px(LOAD_HEIGHT))
                     .rounded_r(px(LOAD_HEIGHT / 2.))
-                    .bg(rgb(th().text))
-                    .opacity(load_alpha * 0.55),
+                    // (une traîne : pleine en tête, estompée vers l'arrière)
+                    .bg(gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(gpui::Hsla::from(rgb(th().text)).opacity(0.3), 0.),
+                        gpui::linear_color_stop(rgb(th().text), 1.),
+                    ))
+                    .opacity(load_alpha * 0.6),
             );
         }
 
@@ -3600,11 +3653,12 @@ impl Render for Browser {
             root = root.child(self.tab_menu_view(menu, height, cx));
         }
 
-        if let Some((text, _)) = &self.toast {
+        if let Some((text, since)) = &self.toast {
+            let (alpha, drop) = motion::toast(since.elapsed().as_secs_f32());
             root = root.child(
                 div()
                     .absolute()
-                    .bottom(px(28.))
+                    .bottom(px(28. - drop))
                     .left_0()
                     .w_full()
                     .flex()
@@ -3620,6 +3674,7 @@ impl Render for Browser {
                             .border_1()
                             .border_color(rgba(th().stroke))
                             .shadow_lg()
+                            .opacity(alpha)
                             .child(text.clone()),
                     ),
             );
