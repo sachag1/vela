@@ -36,6 +36,8 @@ use webview2_com::{
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler, FrameCreatedEventHandler,
+    FrameWebMessageReceivedEventHandler,
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler,
@@ -46,11 +48,12 @@ use windows::{
     Win32::{
         Foundation::{E_POINTER, HWND, LPARAM, RECT, WPARAM},
         System::{
-            Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED},
+            Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED, STREAM_SEEK_SET},
             Threading::GetCurrentThreadId,
         },
         UI::{
-            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
+            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT},
+            Shell::SHCreateMemStream,
             WindowsAndMessaging::{
                 DispatchMessageW, EnumWindows, GetClassNameW, GetMessageW, GetWindowThreadProcessId,
                 IsWindowVisible, PeekMessageW, PostMessageW, PostThreadMessageW, ShowWindow,
@@ -70,6 +73,35 @@ const WM_SERVICE_DONE: u32 = WM_APP + 3;
 
 /// Le script posé dans chaque page : il dit ce qu'elle joue (voir `media.js`).
 const MEDIA_SCRIPT: &str = include_str!("media.js");
+/// Et celui qui dit avec quoi l'on vient d'y cliquer (voir `click.js`).
+const CLICK_SCRIPT: &str = include_str!("click.js");
+
+/// Le dernier geste fait dans une page, d'après son script : ce qui décide
+/// où s'ouvre la fenêtre qu'elle demande ensuite.
+#[derive(Clone, Copy)]
+enum Intent {
+    /// Un clic gauche sans touche tenue (ou Entrée sur un lien), et son
+    /// endroit dans la page quand on le connaît.
+    Plain(Option<(f32, f32)>),
+    /// Clic du milieu, Ctrl ou Maj tenu, menu contextuel : « ouvrir à côté ».
+    Aside,
+}
+
+impl Intent {
+    fn read(message: &serde_json::Value) -> Self {
+        let aside = message["kind"] == "contextmenu"
+            || message["button"].as_i64().unwrap_or(0) != 0
+            || message["held"].as_bool().unwrap_or(false);
+        if aside {
+            return Intent::Aside;
+        }
+        let at = match (message["top"].as_bool(), message["x"].as_f64(), message["y"].as_f64()) {
+            (Some(true), Some(x), Some(y)) => Some((x as f32, y as f32)),
+            _ => None,
+        };
+        Intent::Plain(at)
+    }
+}
 
 pub enum Cmd {
     /// La fenêtre de l'interface existe : y glisser le cadre de page.
@@ -109,6 +141,12 @@ pub enum Cmd {
     Media { id: TabId, action: &'static str },
     /// Coupe ou remet le son d'une page.
     Mute { id: TabId, on: bool },
+    /// Photographie une page (JPEG), rendue par [`Event::Snapshot`].
+    Snapshot { id: TabId },
+    /// L'aperçu flottant : cette page seule est montrée, dans ce rectangle
+    /// arrondi du cadre (pixels du cadre, puis le rayon), à la place de la
+    /// page courante. `None` : retour à la page de [`Cmd::Show`].
+    Overlay { page: Option<(TabId, FrameRect, i32)> },
 }
 
 /// Une extension chargée dans le profil.
@@ -127,8 +165,17 @@ pub enum Event {
     Loading { id: TabId, loading: bool },
     History { id: TabId, back: bool, forward: bool },
     Favicon { id: TabId, png: Vec<u8> },
-    /// La page demande une nouvelle fenêtre : ce sera un onglet.
+    /// La page demande une nouvelle fenêtre « à côté » (clic du milieu,
+    /// Ctrl+clic, menu contextuel) : ce sera un onglet, derrière.
     NewTab { url: String },
+    /// La page `source` demande une nouvelle fenêtre après un clic ordinaire
+    /// (lien `target=_blank`, `window.open`) : ce sera un aperçu flottant.
+    /// `at` : l'endroit du clic dans la page, quand on le connaît.
+    Glance { source: TabId, url: String, at: Option<(f32, f32)> },
+    /// La photographie demandée par [`Cmd::Snapshot`] (vide si elle a échoué).
+    Snapshot { id: TabId, jpeg: Vec<u8> },
+    /// Échap tapé dans la page de l'aperçu flottant.
+    Escape { id: TabId },
     /// La page s'est fermée elle-même.
     Closed { id: TabId },
     /// Un raccourci de Vela tapé alors que le focus était dans la page.
@@ -218,6 +265,9 @@ struct State {
     service: RefCell<Option<ICoreWebView2Controller>>,
     size: Cell<(i32, i32)>,
     shown: Cell<Option<TabId>>,
+    /// L'aperçu flottant, quand il y en a un : sa page, son rectangle dans le
+    /// cadre et son rayon. Il est alors seul montré.
+    overlay: Cell<Option<(TabId, FrameRect, i32)>>,
     /// Navigation privée : pages InPrivate, bloqueur de publicité seul, pas de mots de passe.
     private: bool,
 }
@@ -255,6 +305,7 @@ fn run(
         service: RefCell::new(None),
         size: Cell::new((0, 0)),
         shown: Cell::new(None),
+        overlay: Cell::new(None),
         private,
     });
     if let Err(error) = state.clone().create_environment(profile, arguments) {
@@ -448,7 +499,19 @@ impl State {
                     });
                 }
             }
+            Cmd::Overlay { page } => {
+                self.overlay.set(page);
+                self.frame.set_only(page.map(|(_, rect, radius)| [rect.x, rect.y, rect.width, rect.height, radius]));
+                self.apply();
+                self.set_memory_levels();
+            }
+            Cmd::Snapshot { id } => self.snapshot(id),
             Cmd::Close { id } => {
+                if self.overlay.get().is_some_and(|(page, ..)| page == id) {
+                    self.overlay.set(None);
+                    self.frame.set_only(None);
+                    self.apply();
+                }
                 self.painted.borrow_mut().remove(&id);
                 if let Some(tab) = self.tabs.borrow_mut().remove(&id) {
                     unsafe {
@@ -566,8 +629,9 @@ impl State {
     /// qu'il peut reprendre la leur (il la range sur le disque au besoin).
     fn set_memory_levels(&self) {
         let shown = self.shown.get();
+        let floating = self.overlay.get().map(|(page, ..)| page);
         for (id, tab) in self.tabs.borrow().iter() {
-            let level = if shown == Some(*id) {
+            let level = if shown == Some(*id) || floating == Some(*id) {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
             } else {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
@@ -593,22 +657,57 @@ impl State {
         let (width, height) = self.size.get();
         let attached = self.attached.get();
         let shown = self.shown.get();
+        let overlay = self.overlay.get();
         for (id, tab) in self.tabs.borrow().iter() {
-            let visible = attached && shown == Some(*id);
+            // Avec un aperçu flottant, lui seul est montré, dans son rectangle.
+            let (visible, bounds) = match overlay {
+                Some((page, rect, _)) => (
+                    attached && page == *id,
+                    RECT { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height },
+                ),
+                None => (attached && shown == Some(*id), RECT { left: 0, top: 0, right: width, bottom: height }),
+            };
             unsafe {
                 if visible {
-                    let _ = tab.controller.SetBounds(RECT {
-                        left: 0,
-                        top: 0,
-                        right: width,
-                        bottom: height,
-                    });
+                    let _ = tab.controller.SetBounds(bounds);
                 }
                 let _ = tab.controller.SetIsVisible(visible);
             }
             if visible && width > 0 && self.painted.borrow().contains(id) {
                 self.emit(Event::Visible { id: *id });
             }
+        }
+    }
+
+    /// Photographie la page, pour le fond flou de l'aperçu flottant. La
+    /// réponse arrive toujours, vide si la page n'a rien pu donner.
+    fn snapshot(self: Rc<Self>, id: TabId) {
+        let started = Instant::now();
+        let stream = unsafe { SHCreateMemStream(None) };
+        let asked = match (self.tabs.borrow().get(&id), stream) {
+            (Some(tab), Some(stream)) => {
+                let state = self.clone();
+                let filled = stream.clone();
+                let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                    let jpeg = result.ok().and_then(|_| read_capture(&filled)).unwrap_or_default();
+                    mark(&format!(
+                        "moteur : page {id} photographiée ({} ko, {} ms)",
+                        jpeg.len() / 1024,
+                        started.elapsed().as_millis()
+                    ));
+                    state.emit(Event::Snapshot { id, jpeg });
+                    Ok(())
+                }));
+                unsafe {
+                    tab.webview
+                        .CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &stream, &handler)
+                        .is_ok()
+                }
+            }
+            _ => false,
+        };
+        if !asked {
+            self.emit(Event::Snapshot { id, jpeg: Vec::new() });
         }
     }
 
@@ -704,7 +803,62 @@ impl State {
                 Ok(())
             })),
         )?;
+        // Le dernier geste fait dans la page : son script le dit à chaque
+        // clic, d'où qu'il vienne (la page ou l'un de ses cadres).
+        let intent = Rc::new(Cell::new(Intent::Plain(None)));
+        webview.AddScriptToExecuteOnDocumentCreated(
+            &HSTRING::from(CLICK_SCRIPT),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|result, _| {
+                if let Err(error) = result {
+                    mark(&format!("ECHEC script des clics : {error}"));
+                }
+                Ok(())
+            })),
+        )?;
+        if let Ok(webview) = webview.cast::<ICoreWebView2_4>() {
+            let intent = intent.clone();
+            webview.add_FrameCreated(
+                &FrameCreatedEventHandler::create(Box::new(move |_, args| {
+                    let frame = args.and_then(|args| unsafe { args.Frame().ok() });
+                    let Some(frame) = frame.and_then(|frame| frame.cast::<ICoreWebView2Frame2>().ok()) else {
+                        return Ok(());
+                    };
+                    let intent = intent.clone();
+                    let mut token = 0i64;
+                    unsafe {
+                        frame.add_WebMessageReceived(
+                            &FrameWebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                                let Some(args) = args else { return Ok(()) };
+                                let json = pwstr(|value| args.WebMessageAsJson(value));
+                                if let Ok(message) = serde_json::from_str::<serde_json::Value>(&json) {
+                                    if message["vela"] == "click" {
+                                        intent.set(Intent::read(&message));
+                                    }
+                                }
+                                Ok(())
+                            })),
+                            &mut token,
+                        )
+                    }
+                })),
+                &mut token,
+            )?;
+        }
+        // Le menu contextuel, que la page ait pu le dire ou non (« Ouvrir le
+        // lien dans un nouvel onglet » : derrière, pas en aperçu).
+        if let Ok(webview) = webview.cast::<ICoreWebView2_11>() {
+            let intent = intent.clone();
+            webview.add_ContextMenuRequested(
+                &ContextMenuRequestedEventHandler::create(Box::new(move |_, _| {
+                    intent.set(Intent::Aside);
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+
         let state = self.clone();
+        let clicked = intent.clone();
         webview.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -712,6 +866,9 @@ impl State {
                 // Les pages peuvent écrire ici elles aussi : on ne garde que
                 // ce qui a la forme attendue.
                 let Ok(message) = serde_json::from_str::<serde_json::Value>(&json) else { return Ok(()) };
+                if message["vela"] == "click" {
+                    clicked.set(Intent::read(&message));
+                }
                 if message["vela"] == "media" {
                     let text = |key: &str| message[key].as_str().unwrap_or_default().chars().take(200).collect::<String>();
                     state.emit(Event::Media {
@@ -857,10 +1014,25 @@ impl State {
                     }
                     // Une fenêtre que personne n'a demandée (pas de clic) est
                     // une fenêtre surgissante : elle n'est pas ouverte.
-                    if wanted.as_bool() && !url.is_empty() {
-                        state.emit(Event::NewTab { url });
-                    } else {
+                    if !wanted.as_bool() || url.is_empty() {
                         mark("fenêtre surgissante bloquée");
+                        return Ok(());
+                    }
+                    // WebView2 ne dit pas comment on l'a demandée : on se fie
+                    // au dernier geste fait dans la page, et aux touches
+                    // encore tenues. Un clic ordinaire : aperçu flottant.
+                    // Tout le reste : un onglet, derrière.
+                    let down = |key| unsafe { GetKeyState(key) } < 0;
+                    let held = down(VK_CONTROL.0 as i32) || down(VK_SHIFT.0 as i32);
+                    match intent.get() {
+                        Intent::Plain(at) if !held => {
+                            mark("nouvelle fenêtre : clic ordinaire, aperçu");
+                            state.emit(Event::Glance { source: id, url, at });
+                        }
+                        _ => {
+                            mark("nouvelle fenêtre : ouverte à côté, onglet derrière");
+                            state.emit(Event::NewTab { url });
+                        }
                     }
                 }
                 Ok(())
@@ -934,6 +1106,19 @@ impl State {
                 {
                     return Ok(());
                 }
+                // Échap dans l'aperçu flottant le referme (sauf si sa page
+                // est en plein écran : elle en sort d'abord).
+                if key == VK_ESCAPE.0 as u32 && state.overlay.get().is_some_and(|(page, ..)| page == id) {
+                    let mut full = BOOL(0);
+                    state.with(id, |tab| unsafe {
+                        let _ = tab.webview.ContainsFullScreenElement(&mut full);
+                    });
+                    if !full.as_bool() {
+                        unsafe { args.SetHandled(true)? };
+                        state.emit(Event::Escape { id });
+                        return Ok(());
+                    }
+                }
                 let down = |key| unsafe { GetKeyState(key) } < 0;
                 let (ctrl, shift, alt) = (
                     down(VK_CONTROL.0 as i32),
@@ -976,6 +1161,25 @@ fn read_stream(stream: IStream) -> Option<Vec<u8>> {
         }
         bytes.extend_from_slice(&chunk[..read as usize]);
         if bytes.len() > 1 << 20 {
+            return None;
+        }
+    }
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+/// Lit une photographie de page depuis le début de son flux.
+fn read_capture(stream: &IStream) -> Option<Vec<u8>> {
+    unsafe { stream.Seek(0, STREAM_SEEK_SET, None).ok()? };
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let mut read = 0u32;
+        let result = unsafe { stream.Read(chunk.as_mut_ptr() as *mut _, chunk.len() as u32, Some(&mut read)) };
+        if result.is_err() || read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read as usize]);
+        if bytes.len() > 48 << 20 {
             return None;
         }
     }

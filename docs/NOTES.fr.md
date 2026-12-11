@@ -266,3 +266,38 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   (le canal de la fenêtre privée n'a pas d'émetteur).
 - Essais : action `private` dans `VELA_DEV_ACTIONS` ; la fenêtre privée rejoue
   `VELA_PRIVATE_ACTIONS` (mêmes actions) et non les actions de l'autre.
+
+## Aperçu flottant et onglet ouvert derrière
+
+Code : `app/src/browser/glance.rs` (interface), `app/src/engine.rs` (tri des
+ouvertures, photographie, page seule), `app/src/click.js` (script injecté),
+`PageFrame::set_only` dans `crates/vela-shell/src/frame.rs` (découpe arrondie).
+
+- **Tri des ouvertures.** `click.js` signale à chaque appui de souris le geste
+  en cours (bouton, touches tenues, position) ; le moteur garde le dernier par
+  page (`Intent`), cadres compris (`FrameCreated`). Le menu contextuel natif
+  (`ContextMenuRequested`) compte comme « à côté ». À `NewWindowRequested` :
+  clic gauche ordinaire, sans Ctrl ni Maj, donne `Event::Glance` (aperçu) ;
+  clic du milieu, Ctrl+clic, Maj+clic ou menu « Ouvrir dans un nouvel onglet »
+  donnent `Event::NewTab` (onglet derrière). Une ouverture sans geste de
+  l'utilisateur reste une fenêtre surgissante bloquée, comme avant.
+- **Aperçu.** La page d'origine est photographiée (`Cmd::Snapshot`,
+  `CapturePreview`), réduite, floutée et assombrie hors du fil de l'interface,
+  puis peinte par gpui : pas de flou en direct, donc rien qui rame. Si la photo
+  tarde (700 ms), un voile uni la remplace. `Cmd::Overlay` ne montre que la page
+  de l'aperçu, dans un rectangle arrondi ; tout le reste est peint par gpui et
+  reçoit la souris (un clic à côté referme). Échap arrive par le moteur
+  (`Event::Escape`) quand la page a le clavier, par `on_key` sinon.
+- La page de l'aperçu n'est **pas** un onglet tant qu'on ne l'a pas gardée
+  (boutons « Ouvrir comme onglet » et « Garder dans un onglet, derrière ») :
+  ni session, ni historique avant. Un lien qui ouvre encore ailleurs depuis
+  l'aperçu, une page d'origine qui n'est pas l'onglet affiché, ou le plein
+  écran donnent un onglet derrière, pas un second aperçu.
+- **Onglet ouvert derrière** (`announce_tab`) : sa ligne se déplie et s'éclaire
+  un instant dans la barre latérale ; barre masquée, une pastille glisse du
+  bord gauche (« Ouvert dans un nouvel onglet », icône et titre, 2,6 s).
+- Essais (`VELA_DEV_ACTIONS`) : `glance:<url>`, `glance-close`, `glance-expand`,
+  `glance-background`, `background:<url>`. Un clic envoyé par le protocole
+  DevTools passe par le même tri qu'un vrai clic ; une touche envoyée par ce
+  protocole ne passe pas par `AcceleratorKeyPressed` (poster `WM_KEYDOWN` à la
+  fenêtre `Chrome_WidgetWin_1` de la page pour essayer Échap).
