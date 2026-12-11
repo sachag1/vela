@@ -9,6 +9,7 @@
 
 mod account_view;
 mod extensions_view;
+mod glance;
 mod settings_view;
 
 use std::{
@@ -414,6 +415,12 @@ pub struct Browser {
     urls: std::sync::mpsc::Receiver<String>,
     /// Vela est-il le navigateur par défaut de Windows ?
     is_default: bool,
+    /// L'aperçu flottant d'une page qu'un lien ouvre « ailleurs ».
+    glance: Option<glance::Glance>,
+    /// Les fonds flous d'aperçus refermés, à rendre à gpui.
+    glance_stale: Vec<Arc<gpui::RenderImage>>,
+    /// Les onglets tout juste ouverts derrière, à faire remarquer.
+    arrivals: glance::Arrivals,
     dirty: bool,
     ticks: u64,
     dev_actions: Vec<String>,
@@ -657,6 +664,9 @@ impl Browser {
             unseen: HashMap::new(),
             toast: None,
             copied: None,
+            glance: None,
+            glance_stale: Vec::new(),
+            arrivals: glance::Arrivals::default(),
             dirty: false,
             ticks: 0,
             dev_actions,
@@ -768,7 +778,7 @@ impl Browser {
         if self.interface_has_keyboard() {
             return;
         }
-        let Some(id) = self.active else { return };
+        let Some(id) = self.glance_page().or(self.active) else { return };
         let stranded = unsafe { GetFocus() } == HWND(self.hwnd as *mut _);
         if stranded {
             mark("clavier rendu à la page");
@@ -945,7 +955,7 @@ impl Browser {
         self.last_background = self.active.map(|active| (active, id));
         // Page créée cachée : elle charge sans être montrée.
         self.engine.send(Cmd::Create { id, url });
-        self.say(t("Onglet ouvert en arrière-plan", "Tab opened in the background"));
+        self.announce_tab(id);
         self.dirty = true;
         cx.notify();
     }
@@ -1456,6 +1466,9 @@ impl Browser {
     // ---------- commandes ----------
 
     pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.glance_command(command, window, cx) {
+            return;
+        }
         let active = self.active;
         match command {
             Command::NewTab => self.open_bar(true, window, cx),
@@ -1589,6 +1602,10 @@ impl Browser {
     }
 
     fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        // L'aperçu flottant prend d'abord ce qui le concerne.
+        let Some(event) = self.glance_event(event, window, cx) else {
+            return cx.notify();
+        };
         match event {
             Event::Visible { id } => {
                 self.ready.insert(id);
@@ -1675,6 +1692,8 @@ impl Browser {
             // Une page demande un onglet (target=_blank, Ctrl+clic…) : il
             // s'ouvre derrière, sans quitter la page ni lui prendre le clavier.
             Event::NewTab { url } => self.open_background(url, cx),
+            // (pris plus haut par l'aperçu flottant)
+            Event::Glance { .. } | Event::Snapshot { .. } | Event::Escape { .. } => {}
             Event::Closed { id } => self.close(id, window, cx),
             Event::Command(command) => self.run(command, window, cx),
             Event::PageFocused => {
@@ -1726,6 +1745,8 @@ impl Browser {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ticks += 1;
+        self.glance_tick(window, cx);
+        self.arrivals_tick(cx);
 
         let pointer = if self.fullscreen { None } else { self.pointer(window.scale_factor()) };
 
@@ -1869,6 +1890,9 @@ impl Browser {
             let action = self.dev_actions.remove(0);
             let (name, argument) = action.split_once(':').unwrap_or((&action, ""));
             match name {
+                "glance" | "glance-close" | "glance-expand" | "glance-background" | "background" => {
+                    self.glance_dev_action(name, argument, window, cx)
+                }
                 "peek" => {
                     self.hold_peek = true;
                     self.peek_open = true;
@@ -2163,6 +2187,9 @@ impl Browser {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let key = keystroke.key.as_str();
+        if key == "escape" && self.glance.is_some() && !self.interface_has_keyboard() {
+            return self.glance_close(glance::After::Close, window, cx);
+        }
         if let Some(bar) = &mut self.bar {
             let count = bar.rows.len();
             match key {
@@ -2512,12 +2539,30 @@ impl Browser {
         let id = tab.id;
         let active = self.active == Some(id);
         let group = SharedString::from(format!("tab-{id}"));
+        // Un onglet tout juste ouvert derrière : sa ligne se déplie, puis
+        // reste éclairée un instant.
+        let (row_height, glow) = self.arrival_row(id);
         div()
             .id(("tab", id as usize))
             .group(group.clone())
             .relative()
-            .h(px(ROW_HEIGHT))
+            .h(px(row_height))
             .flex_none()
+            .when(row_height < ROW_HEIGHT, |row| row.overflow_hidden().opacity(row_height / ROW_HEIGHT))
+            .when(glow > 0.0 && !active, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(px(ROW_HEIGHT / 2.))
+                        .bg(rgba(0xffffff24))
+                        .border_1()
+                        .border_color(rgba(0xffffff3d))
+                        .opacity(glow),
+                )
+            })
             .rounded(px(ROW_HEIGHT / 2.))
             .cursor_pointer()
             // Trois états : l'onglet qu'on regarde (verre, fond clair, texte
@@ -3452,6 +3497,11 @@ impl Render for Browser {
             .child(placement)
             .child(backdrop);
 
+        // L'aperçu flottant : sur la page, sous le reste de l'interface.
+        if let Some(layer) = self.glance_layer(page, hole, scale, window, cx) {
+            root = root.child(layer);
+        }
+
         if chrome {
             // Le bandeau du haut : il descend quand la souris touche le haut
             // de la fenêtre. Il sert à la déplacer et porte ses trois boutons.
@@ -3598,6 +3648,10 @@ impl Render for Browser {
 
         if let Some(menu) = &self.tab_menu {
             root = root.child(self.tab_menu_view(menu, height, cx));
+        }
+
+        if let Some(pill) = self.arrival_pill(window) {
+            root = root.child(pill);
         }
 
         if let Some((text, _)) = &self.toast {

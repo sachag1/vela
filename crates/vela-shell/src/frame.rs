@@ -13,7 +13,7 @@ use windows::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::{
             CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
-            SetWindowRgn, RGN_DIFF,
+            SetWindowRgn, RGN_AND, RGN_DIFF,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
@@ -53,6 +53,11 @@ pub struct PageFrame {
     hwnd: HWND,
     last: Cell<Option<(FrameRect, i32)>>,
     clip: Cell<Option<(i32, i32, Option<Cutout>)>>,
+    /// Le seul rectangle arrondi à montrer, quand une page flotte dans le
+    /// cadre au lieu de le remplir (voir [`set_only`]).
+    ///
+    /// [`set_only`]: PageFrame::set_only
+    only: Cell<Option<Cutout>>,
     visible: Cell<bool>,
 }
 
@@ -110,6 +115,7 @@ impl PageFrame {
             hwnd,
             last: Cell::new(None),
             clip: Cell::new(None),
+            only: Cell::new(None),
             visible: Cell::new(false),
         }
     }
@@ -207,8 +213,34 @@ impl PageFrame {
             return;
         }
         self.clip.set(Some((left, top, cutout)));
+        self.apply_region();
+    }
+
+    /// Ne montre du cadre que ce rectangle arrondi : une page qui flotte
+    /// au-dessus du reste (l'aperçu d'un lien). Partout ailleurs le cadre
+    /// n'est ni dessiné ni cliquable, et c'est l'interface qui reçoit la
+    /// souris. `None` revient à la découpe ordinaire.
+    pub fn set_only(&self, only: Option<Cutout>) {
+        if self.only.replace(only) != only {
+            self.apply_region();
+        }
+    }
+
+    fn apply_region(&self) {
+        let (left, top, cutout) = self.clip.get().unwrap_or((0, 0, None));
         let (width, height) = self.size();
         unsafe {
+            if let Some([x, y, w, h, radius]) = self.only.get() {
+                let region = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, radius * 2, radius * 2);
+                // La barre latérale et le bandeau du haut passent toujours devant.
+                if left > 0 || top > 0 {
+                    let rest = CreateRectRgn(left.max(0), top.max(0), width, height);
+                    CombineRgn(Some(region), Some(region), Some(rest), RGN_AND);
+                    let _ = DeleteObject(rest.into());
+                }
+                SetWindowRgn(self.hwnd, Some(region), true);
+                return;
+            }
             if left <= 0 && top <= 0 && cutout.is_none() {
                 SetWindowRgn(self.hwnd, None, true);
                 return;
