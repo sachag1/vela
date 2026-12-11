@@ -46,6 +46,9 @@ image = { version = "0.25", default-features = false, features = ["png", "ico", 
 unicode-segmentation = "1"
 # Suggestions du moteur de recherche, hors du fil de l'interface.
 ureq = { version = "2", features = ["json"] }
+# Le canal de la synchronisation en direct (WebSocket), sur le même TLS que
+# ureq : rustls et les racines de webpki.
+tungstenite = { version = "0.26", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 # L'empreinte du fichier d'une mise à jour, avant de l'installer.
 sha2 = "0.10"
 # L'import depuis Zen lit sa base (places.sqlite).

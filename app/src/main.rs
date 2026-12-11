@@ -20,6 +20,7 @@ mod markdown;
 mod private;
 mod settings;
 mod store;
+mod sync;
 mod text_input;
 mod update;
 
