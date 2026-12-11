@@ -48,10 +48,12 @@ unicode-segmentation = "1"
 ureq = { version = "2", features = ["json"] }
 # L'empreinte du fichier d'une mise à jour, avant de l'installer.
 sha2 = "0.10"
+# La signature d'une mise à jour (vérification seule).
+ed25519-dalek = { version = "3", default-features = false }
 # L'import depuis Zen lit sa base (places.sqlite).
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # Le bloqueur de publicité arrive en archive.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 
 [build-dependencies]
