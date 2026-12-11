@@ -153,6 +153,33 @@
           </div>
         </div>
 
+        <div class="bar bar--glance" data-reveal>
+          <div class="bar__text">
+            <h3>Peek at a link, keep your place.</h3>
+            <p>A link that opens in a new tab opens as a floating preview instead, centred over the page, which blurs behind it. Three round buttons: open it as a tab, keep it in the background, or close it. <kbd>Ctrl</kbd> click or middle-click sends it to a tab behind, and the sidebar tells you.</p>
+          </div>
+          <video class="bar__shot bar__shot--wide bar__clip" width="1280" height="808" muted loop playsinline preload="none"
+                 poster="img/glance.webp" data-src="img/glance.mp4" aria-label="A Wikipedia link opening in Vela as a floating preview over the blurred article."></video>
+        </div>
+
+        <div class="bar bar--player bar--downloads" data-reveal>
+          <img class="bar__shot bar__shot--wide" src="img/downloads.webp" width="1600" height="1010" loading="lazy" decoding="async"
+               alt="Vela's downloads panel over a Wikipedia article, listing five finished files with their size, source and time.">
+          <div class="bar__text">
+            <h3>Downloads, in plain sight.</h3>
+            <p><kbd>Ctrl</kbd> <kbd>J</kbd> opens the list: progress and speed while a file arrives, pause and resume, a search, and a button to show the file in its folder. A download that broke can be started again.</p>
+          </div>
+        </div>
+
+        <div class="bar bar--devices" data-reveal>
+          <div class="bar__text">
+            <h3>Your tabs, live, on every computer.</h3>
+            <p>With an account, open tabs, pinned tabs and spaces follow you between your computers as you change them. “Continue here” opens a tab from another device where you left it, down to the scroll position and the time in the video. Settings › Devices says what is shared, and page contents and private windows never are.</p>
+          </div>
+          <img class="bar__shot bar__shot--wide" src="img/devices.webp" width="1600" height="1010" loading="lazy" decoding="async"
+               alt="Settings, Devices: live sync is on with two other devices, and the open tabs of one of them can be resumed here.">
+        </div>
+
         <div class="log">
           <article data-reveal>
             <h3>Bring your browser with you.</h3>
@@ -212,6 +239,10 @@
             <dd>One 13 MB executable. A download under 6 MB.</dd>
           </div>
           <div data-reveal>
+            <dt>Security</dt>
+            <dd>Updates are installed only if they carry Vela's signature (Ed25519). The engine's tracking prevention is on, Balanced by default and Strict in private windows. Sites ask before using the camera, microphone or location.</dd>
+          </div>
+          <div data-reveal>
             <dt>Source</dt>
             <dd>GPL-3.0, <a href="https://github.com/sachag1/vela">on GitHub</a>. The server side of the optional account is one SQL file, in the repository.</dd>
           </div>
@@ -227,7 +258,7 @@
           <h2 id="limits-title">What it does not do yet.</h2>
         </header>
         <ul class="limits__list">
-          <li data-reveal>No split view, folders, tab renaming, reader mode or downloads list.</li>
+          <li data-reveal>No split view, folders, tab renaming or reader mode.</li>
           <li data-reveal>No extension toolbar: an extension's window opens in a tab, and only recent (Manifest V3) extensions load.</li>
           <li data-reveal>Saved passwords cannot be listed or imported, a limit of WebView2.</li>
           <li data-reveal>The executable is not code-signed, so SmartScreen warns on first launch.</li>

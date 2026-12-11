@@ -326,6 +326,10 @@ section[id] { scroll-margin-top: 4.5rem; }
 .bar--player { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
 .bar__shot--small { max-width: 22rem; justify-self: center; border-radius: 1.4rem; }
 
+/* Captures larges : le coin arrondi de la fenêtre, et le film Glance. */
+.bar__shot--wide { border-radius: 1.4% / 2.2%; display: block; background: oklch(0.14 0.02 262); }
+.bar--downloads .bar__shot--wide { justify-self: start; }
+
 .pair {
   display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: start;
   gap: clamp(2rem, 5vw, 6rem); margin-top: clamp(6rem, 18vh, 12rem);

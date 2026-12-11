@@ -294,6 +294,29 @@
     document.querySelectorAll(".film").forEach((film) => watcher.observe(film));
   }
 
+  // ---------- les extraits ----------
+  // Un court film muet (l'aperçu Glance) : chargé à l'approche, lu en boucle
+  // tant qu'il est visible. L'image d'affiche suffit pour qui préfère le calme.
+  function clips() {
+    const connection = navigator.connection;
+    if (calm.matches || (connection && connection.saveData)) return;
+    const watcher = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const clip = entry.target;
+        if (entry.isIntersecting) {
+          if (!clip.dataset.loaded) {
+            clip.dataset.loaded = "1";
+            clip.src = clip.dataset.src;
+          }
+          clip.play().catch(() => {});
+        } else if (clip.dataset.loaded) {
+          clip.pause();
+        }
+      }
+    }, { rootMargin: "20% 0px" });
+    document.querySelectorAll(".bar__clip").forEach((clip) => watcher.observe(clip));
+  }
+
   // ---------- les apparitions ----------
   function reveals() {
     const items = document.querySelectorAll("[data-reveal]");
@@ -367,6 +390,7 @@
   reveals();
   windowDemo();
   films();
+  clips();
   requestAnimationFrame(loop);
   if (calm.matches) draw(0);
 
