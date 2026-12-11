@@ -28,6 +28,7 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use vela_shell::{frame::Cutout, trace::mark, FrameRect, PageFrame};
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    BytesReceivedChangedEventHandler, DownloadStartingEventHandler, StateChangedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
     ContentLoadingEventHandler, DOMContentLoadedEventHandler, FaviconChangedEventHandler,
@@ -66,6 +67,7 @@ use windows::{
 use crate::keys::{self, Command};
 
 pub type TabId = u64;
+pub type DownloadId = u64;
 
 const WM_COMMANDS: u32 = WM_APP + 1;
 const WM_EXTENSIONS: u32 = WM_APP + 2;
@@ -150,6 +152,23 @@ pub enum Cmd {
     /// arrondi du cadre (pixels du cadre, puis le rayon), à la place de la
     /// page courante. `None` : retour à la page de [`Cmd::Show`].
     Overlay { page: Option<(TabId, FrameRect, i32)> },
+    /// Suspend, reprend ou abandonne un téléchargement en cours.
+    DownloadPause { id: DownloadId },
+    DownloadResume { id: DownloadId },
+    DownloadCancel { id: DownloadId },
+    /// Redemande où en est chaque téléchargement : WebView2 ne prévient pas
+    /// toujours de la fin d'un fichier (un programme, par exemple).
+    DownloadsPoll,
+}
+
+/// Où en est un téléchargement, vu du moteur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadPhase {
+    Running,
+    Paused,
+    Done,
+    Cancelled,
+    Failed,
 }
 
 /// Une extension chargée dans le profil.
@@ -193,6 +212,11 @@ pub enum Event {
     SignedIn { id: TabId, url: String },
     /// Ce que la page joue, d'après son script (`media.js`).
     Media { id: TabId, playing: bool, title: String, artist: String, next: bool, previous: bool },
+    /// Un téléchargement commence : d'où il vient, où il s'écrit, sa taille si
+    /// le serveur la donne.
+    DownloadStarted { id: DownloadId, url: String, path: String, total: Option<u64> },
+    /// Il avance ou change d'état.
+    DownloadProgress { id: DownloadId, received: u64, total: Option<u64>, phase: DownloadPhase },
 }
 
 pub struct Engine {
@@ -252,6 +276,21 @@ struct State {
     /// peint, son cadre natif est vide (noir, ou transparent) et le décor de
     /// la fenêtre reste à sa place.
     painted: RefCell<HashSet<TabId>>,
+    /// Les téléchargements en cours, pour les suspendre ou les annuler.
+    downloads: RefCell<HashMap<DownloadId, ICoreWebView2DownloadOperation>>,
+    /// De quelle page vient chaque téléchargement en cours.
+    download_tabs: RefCell<HashMap<DownloadId, TabId>>,
+    /// Les pages fermées pendant qu'un de leurs fichiers arrivait encore :
+    /// WebView2 arrête un téléchargement dont la page disparaît. Elles restent
+    /// donc en coulisse, cachées et muettes, jusqu'au dernier octet.
+    lingering: RefCell<HashMap<TabId, Tab>>,
+    /// Les téléchargements que WebView2 dit en cours mais qui n'avancent plus :
+    /// à combien d'octets, et depuis combien de passages (`settle_downloads`).
+    settled: RefCell<HashMap<DownloadId, (i64, u8)>>,
+    /// Combien d'essais pour chaque téléchargement en cours : seul le dernier
+    /// a encore la parole.
+    attempts: RefCell<HashMap<DownloadId, u32>>,
+    next_download: Cell<DownloadId>,
     /// Le cadre de page. Il appartient à ce fil : WebView2 exige que le
     /// parent d'une page soit du même fil qu'elle.
     frame: PageFrame,
@@ -299,6 +338,18 @@ fn run(
         waiting: RefCell::new(Vec::new()),
         tabs: RefCell::new(HashMap::new()),
         painted: RefCell::new(HashSet::new()),
+        downloads: RefCell::new(HashMap::new()),
+        download_tabs: RefCell::new(HashMap::new()),
+        lingering: RefCell::new(HashMap::new()),
+        settled: RefCell::new(HashMap::new()),
+        attempts: RefCell::new(HashMap::new()),
+        // Partir de l'heure : un numéro ne revient pas d'un lancement à l'autre,
+        // la liste gardée sur le disque peut donc s'en servir.
+        next_download: Cell::new(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |elapsed| elapsed.as_millis() as u64),
+        ),
         frame: PageFrame::detached(),
         attached: Cell::new(false),
         profile: profile.clone(),
@@ -538,8 +589,18 @@ impl State {
                 }
                 self.painted.borrow_mut().remove(&id);
                 if let Some(tab) = self.tabs.borrow_mut().remove(&id) {
-                    unsafe {
-                        let _ = tab.controller.Close();
+                    if self.download_tabs.borrow().values().any(|tab| *tab == id) {
+                        unsafe {
+                            let _ = tab.controller.SetIsVisible(false);
+                            if let Ok(webview) = tab.webview.cast::<ICoreWebView2_8>() {
+                                let _ = webview.SetIsMuted(true);
+                            }
+                        }
+                        self.lingering.borrow_mut().insert(id, tab);
+                    } else {
+                        unsafe {
+                            let _ = tab.controller.Close();
+                        }
                     }
                 }
             }
@@ -631,6 +692,23 @@ impl State {
                 *self.blocker_config.borrow_mut() = Some((level, lists));
                 self.configure_blocker();
             }
+            Cmd::DownloadPause { id } => self.with_download(id, |operation| unsafe {
+                let _ = operation.Pause();
+            }),
+            Cmd::DownloadResume { id } => self.with_download(id, |operation| unsafe {
+                let _ = operation.Resume();
+            }),
+            Cmd::DownloadCancel { id } => self.with_download(id, |operation| unsafe {
+                let _ = operation.Cancel();
+            }),
+            Cmd::DownloadsPoll => {
+                let running: Vec<_> =
+                    self.downloads.borrow().iter().map(|(id, operation)| (*id, operation.clone())).collect();
+                for (id, operation) in running {
+                    self.report_download(id, &operation);
+                }
+                self.settle_downloads();
+            }
             Cmd::ClearData => {
                 let profile = self
                     .extensions
@@ -674,6 +752,186 @@ impl State {
         if let Err(error) = set {
             mark(&format!("ECHEC protection contre le pistage : {error}"));
         }
+    }
+
+    /// Agit sur un téléchargement puis dit où il en est. L'opération est
+    /// sortie de la table avant l'appel : WebView2 peut prévenir du changement
+    /// d'état pendant l'appel lui-même.
+    fn with_download(&self, id: DownloadId, action: impl FnOnce(&ICoreWebView2DownloadOperation)) {
+        let operation = self.downloads.borrow().get(&id).cloned();
+        if let Some(operation) = operation {
+            action(&operation);
+            self.report_download(id, &operation);
+        }
+    }
+
+    /// Suit un téléchargement qui commence : ses octets, ses changements d'état.
+    fn follow_download(self: Rc<Self>, tab: TabId, operation: ICoreWebView2DownloadOperation, path: String) {
+        // Une connexion coupée : le moteur réessaie de lui-même, et annonce
+        // chaque essai comme un téléchargement neuf, vers le même fichier.
+        // C'est le même pour nous : il garde son numéro et sa ligne.
+        let retried = self
+            .downloads
+            .borrow()
+            .iter()
+            .find(|(_, other)| pwstr(|value| unsafe { other.ResultFilePath(value) }) == path)
+            .map(|(id, _)| *id);
+        let id = retried.unwrap_or_else(|| {
+            let id = self.next_download.get();
+            self.next_download.set(id + 1);
+            id
+        });
+        self.download_tabs.borrow_mut().insert(id, tab);
+        let attempt = {
+            let mut attempts = self.attempts.borrow_mut();
+            let attempt = attempts.entry(id).or_insert(0);
+            *attempt += 1;
+            *attempt
+        };
+        mark(&format!("téléchargement {id} : {path}"));
+        if retried.is_none() {
+            let url = pwstr(|value| unsafe { operation.Uri(value) });
+            self.emit(Event::DownloadStarted { id, url, path, total: download_total(&operation) });
+        }
+        let mut token = 0i64;
+        let state = self.clone();
+        // Les octets arrivent par centaines de paquets à la seconde : on n'en
+        // dit pas plus de huit fois par seconde à l'interface.
+        let last = Cell::new(Instant::now());
+        let bytes = BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
+            if let Some(operation) = operation.filter(|_| state.attempts.borrow().get(&id) == Some(&attempt)) {
+                if last.get().elapsed() >= Duration::from_millis(120) {
+                    last.set(Instant::now());
+                    state.report_download(id, &operation);
+                }
+            }
+            Ok(())
+        }));
+        let state = self.clone();
+        let changed = StateChangedEventHandler::create(Box::new(move |operation, _| {
+            // (un essai remplacé par le suivant n'a plus rien à dire)
+            if let Some(operation) = operation.filter(|_| state.attempts.borrow().get(&id) == Some(&attempt)) {
+                state.report_download(id, &operation);
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = operation.add_BytesReceivedChanged(&bytes, &mut token);
+            let _ = operation.add_StateChanged(&changed, &mut token);
+        }
+        self.downloads.borrow_mut().insert(id, operation);
+    }
+
+    /// Deux cas où WebView2 dit « en cours » pour toujours, vus à chaque
+    /// passage de `DownloadsPoll` :
+    /// - un programme (.exe, .msi…) arrivé en entier sous son nom définitif :
+    ///   il attend l'accord que donnait la bulle d'Edge. Vu complet deux fois
+    ///   de suite, il est tenu pour terminé ;
+    /// - une connexion perdue que le moteur a renoncé à reprendre : l'état
+    ///   reste « en cours », avec une raison d'interruption et plus un octet.
+    ///   Après huit passages sans rien de neuf, il est annulé et dit échoué.
+    fn settle_downloads(&self) {
+        let running: Vec<_> = self.downloads.borrow().iter().map(|(id, operation)| (*id, operation.clone())).collect();
+        for (id, operation) in running {
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+            let mut received = 0i64;
+            unsafe {
+                let _ = operation.State(&mut state);
+                let _ = operation.InterruptReason(&mut reason);
+                let _ = operation.BytesReceived(&mut received);
+            }
+            let path = pwstr(|value| unsafe { operation.ResultFilePath(value) });
+            let running = state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+            let complete = running
+                && received > 0
+                && download_total(&operation) == Some(received as u64)
+                && std::fs::metadata(&path).is_ok_and(|file| file.len() == received as u64);
+            let lost = running && !complete && reason != COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+            let seen = {
+                let mut settled = self.settled.borrow_mut();
+                if !complete && !lost {
+                    settled.remove(&id);
+                    continue;
+                }
+                let entry = settled.entry(id).or_insert((received, 0));
+                if entry.0 != received {
+                    *entry = (received, 0);
+                }
+                entry.1 += 1;
+                entry.1
+            };
+            let phase = if complete && seen >= 2 {
+                DownloadPhase::Done
+            } else if lost && seen >= 8 {
+                unsafe {
+                    let _ = operation.Cancel();
+                }
+                DownloadPhase::Failed
+            } else {
+                continue;
+            };
+            // (`Cancel` peut avoir prévenu, et tout rangé, pendant l'appel)
+            if self.downloads.borrow().contains_key(&id) {
+                self.finish_download(id, phase);
+                self.emit(Event::DownloadProgress {
+                    id,
+                    received: received.max(0) as u64,
+                    total: download_total(&operation),
+                    phase,
+                });
+            }
+        }
+    }
+
+    /// Oublie un téléchargement fini, et la page restée en coulisse pour lui.
+    fn finish_download(&self, id: DownloadId, phase: DownloadPhase) {
+        self.downloads.borrow_mut().remove(&id);
+        self.attempts.borrow_mut().remove(&id);
+        self.settled.borrow_mut().remove(&id);
+        mark(&format!("téléchargement {id} : {phase:?}"));
+        let tab = self.download_tabs.borrow_mut().remove(&id);
+        if let Some(tab) = tab.filter(|tab| !self.download_tabs.borrow().values().any(|other| other == tab)) {
+            let tab = self.lingering.borrow_mut().remove(&tab);
+            if let Some(tab) = tab {
+                unsafe {
+                    let _ = tab.controller.Close();
+                }
+            }
+        }
+    }
+
+    fn report_download(&self, id: DownloadId, operation: &ICoreWebView2DownloadOperation) {
+        let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+        let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+        let mut received = 0i64;
+        unsafe {
+            let _ = operation.State(&mut state);
+            let _ = operation.InterruptReason(&mut reason);
+            let _ = operation.BytesReceived(&mut received);
+        }
+        let phase = if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+            DownloadPhase::Done
+        } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+            if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED {
+                DownloadPhase::Paused
+            } else if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
+                DownloadPhase::Cancelled
+            } else {
+                DownloadPhase::Failed
+            }
+        } else {
+            DownloadPhase::Running
+        };
+        if matches!(phase, DownloadPhase::Done | DownloadPhase::Cancelled | DownloadPhase::Failed) {
+            self.finish_download(id, phase);
+        }
+        self.emit(Event::DownloadProgress {
+            id,
+            received: received.max(0) as u64,
+            total: download_total(operation),
+            phase,
+        });
     }
 
     /// La page montrée garde toute sa mémoire ; les autres disent au moteur
@@ -945,6 +1203,37 @@ impl State {
             })),
             &mut token,
         )?;
+
+        // Les téléchargements : Vela les montre lui-même (`downloads.rs`), la
+        // bulle d'Edge ne s'ouvre pas. Le fichier va où WebView2 l'aurait mis,
+        // dans le dossier Téléchargements, sans rien demander.
+        // (essais : `VELA_DOWNLOAD_DIR` range les fichiers ailleurs que dans le
+        // vrai dossier Téléchargements)
+        if let Some(folder) = crate::dev::var("VELA_DOWNLOAD_DIR") {
+            if let Ok(profile) = webview.cast::<ICoreWebView2_13>().and_then(|webview| webview.Profile()) {
+                let _ = profile.SetDefaultDownloadFolderPath(&HSTRING::from(folder));
+            }
+        }
+        if let Ok(webview) = webview.cast::<ICoreWebView2_4>() {
+            let state = self.clone();
+            webview.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(move |webview, arguments| {
+                    let Some(arguments) = arguments else { return Ok(()) };
+                    unsafe { arguments.SetHandled(true)? };
+                    let operation = unsafe { arguments.DownloadOperation()? };
+                    let path = pwstr(|value| unsafe { arguments.ResultFilePath(value) });
+                    state.clone().follow_download(id, operation, path);
+                    // Un lien de téléchargement ouvert dans un nouvel onglet
+                    // laisse une page vide : elle se referme.
+                    let source = webview.map(|webview| pwstr(|value| unsafe { webview.Source(value) }));
+                    if source.is_some_and(|source| source.is_empty() || source == "about:blank") {
+                        state.emit(Event::Closed { id });
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
 
         let state = self.clone();
         webview.add_DocumentTitleChanged(
@@ -1235,6 +1524,15 @@ impl State {
         )?;
         Ok(())
     }
+}
+
+/// La taille annoncée d'un téléchargement ; le serveur ne la donne pas toujours.
+fn download_total(operation: &ICoreWebView2DownloadOperation) -> Option<u64> {
+    let mut total = -1i64;
+    unsafe {
+        let _ = operation.TotalBytesToReceive(&mut total);
+    }
+    (total > 0).then_some(total as u64)
 }
 
 fn read_stream(stream: IStream) -> Option<Vec<u8>> {
