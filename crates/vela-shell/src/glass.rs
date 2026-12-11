@@ -22,7 +22,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui::{
-    point, px, size, Bounds, ContentMask, Corners, Pixels, RenderImage, Window,
+    point, px, size, Bounds, ContentMask, Corners, Pixels, Point, RenderImage, Window,
 };
 use image::{Frame, RgbaImage};
 
@@ -256,6 +256,8 @@ fn luma(c: Rgb) -> f32 {
 /// Marges de l'image d'un verre autour de sa forme, pour son ombre portée :
 /// gauche, haut, droite, bas.
 const MARGIN: [f32; 4] = [14.0, 8.0, 14.0, 20.0];
+/// Le nombre de verres calculés qu'on garde.
+const GLASSES_KEPT: usize = 96;
 
 /// Le fragment shader du portfolio, pour un seul verre, en un point de la
 /// page. `x`, `y` : pixels de la page, `y` vers le bas. Rend la couleur (non
@@ -578,15 +580,30 @@ impl GlassLayer {
         slide: Pixels,
         window: &mut Window,
     ) {
+        let home = Bounds::new(point(bounds.origin.x - slide, bounds.origin.y), bounds.size);
+        self.paint_glass_moved(home, radius, tune, point(slide, px(0.)), window);
+    }
+
+    /// Comme `paint_glass`, pour un verre en mouvement dans les deux sens : il
+    /// est calculé pour `home`, la place où il était (ou sera) au repos, et
+    /// seulement peint décalé de `offset`. Un verre qui voyage ne recalcule
+    /// donc rien d'une image à l'autre.
+    pub fn paint_glass_moved(
+        &mut self,
+        home: Bounds<Pixels>,
+        radius: Pixels,
+        tune: Tune,
+        offset: Point<Pixels>,
+        window: &mut Window,
+    ) {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let slide = f32::from(slide);
         let rect = [
-            f32::from(bounds.origin.x) - slide,
-            f32::from(bounds.origin.y),
-            f32::from(bounds.size.width),
-            f32::from(bounds.size.height),
+            f32::from(home.origin.x),
+            f32::from(home.origin.y),
+            f32::from(home.size.width),
+            f32::from(home.size.height),
         ];
         let radius = f32::from(radius).min(rect[2].min(rect[3]) / 2.0);
         let key = Key([
@@ -617,12 +634,18 @@ impl GlassLayer {
                     }
                 }
                 let image = render_image(width, height, bytes);
+                // Une liste qu'on fait défiler demande un verre par position :
+                // au-delà d'une centaine, on repart de zéro plutôt que de
+                // les garder tous.
+                if self.glasses.len() >= GLASSES_KEPT {
+                    self.stale.extend(self.glasses.drain().map(|(_, image)| image));
+                }
                 self.glasses.insert(key, image.clone());
                 image
             }
         };
         let target = Bounds::new(
-            point(px(outer[0] + slide), px(outer[1])),
+            point(px(outer[0]) + offset.x, px(outer[1]) + offset.y),
             size(px(outer[2]), px(outer[3])),
         );
         let _ = window.paint_image(target, Corners::default(), image, 0, false);
