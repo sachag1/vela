@@ -179,6 +179,9 @@ pub struct Settings {
     pub assistant: String,
     /// Le bloqueur de publicité : 2 = standard, 3 = maximal.
     pub blocker_level: u8,
+    /// La protection contre le pistage du moteur, au niveau strict (sinon
+    /// équilibré). Toujours stricte en fenêtre privée.
+    pub strict_tracking: bool,
     /// Proposer, dans le panneau latéral, de faire de Vela le navigateur par
     /// défaut. Éteint dès qu'on écarte la proposition.
     pub default_prompt: bool,
@@ -199,6 +202,7 @@ impl Default for Settings {
             suggestions: true,
             assistant: "claude".into(),
             blocker_level: 3,
+            strict_tracking: false,
             default_prompt: true,
             sleep_tabs: true,
             private: false,

@@ -353,6 +353,14 @@ impl Browser {
                         this.configure_blocker();
                     }
                 };
+                let strict = self.settings.strict_tracking || self.settings.private;
+                let set_tracking = |strict: bool| {
+                    move |this: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                        this.settings.strict_tracking = strict;
+                        this.save_settings();
+                        this.engine.send(Cmd::TrackingPrevention { strict });
+                    }
+                };
                 vec![
                     Self::setting(t("Bloqueur de publicité", "Ad blocker"), status, blocker_controls),
                     Self::setting(
@@ -361,6 +369,14 @@ impl Browser {
                         vec![
                             self.pill(("level", 2usize), "Standard", level < 3, cx, set_level(2)),
                             self.pill(("level", 3usize), t("Maximal", "Maximum"), level >= 3, cx, set_level(3)),
+                        ],
+                    ),
+                    Self::setting(
+                        t("Protection contre le pistage", "Tracking prevention"),
+                        t("Le moteur bloque les traqueurs connus. Stricte en bloque davantage et peut casser certains sites ; une fenêtre privée est toujours stricte.", "The engine blocks known trackers. Strict blocks more of them and can break some sites; a private window is always strict."),
+                        vec![
+                            self.pill(("tracking", 0usize), t("Équilibrée", "Balanced"), !strict, cx, set_tracking(false)),
+                            self.pill(("tracking", 1usize), t("Stricte", "Strict"), strict, cx, set_tracking(true)),
                         ],
                     ),
                     Self::setting(

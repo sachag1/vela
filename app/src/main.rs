@@ -103,6 +103,7 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| store::data_dir().join("Profile"));
     let (engine, events) = Engine::start(profile, arguments, false);
+    engine.send(Cmd::TrackingPrevention { strict: settings.strict_tracking });
     if let Some(tab) = session
         .active
         .and_then(|id| session.tabs.iter().find(|tab| tab.id == id))

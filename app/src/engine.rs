@@ -35,7 +35,7 @@ use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler,
@@ -109,6 +109,9 @@ pub enum Cmd {
     Media { id: TabId, action: &'static str },
     /// Coupe ou remet le son d'une page.
     Mute { id: TabId, on: bool },
+    /// La protection contre le pistage : stricte, ou équilibrée (le réglage
+    /// d'origine). Une fenêtre privée reste stricte quoi qu'on demande.
+    TrackingPrevention { strict: bool },
 }
 
 /// Une extension chargée dans le profil.
@@ -220,6 +223,8 @@ struct State {
     shown: Cell<Option<TabId>>,
     /// Navigation privée : pages InPrivate, bloqueur de publicité seul, pas de mots de passe.
     private: bool,
+    /// La protection stricte contre le pistage, demandée dans les réglages.
+    strict_tracking: Cell<bool>,
 }
 
 fn run(
@@ -256,6 +261,7 @@ fn run(
         size: Cell::new((0, 0)),
         shown: Cell::new(None),
         private,
+        strict_tracking: Cell::new(false),
     });
     if let Err(error) = state.clone().create_environment(profile, arguments) {
         mark(&format!("ECHEC environnement WebView2 : {error}"));
@@ -356,6 +362,18 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
+/// Une page a-t-elle le droit de demander une autorisation (caméra, micro,
+/// position…) ? Seulement une page chiffrée, locale, ou un fichier.
+fn may_ask_permission(origin: &str) -> bool {
+    let lower = origin.to_ascii_lowercase();
+    let host = crate::store::host_of(&lower);
+    let name = host.rsplit_once(':').map_or(host, |(name, port)| if port.bytes().all(|b| b.is_ascii_digit()) { name } else { host });
+    lower.starts_with("https://")
+        || lower.starts_with("file:///")
+        || lower.starts_with("chrome-extension://")
+        || (lower.starts_with("http://") && (name == "localhost" || name == "127.0.0.1" || name == "[::1]" || name.ends_with(".localhost")))
+}
+
 fn pwstr(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
     let mut value = PWSTR::null();
     if read(&mut value).is_ok() && !value.is_null() {
@@ -381,6 +399,12 @@ impl State {
             // Pour le bloqueur de publicité (uBlock Origin Lite), chargé aussi
             // en navigation privée (seul, sans les autres extensions).
             options.set_are_browser_extensions_enabled(true);
+            // La protection contre le pistage du moteur (son niveau est réglé
+            // sur le profil, voir `apply_tracking`).
+            options.set_enable_tracking_prevention(true);
+            // Les rapports de plantage du moteur restent sur cet ordinateur,
+            // dans le dossier du profil : rien n'est envoyé à Microsoft.
+            options.set_is_custom_crash_reporting_enabled(true);
         }
         let options: ICoreWebView2EnvironmentOptions = options.into();
         let state = self.clone();
@@ -489,6 +513,13 @@ impl State {
             Cmd::DevTools { id } => self.with(id, |tab| unsafe {
                 let _ = tab.webview.OpenDevToolsWindow();
             }),
+            Cmd::TrackingPrevention { strict } => {
+                self.strict_tracking.set(strict);
+                // (le profil est commun à toutes les pages : une suffit)
+                if let Some(tab) = self.tabs.borrow().values().next() {
+                    self.apply_tracking(&tab.webview);
+                }
+            }
             Cmd::SyncExtensions => {
                 self.extension_tries.set(0);
                 self.sync_extensions();
@@ -559,6 +590,26 @@ impl State {
     fn with(&self, id: TabId, action: impl FnOnce(&Tab)) {
         if let Some(tab) = self.tabs.borrow().get(&id) {
             action(tab);
+        }
+    }
+
+    /// Règle sur le profil le niveau de la protection contre le pistage :
+    /// strict en fenêtre privée ou sur demande, équilibré sinon.
+    fn apply_tracking(&self, webview: &ICoreWebView2) {
+        let level = if self.private || self.strict_tracking.get() {
+            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+        } else {
+            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+        };
+        let set = unsafe {
+            webview
+                .cast::<ICoreWebView2_13>()
+                .and_then(|webview| webview.Profile())
+                .and_then(|profile| profile.cast::<ICoreWebView2Profile3>())
+                .and_then(|profile| profile.SetPreferredTrackingPreventionLevel(level))
+        };
+        if let Err(error) = set {
+            mark(&format!("ECHEC protection contre le pistage : {error}"));
         }
     }
 
@@ -633,6 +684,16 @@ impl State {
                             B: 0x20,
                         });
                     }
+                    // Aucune page ne reçoit d'objet de Vela : le seul pont est
+                    // le message du lecteur, filtré dans `listen`.
+                    let settings = webview.Settings()?;
+                    settings.SetAreHostObjectsAllowed(false)?;
+                    // SmartScreen (sites et téléchargements dangereux) : allumé
+                    // d'origine, et dit ici pour qu'il le reste.
+                    if let Ok(settings) = settings.cast::<ICoreWebView2Settings8>() {
+                        settings.SetIsReputationCheckingRequired(true)?;
+                    }
+                    state.apply_tracking(&webview);
                     // Enregistrement des mots de passe et remplissage des
                     // formulaires : coupés par défaut dans WebView2.
                     if let Ok(settings) = webview.Settings()?.cast::<ICoreWebView2Settings4>() {
@@ -847,9 +908,19 @@ impl State {
 
         let state = self.clone();
         webview.add_NewWindowRequested(
-            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            &NewWindowRequestedEventHandler::create(Box::new(move |webview, args| {
                 if let Some(args) = args {
                     let url = pwstr(|value| unsafe { args.Uri(value) });
+                    // Une page du web n'ouvre que des pages du web : jamais un
+                    // fichier, une page interne du moteur ou d'une extension.
+                    // (un fichier local, lui, peut ouvrir un autre fichier)
+                    let opener = webview.map(|webview| pwstr(|value| unsafe { webview.Source(value) })).unwrap_or_default();
+                    let from_file = opener.to_ascii_lowercase().starts_with("file:///");
+                    if !crate::store::is_web_address(&url, from_file) {
+                        unsafe { args.SetHandled(true)? };
+                        mark("ouverture refusée : adresse qui n'est pas du web");
+                        return Ok(());
+                    }
                     let mut wanted = BOOL(0);
                     unsafe {
                         let _ = args.IsUserInitiated(&mut wanted);
@@ -862,6 +933,24 @@ impl State {
                     } else {
                         mark("fenêtre surgissante bloquée");
                     }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // Caméra, micro, position, notifications, presse-papiers… : le moteur
+        // demande à la personne et retient sa réponse pour ce site (dans le
+        // profil ; une fenêtre privée l'oublie en se fermant). Vela ne répond
+        // jamais « oui » à sa place, et refuse d'emblée ce qui ne vient pas
+        // d'une page sûre.
+        webview.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let origin = pwstr(|value| unsafe { args.Uri(value) });
+                if !may_ask_permission(&origin) {
+                    unsafe { args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)? };
+                    mark("autorisation refusée : page non sûre");
                 }
                 Ok(())
             })),
