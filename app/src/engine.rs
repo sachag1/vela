@@ -843,7 +843,10 @@ impl State {
             }
             let path = pwstr(|value| unsafe { operation.ResultFilePath(value) });
             let running = state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+            // Un programme attend la réponse de l'utilisateur dans la bulle :
+            // il n'est terminé que quand le moteur le dit.
             let complete = running
+                && !needs_confirmation(&path)
                 && received > 0
                 && download_total(&operation) == Some(received as u64)
                 && std::fs::metadata(&path).is_ok_and(|file| file.len() == received as u64);
@@ -1219,9 +1222,11 @@ impl State {
             webview.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |webview, arguments| {
                     let Some(arguments) = arguments else { return Ok(()) };
-                    unsafe { arguments.SetHandled(true)? };
-                    let operation = unsafe { arguments.DownloadOperation()? };
                     let path = pwstr(|value| unsafe { arguments.ResultFilePath(value) });
+                    if !needs_confirmation(&path) {
+                        unsafe { arguments.SetHandled(true)? };
+                    }
+                    let operation = unsafe { arguments.DownloadOperation()? };
                     state.clone().follow_download(id, operation, path);
                     // Un lien de téléchargement ouvert dans un nouvel onglet
                     // laisse une page vide : elle se referme.
@@ -1524,6 +1529,21 @@ impl State {
         )?;
         Ok(())
     }
+}
+
+/// Les fichiers qui s'exécutent d'un double-clic. Pour eux, la bulle du
+/// moteur reste affichée : c'est elle qui avertit d'un fichier dangereux
+/// (SmartScreen) et demande de le garder ; le panneau suit quand même.
+fn needs_confirmation(path: &str) -> bool {
+    const RISKY: [&str; 24] = [
+        "exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "bat", "cmd", "com", "scr",
+        "ps1", "vbs", "vbe", "js", "jse", "wsf", "hta", "jar", "lnk", "reg", "dll", "cpl",
+        "msc", "pif",
+    ];
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| RISKY.iter().any(|risky| extension.eq_ignore_ascii_case(risky)))
 }
 
 /// La taille annoncée d'un téléchargement ; le serveur ne la donne pas toujours.
