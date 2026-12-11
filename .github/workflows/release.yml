@@ -8,6 +8,11 @@
 # Signing runs once the SIGNPATH_ORGANIZATION_ID variable and the
 # SIGNPATH_API_TOKEN secret exist. From then on a release is never published
 # unsigned: if signing fails, the job fails.
+#
+# The built-in updater only installs a vela.exe that carries Vela's own
+# signature (vela.exe.sig, Ed25519; the public key is in app/src/update.rs).
+# The private key is the VELA_UPDATE_SIGNING_KEY secret (a PEM file's text).
+# Without it a release is not published.
 name: Release
 
 on:
@@ -39,6 +44,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
+        env:
+          # Control Flow Guard, comme les autres navigateurs sous Windows.
+          RUSTFLAGS: -C control-flow-guard
         run: cargo build --locked --profile dist -p vela
 
       - name: Upload the unsigned build
@@ -82,6 +90,34 @@ jobs:
             throw "vela.exe is not signed: the release is not published."
           }
 
+      # La signature que la mise à jour intégrée exige : celle du numéro de
+      # version et de l'empreinte de vela.exe (voir `manifest` dans
+      # app/src/update.rs). Elle est relue ici avec la clé publique du code :
+      # une clé privée qui ne lui correspond pas arrête la publication.
+      - name: Sign the update
+        if: inputs.tag != ''
+        shell: bash
+        env:
+          VELA_UPDATE_SIGNING_KEY: ${{ secrets.VELA_UPDATE_SIGNING_KEY }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VELA_UPDATE_SIGNING_KEY" ]; then
+            echo "::error::The VELA_UPDATE_SIGNING_KEY secret is missing: the release is not published."
+            exit 1
+          fi
+          work="$RUNNER_TEMP/vela-update-signature"
+          mkdir -p "$work"
+          printf 'vela-update\nversion=%s\nsha256=%s\n' "${TAG#v}" "$(sha256sum out/vela.exe | cut -d' ' -f1)" > "$work/manifest"
+          printf '%s\n' "$VELA_UPDATE_SIGNING_KEY" > "$work/key.pem"
+          openssl pkeyutl -sign -rawin -inkey "$work/key.pem" -in "$work/manifest" -out "$work/signature"
+          rm -f "$work/key.pem"
+          public="$(sed -n 's/^const PUBLIC_KEY: &str = "\([0-9a-f]\{64\}\)";.*/\1/p' app/src/update.rs)"
+          printf '302a300506032b6570032100%s' "$public" | xxd -r -p > "$work/public.der"
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$work/public.der" -in "$work/manifest" -sigfile "$work/signature"
+          xxd -p -c 64 "$work/signature" | tr -d '\r\n' > out/vela.exe.sig
+          test "$(wc -c < out/vela.exe.sig)" -eq 128
+
       - name: Keep the package
         uses: actions/upload-artifact@v5
         with:
@@ -89,12 +125,14 @@ jobs:
           path: |
             out/vela.exe
             out/vela.exe.sha256
+            out/vela.exe.sig
             out/Vela-windows-x64.zip
 
       - name: Attach to the release and publish it
         if: inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
-          gh release upload ${{ inputs.tag }} out/vela.exe out/vela.exe.sha256 out/Vela-windows-x64.zip --clobber
-          gh release edit ${{ inputs.tag }} --draft=false --latest
+          gh release upload $env:TAG out/vela.exe out/vela.exe.sha256 out/vela.exe.sig out/Vela-windows-x64.zip --clobber
+          gh release edit $env:TAG --draft=false --latest
