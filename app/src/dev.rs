@@ -1,7 +1,8 @@
 //! Ce qui ne sert qu'aux essais, et la langue de l'interface.
 //!
 //! Les variables d'essai (`VELA_DEBUG_PORT`, `VELA_DEV_ACTIONS`,
-//! `VELA_FAKE_VERSION`, `VELA_UPDATE_REPO`, `VELA_EXTENSIONS_DIR`) permettent
+//! `VELA_FAKE_VERSION`, `VELA_UPDATE_REPO`, `VELA_EXTENSIONS_DIR`,
+//! `VELA_DOWNLOAD_DIR`) permettent
 //! de piloter le navigateur de l'extérieur ou de changer d'où viennent ses
 //! mises à jour. Une version publiée les ignore : elles n'existent que dans
 //! un programme compilé avec `--features dev-tools`.

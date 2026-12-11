@@ -36,6 +36,8 @@ pub enum Command {
     DevTools,
     AdBlocker,
     Settings,
+    /// La vue des téléchargements.
+    Downloads,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -70,6 +72,7 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (false, false, false, "f11") => Fullscreen,
         (true, false, false, "e") => AskAi,
         (true, false, false, ",") => Settings,
+        (true, false, false, "j") => Downloads,
         _ => return None,
     })
 }
@@ -89,8 +92,9 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x43 => "c",
         0x44 => "d",
         0x45 => "e",
-        0x4E => "n",
+        0x4A => "j",
         0x4B => "k",
+        0x4E => "n",
         0x4C => "l",
         0x52 => "r",
         0x53 => "s",
@@ -128,12 +132,19 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Fullscreen, "Plein écran", "Full Screen", "F11"),
     (Command::DevTools, "Outils de développement", "Developer Tools", "F12"),
     (Command::AdBlocker, "Réglages du bloqueur de publicité", "Ad Blocker Settings", ""),
+    (Command::Downloads, "Téléchargements", "Downloads", "Ctrl+J"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_shortcut_from_both_paths() {
+        assert_eq!(command_for(true, false, false, "j"), Some(Command::Downloads));
+        assert_eq!(key_name(0x4A).and_then(|name| command_for(true, false, false, name)), Some(Command::Downloads));
+    }
 
     #[test]
     fn private_window_shortcut() {

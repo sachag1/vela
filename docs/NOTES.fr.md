@@ -89,7 +89,7 @@ dossier `locales` de `.cef\<version>\cef_windows_x86_64`.
 ## Variables pour les essais
 
 Les variables `VELA_DEBUG_PORT`, `VELA_DEV_ACTIONS`, `VELA_FAKE_VERSION`,
-`VELA_UPDATE_REPO` et `VELA_EXTENSIONS_DIR` n'existent que dans un programme
+`VELA_UPDATE_REPO`, `VELA_EXTENSIONS_DIR` et `VELA_DOWNLOAD_DIR` n'existent que dans un programme
 compilé avec `cargo build --release -p vela --features dev-tools` (c'est ce
 que demandent les outils de `bench/`). Une version publiée les ignore.
 
@@ -102,6 +102,7 @@ que demandent les outils de `bench/`). Une version publiée les ignore.
 | `VELA_DEBUG_PORT` | Ouvre le protocole DevTools sur ce port. Essais seulement : tout programme local pourrait alors piloter le navigateur. |
 | `VELA_EAGER=1` | Charge tous les onglets au démarrage. |
 | `VELA_MUTE=1` | Coupe le son. |
+| `VELA_DOWNLOAD_DIR` | Dossier où ranger les fichiers téléchargés, à la place du vrai dossier Téléchargements. **À mettre pour tout essai de téléchargement.** |
 | `VELA_AUTOPLAY=1` | Lit un média sans clic (`--autoplay-policy=no-user-gesture-required`), pour `bench/media_test.html`. |
 | `VELA_TRACE` | Fichier où écrire les repères de temps. |
 | `VELA_CEF_STYLE=alloy` | CEF en style Alloy, pour comparer. |
@@ -266,3 +267,46 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   (le canal de la fenêtre privée n'a pas d'émetteur).
 - Essais : action `private` dans `VELA_DEV_ACTIONS` ; la fenêtre privée rejoue
   `VELA_PRIVATE_ACTIONS` (mêmes actions) et non les actions de l'autre.
+
+## Téléchargements
+
+- WebView2 a sa propre bulle de téléchargements, celle d'Edge. Le moteur la
+  tient fermée (`add_DownloadStarting`, `SetHandled(true)`) : le fichier part
+  sans question dans le dossier Téléchargements de Windows, et chaque
+  téléchargement est raconté à l'interface (`Event::DownloadStarted`, puis
+  `Event::DownloadProgress`, au plus huit fois par seconde). Pause, reprise et
+  annulation repassent par le moteur (`Cmd::DownloadPause`…).
+- `app/src/downloads.rs` : la liste (`downloads.json` dans le dossier de
+  données, écrite à chaque début et à chaque fin, jamais pendant l'avancée),
+  le débit lissé, les textes (tailles, durées, dates), et ce qui touche à
+  Windows (ouvrir, montrer dans l'Explorateur, icône du type de fichier).
+  `app/src/browser/downloads_view.rs` : le panneau (`Ctrl+J`, ou la flèche en
+  bas de la barre latérale), l'anneau et la pastille de la barre latérale,
+  les messages de début et de fin.
+- Une fenêtre privée a sa liste, qui ne s'écrit nulle part
+  (`Downloads::load(false)`) ; les fichiers, eux, restent.
+- Un téléchargement encore en cours à la fermeture est perdu : il revient
+  « interrompu » au lancement suivant, et « télécharger à nouveau » repart de
+  zéro (la même adresse, rouverte dans un onglet derrière).
+- Mines :
+  - **Fermer la page arrête ses téléchargements** : les octets arrivent, mais
+    le fichier reste en `.tmp` et plus aucun événement ne vient. Une page
+    fermée pendant qu'un de ses fichiers arrive reste donc en coulisse, cachée
+    et muette (`State::lingering`), jusqu'à la fin. C'est aussi le cas de
+    l'onglet vide que laisse un lien de téléchargement ouvert dans un nouvel
+    onglet : l'interface le referme tout de suite, le moteur le garde.
+  - **Un programme (.exe) ne finit jamais** pour WebView2 : le fichier est
+    complet sous son nom définitif, mais l'état reste « en cours » (il attend
+    l'accord que donnait la bulle d'Edge). L'interface redemande l'état toutes
+    les 700 ms (`Cmd::DownloadsPoll`), et un fichier vu complet sur le disque
+    deux fois de suite est tenu pour terminé (`settle_downloads`).
+  - **Une connexion coupée** : le moteur réessaie seul, et annonce chaque essai
+    comme un téléchargement neuf vers le même fichier, sans rien dire de
+    l'ancien. `follow_download` reconnaît le fichier et garde la même ligne.
+  - Le panneau est posé sur une découpe du cadre natif de la page, comme les
+    réglages : il n'apparaît qu'en fondu, sans bouger.
+- Essais : `VELA_DOWNLOAD_DIR`, et les actions `downloads` (ouvre ou ferme le
+  panneau), `downloads-search:<texte>`, `downloads-clear`, `download-pause`,
+  `download-resume`, `download-cancel`, `download-retry`, `download-remove`
+  (le plus récent à chaque fois). Servir des fichiers depuis un petit serveur
+  local, dont un lent pour voir l'avancée.

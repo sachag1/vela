@@ -8,6 +8,7 @@
 //! seulement le bord du trou et la découpe du cadre, ce qui ne coûte rien.
 
 mod account_view;
+mod downloads_view;
 mod extensions_view;
 mod settings_view;
 
@@ -410,6 +411,8 @@ pub struct Browser {
     copied: Option<Instant>,
     /// Le compte Vela et sa synchronisation.
     account: account_view::AccountState,
+    /// Les téléchargements et leur panneau.
+    downloads: downloads_view::DownloadsState,
     /// Les adresses que Windows demande d'ouvrir (un lien cliqué ailleurs).
     urls: std::sync::mpsc::Receiver<String>,
     /// Vela est-il le navigateur par défaut de Windows ?
@@ -599,6 +602,7 @@ impl Browser {
             account.account = None;
         }
         let extensions_panel = extensions_view::ExtensionsState::new(cx);
+        let downloads = downloads_view::DownloadsState::new(private, window, cx);
 
         Self {
             engine,
@@ -646,6 +650,7 @@ impl Browser {
             page_fullscreen: None,
             extensions: Vec::new(),
             extensions_panel,
+            downloads,
             panel: None,
             working: false,
             update: None,
@@ -758,7 +763,11 @@ impl Browser {
     /// L'interface attend-elle des frappes (barre de commande, réglages,
     /// nom d'un espace) ?
     fn interface_has_keyboard(&self) -> bool {
-        self.bar.is_some() || self.panel.is_some() || self.picker.is_some() || self.tab_menu.is_some()
+        self.bar.is_some()
+            || self.panel.is_some()
+            || self.downloads.open
+            || self.picker.is_some()
+            || self.tab_menu.is_some()
     }
 
     /// Rend le clavier à la page s'il est resté sur la fenêtre de Vela alors
@@ -1565,8 +1574,10 @@ impl Browser {
             Command::Settings if self.private => {
                 self.say(t("Réglages indisponibles en navigation privée", "Settings are not available in a private window"));
             }
+            Command::Downloads => self.toggle_downloads(window, cx),
             Command::Settings => {
                 self.bar = None;
+                self.downloads.open = false;
                 if self.panel.is_some() {
                     self.close_panel(cx);
                 } else {
@@ -1683,10 +1694,15 @@ impl Browser {
                     self.bar = None;
                 }
                 self.panel = None;
+                self.downloads.open = false;
                 self.close_picker(window, cx);
             }
             // Seule la page affichée peut cacher l'interface ; une page qui
             // sort du plein écran ne le défait que si c'était elle.
+            Event::DownloadStarted { id, url, path, total } => self.download_started(id, url, path, total, cx),
+            Event::DownloadProgress { id, received, total, phase } => {
+                self.download_progress(id, received, total, phase, cx)
+            }
             Event::Fullscreen { id, on } => {
                 if on && self.active == Some(id) {
                     self.page_fullscreen = Some(id);
@@ -1844,6 +1860,7 @@ impl Browser {
         }
         self.account_tick(cx);
         self.extensions_tick(cx);
+        self.downloads_tick(cx);
 
         // Un lien ouvert depuis Windows, ou un second lancement de Vela.
         while let Ok(url) = self.urls.try_recv() {
@@ -1980,6 +1997,10 @@ impl Browser {
                     "mute" => self.toggle_mute(),
                     _ => {}
                 },
+                "downloads" | "downloads-search" | "downloads-clear" | "download-pause" | "download-resume"
+                | "download-cancel" | "download-retry" | "download-remove" => {
+                    self.downloads_dev_action(name, argument, window, cx)
+                }
                 "sign-in-test" | "sync" | "sign-out" | "first-sync" | "delete-account" | "oauth-test" => self.account_dev_action(name, cx),
                 "import" if !self.private => {
                     let source = crate::import::detected().into_iter().find(|source| source.name().eq_ignore_ascii_case(argument));
@@ -2002,6 +2023,7 @@ impl Browser {
             self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default()
         };
         self.input.update(cx, |input, cx| input.set_text(&text, true, cx));
+        self.downloads.open = false;
         self.bar = Some(Bar {
             rows: Vec::new(),
             selected: 0,
@@ -2191,6 +2213,9 @@ impl Browser {
         }
         if self.panel.is_some() && key == "escape" {
             return self.close_panel(cx);
+        }
+        if self.downloads.open && key == "escape" {
+            return self.close_downloads(cx);
         }
         if self.panel == Some(settings_view::Section::Account) && key == "enter" {
             return self.account_enter(window, cx);
@@ -3118,6 +3143,7 @@ impl Browser {
             .children(default_button)
             .children(update_button)
             .children(player)
+            .children(self.downloads_pill(slide, cx))
             .children(picker)
             .child(
                 div()
@@ -3126,6 +3152,7 @@ impl Browser {
                     .items_center()
                     .gap(px(4.))
                     .child(self.icon_button("settings", "\u{E713}", true, Command::Settings, cx))
+                    .child(self.downloads_button(cx))
                     .child(switcher)
                     .children(self.private.then(|| self.private_badge()))
                     .child(div().flex_1())
@@ -3344,7 +3371,12 @@ impl Render for Browser {
         let scale = window.scale_factor();
 
         let load_alpha = self.load_alpha.value();
-        if !self.peek.done() || !self.top.done() || !self.load.done() || !self.load_alpha.done() {
+        if !self.peek.done()
+            || !self.top.done()
+            || !self.load.done()
+            || !self.load_alpha.done()
+            || self.downloads_moving()
+        {
             window.request_animation_frame();
         }
         let chrome = !self.fullscreen;
@@ -3373,6 +3405,7 @@ impl Render for Browser {
 
         let bar_bounds = self.bar.as_ref().map(|bar| Self::bar_bounds(view, bar.rows.len()));
         let panel_bounds = self.panel.map(|_| Self::panel_bounds(view));
+        let downloads_bounds = self.downloads.open.then(|| Self::downloads_bounds(view));
 
         // Le cadre natif suit : placement, découpes à gauche et en haut,
         // découpe de la barre de commande.
@@ -3381,7 +3414,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -3594,6 +3627,10 @@ impl Render for Browser {
 
         if let (Some(section), Some(bounds)) = (self.panel, panel_bounds) {
             root = root.child(self.settings_panel(section, bounds, cx));
+        }
+
+        if let Some(bounds) = downloads_bounds {
+            root = root.child(self.downloads_panel(bounds, cx));
         }
 
         if let Some(menu) = &self.tab_menu {

@@ -54,6 +54,9 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   discreet liquid glass whose refraction is the
   [liquid-glass-js](https://github.com/dashersw/liquid-glass-js) math ported
   from GLSL to Rust.
+- **Downloads** (`Ctrl+J`): Vela's own panel instead of the engine's flyout,
+  with progress, speed, pause, cancel, retry and search; a ring in the sidebar
+  while a file is coming in.
 - **Settings** (`Ctrl+,`): theme, glass, language, search engine, assistant,
   ad blocking level, clearing history and site data.
 - **Keyboard first**: Orbit's shortcuts, with `Cmd` becoming `Ctrl`.
@@ -142,8 +145,9 @@ Releases are built on GitHub Actions from this repository and each signing is ap
 | `Alt+←/→`, `Ctrl+R`, `Ctrl+Shift+R` | Back / forward, reload, hard reload |
 | `Ctrl+E` | Ask an AI |
 | `Ctrl+,` | Settings |
+| `Ctrl+J` | Downloads |
 | `F11` | Full screen |
-| `Ctrl+F`, `Ctrl+P`, `Ctrl+J`, `F12`, zoom | The engine's own: find, print, downloads, DevTools |
+| `Ctrl+F`, `Ctrl+P`, `F12`, zoom | The engine's own: find, print, DevTools |
 
 ## Build from source
 
