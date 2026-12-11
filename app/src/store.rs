@@ -333,7 +333,10 @@ impl History {
 /// L'hôte d'une adresse : « https://www.exemple.fr/a » -> « www.exemple.fr ».
 pub fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    // (la barre oblique inversée finit l'hôte elle aussi : le moteur la lit
+    // comme une barre oblique, et `https://faux.example\@banque.example`
+    // mène bien à faux.example)
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let host = &rest[..end];
     host.rsplit_once('@').map_or(host, |(_, host)| host)
 }
@@ -344,6 +347,23 @@ pub fn display_host(url: &str) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
+/// Les genres d'adresse qu'on peut taper dans la barre ou recevoir d'un autre
+/// programme. (`edge` et `chrome` : les pages internes du moteur)
+const NAVIGABLE: &[&str] = &["http", "https", "file", "view-source", "edge", "chrome", "chrome-extension"];
+
+fn is_scheme(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Cette adresse vient-elle du web (ou d'un fichier, si `files`) ? Pour tout
+/// ce qui n'est pas tapé par la personne : une page qui ouvre un onglet, un
+/// autre programme, un onglet reçu d'un autre appareil.
+pub fn is_web_address(url: &str, files: bool) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://") || (files && lower.starts_with("file:///"))
+}
+
 /// Ce qui est tapé est-il une adresse (et non une recherche) ? Les règles
 /// d'Orbit : un schéma, ou un hôte sans espace (pointé, ou local).
 pub fn as_address(typed: &str) -> Option<String> {
@@ -351,8 +371,17 @@ pub fn as_address(typed: &str) -> Option<String> {
     if typed.is_empty() || typed.contains(char::is_whitespace) {
         return None;
     }
-    if typed.contains("://") || typed.starts_with("about:") {
-        return Some(typed.to_string());
+    // Une adresse complète n'est suivie que si son genre est connu : tout
+    // autre (`javascript://…`, un programme extérieur comme `ms-msdt://…`)
+    // part en recherche ou est lu comme un hôte.
+    if let Some((scheme, _)) = typed.split_once(':') {
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme == "about" || (typed.contains("://") && NAVIGABLE.contains(&scheme.as_str())) {
+            return Some(typed.to_string());
+        }
+        if is_scheme(&scheme) && typed[scheme.len()..].starts_with("://") {
+            return None;
+        }
     }
     let host = typed.split(['/', '?', '#']).next().unwrap_or(typed);
     let name = host.split(':').next().unwrap_or(host);
@@ -498,5 +527,61 @@ impl Parser<'_> {
                 self.tokens[start..self.at].iter().collect::<String>().parse().ok()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn typed_addresses() {
+        assert_eq!(as_address("example.com").as_deref(), Some("https://example.com"));
+        assert_eq!(as_address("localhost:3000/x").as_deref(), Some("http://localhost:3000/x"));
+        assert_eq!(as_address("https://example.com/a").as_deref(), Some("https://example.com/a"));
+        assert_eq!(as_address("HTTPS://example.com").as_deref(), Some("HTTPS://example.com"));
+        assert_eq!(as_address("file:///C:/a.html").as_deref(), Some("file:///C:/a.html"));
+        assert_eq!(as_address("about:blank").as_deref(), Some("about:blank"));
+        assert_eq!(as_address("view-source:https://example.com").as_deref(), Some("view-source:https://example.com"));
+        assert_eq!(as_address("edge://gpu").as_deref(), Some("edge://gpu"));
+        // Un port, puis une adresse en paramètre : un hôte, pas un genre d'adresse.
+        assert_eq!(as_address("example.com:8080/?u=http://a.example").as_deref(), Some("https://example.com:8080/?u=http://a.example"));
+        assert_eq!(as_address("deux mots"), None);
+    }
+
+    #[test]
+    fn unknown_schemes_are_never_navigated() {
+        for typed in [
+            "javascript://example.com/%0aalert(1)",
+            "JavaScript://x/%0aalert(1)",
+            "javascript:alert(1)",
+            "vbscript://x",
+            "ms-msdt://x",
+            "search-ms://query=x",
+            "data:text/html,<script>alert(1)</script>",
+        ] {
+            assert_eq!(as_address(typed), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn web_addresses() {
+        assert!(is_web_address("https://example.com", false));
+        assert!(is_web_address(" HTTP://example.com", false));
+        assert!(!is_web_address("file:///C:/a.html", false));
+        assert!(is_web_address("file:///C:/a.html", true));
+        assert!(!is_web_address("file://serveur/partage/a.html", true));
+        for refused in ["javascript:alert(1)", "edge://settings", "chrome-extension://a/b.html", "about:blank", "data:text/html,x", ""] {
+            assert!(!is_web_address(refused, true), "{refused}");
+        }
+    }
+
+    #[test]
+    fn shown_host_is_the_real_one() {
+        assert_eq!(host_of("https://example.com/a"), "example.com");
+        assert_eq!(host_of("https://user:pass@example.com:8080/a"), "example.com:8080");
+        assert_eq!(host_of("https://banque.example@faux.example/"), "faux.example");
+        assert_eq!(host_of("https://faux.example\\@banque.example/"), "faux.example");
+        assert_eq!(display_host("https://www.example.com?x=@autre.example"), "example.com");
     }
 }

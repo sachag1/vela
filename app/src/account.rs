@@ -100,9 +100,10 @@ fn base64url(bytes: &[u8]) -> String {
 
 fn random(count: usize) -> Vec<u8> {
     let mut bytes = vec![0u8; count];
-    unsafe {
-        let _ = BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    }
+    // Sans hasard, le secret d'une connexion serait une suite de zéros :
+    // mieux vaut s'arrêter que continuer.
+    let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    assert!(status.is_ok(), "le générateur aléatoire de Windows ne répond pas");
     bytes
 }
 

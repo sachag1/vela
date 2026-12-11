@@ -134,7 +134,9 @@ impl Browser {
         let mut old = std::mem::take(&mut self.tabs);
         let mut tabs = Vec::new();
         for entry in document["tabs"].as_array().into_iter().flatten() {
-            let Some(url) = entry["url"].as_str().filter(|url| !url.is_empty()) else {
+            // (du web seulement : un document reçu ne fait ouvrir ni fichier
+            // ni page interne)
+            let Some(url) = entry["url"].as_str().filter(|url| crate::store::is_web_address(url, false)) else {
                 continue;
             };
             let kind = if entry["kind"] == "essential" { Kind::Essential } else { Kind::Pinned };
@@ -334,6 +336,11 @@ impl Browser {
     /// Le service a renvoyé vers l'adresse de retour : la connexion Google ou
     /// GitHub est finie, on échange son code contre une session.
     pub(super) fn finish_oauth(&mut self, id: TabId, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Seul l'onglet ouvert pour la connexion peut la finir : une autre
+        // page qui irait à cette adresse ne doit ni l'annuler ni la détourner.
+        if self.account.oauth.as_ref().is_none_or(|(tab, ..)| *tab != id) {
+            return;
+        }
         let Some((_, verifier, provider)) = self.account.oauth.take() else {
             return;
         };

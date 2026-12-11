@@ -99,11 +99,25 @@ pub fn listen(first: Option<String>) -> mpsc::Receiver<String> {
         let _ = connected;
         let mut message = String::new();
         let _ = (&mut file).take(8192).read_to_string(&mut message);
-        if sender.send(message.trim().to_string()).is_err() {
+        if sender.send(accepted(&message)).is_err() {
             return;
         }
     });
     receiver
+}
+
+/// Ce qu'on garde d'un message reçu : une adresse du web ou d'un fichier, ou
+/// rien (la fenêtre vient seulement devant). L'expéditeur n'est pas forcément
+/// Vela : tout programme de cette session peut écrire dans le canal, et ne
+/// doit rien pouvoir faire ouvrir d'autre (`javascript:`, page interne…).
+fn accepted(message: &str) -> String {
+    let message = message.trim();
+    let plain = !message.chars().any(|c| c.is_control() || c.is_whitespace());
+    if plain && crate::store::is_web_address(message, true) {
+        message.to_string()
+    } else {
+        String::new()
+    }
 }
 
 /// L'adresse donnée sur la ligne de commande, quand Windows ouvre un lien ou
@@ -133,4 +147,30 @@ pub fn launch_url() -> Option<String> {
         return Some(format!("file:///{encoded}"));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accepted;
+
+    #[test]
+    fn only_web_and_file_addresses_are_accepted() {
+        assert_eq!(accepted(" https://example.com/a?b=1\n"), "https://example.com/a?b=1");
+        assert_eq!(accepted("HTTP://example.com"), "HTTP://example.com");
+        assert_eq!(accepted("file:///C:/notes/a%20b.md"), "file:///C:/notes/a%20b.md");
+        assert_eq!(accepted(""), "");
+        for refused in [
+            "javascript:alert(1)",
+            "javascript://example.com/%0aalert(1)",
+            "edge://settings",
+            "chrome-extension://abc/page.html",
+            "ms-settings:defaultapps",
+            "data:text/html,<script>alert(1)</script>",
+            "file://serveur/partage/a.html",
+            "https://example.com/\nhttps://autre.example",
+            "--remote-debugging-port=9222",
+        ] {
+            assert_eq!(accepted(refused), "", "{refused}");
+        }
+    }
 }

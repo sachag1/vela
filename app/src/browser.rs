@@ -1636,9 +1636,9 @@ impl Browser {
                 }
             }
             Event::Media { id, playing, title, artist, next, previous } => {
-                mark(&format!(
-                    "média : onglet {id} playing={playing} titre « {title} » artiste « {artist} » suivant={next} précédent={previous}"
-                ));
+                // (ni titre ni artiste dans le journal : ce que la personne
+                // écoute ne s'écrit pas sur le disque)
+                mark(&format!("média : onglet {id} playing={playing} suivant={next} précédent={previous}"));
                 // Le dernier onglet à jouer devient la source ; la pause d'un
                 // autre onglet ne lui prend pas la place.
                 let takes = playing || self.media.as_ref().is_none_or(|media| media.tab == id);
