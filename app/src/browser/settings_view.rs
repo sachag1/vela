@@ -25,16 +25,18 @@ pub enum Section {
     Extensions,
     Data,
     Account,
+    Devices,
     About,
 }
 
-const SECTIONS: [(Section, &str, &str, &str); 7] = [
+const SECTIONS: [(Section, &str, &str, &str); 8] = [
     (Section::Appearance, "\u{E790}", "Apparence", "Appearance"),
     (Section::Search, "\u{E721}", "Recherche", "Search"),
     (Section::Privacy, "\u{EA18}", "Confidentialité", "Privacy"),
     (Section::Extensions, "\u{EA86}", "Extensions", "Extensions"),
     (Section::Data, "\u{E8B7}", "Données", "Data"),
     (Section::Account, "\u{E77B}", "Compte", "Account"),
+    (Section::Devices, "\u{E7F4}", "Appareils", "Devices"),
     (Section::About, "\u{E946}", "À propos", "About"),
 ];
 
@@ -433,6 +435,7 @@ impl Browser {
             }
             Section::Extensions => self.extension_rows(cx),
             Section::Account => self.account_rows(cx),
+            Section::Devices => self.devices_rows(cx),
             Section::About => vec![
                 Self::setting(
                     "Vela",

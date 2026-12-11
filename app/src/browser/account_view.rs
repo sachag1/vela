@@ -15,6 +15,7 @@ use crate::{
     engine::TabId,
     settings::{self, th},
     store::{Kind, SavedSpace},
+    sync::model,
     text_input::TextInput,
 };
 
@@ -42,6 +43,8 @@ pub(super) struct AccountState {
     synced_at: Option<Instant>,
     next_pull: u64,
     not_before: u64,
+    /// Une synchronisation demandée par la synchronisation en direct.
+    asked: bool,
     error: Option<SharedString>,
     /// Pourquoi la dernière connexion n'a pas abouti, tant qu'on n'a pas
     /// réessayé.
@@ -64,6 +67,7 @@ impl AccountState {
             synced_at: None,
             next_pull: 0,
             not_before: 0,
+            asked: false,
             error: None,
             sign_in_error: None,
         }
@@ -76,6 +80,15 @@ impl Browser {
     /// Ce qui se partage entre les ordinateurs d'un compte. Ni les onglets
     /// ordinaires, ni l'historique : seulement ce qu'on a choisi de garder.
     fn sync_document(&self) -> Value {
+        // Un type de données coupé dans « Appareils » n'est pas envoyé : on
+        // redit pour lui ce que le compte contenait déjà.
+        let base = self.account.account.as_ref().and_then(|account| account.base.as_ref());
+        model::mask_outgoing(self.whole_document(), base, self.sync_kinds())
+    }
+
+    /// Tout ce que cet ordinateur a de partageable, quels que soient les
+    /// choix de synchronisation.
+    fn whole_document(&self) -> Value {
         let spaces: Vec<Value> = self.spaces.iter().map(|space| json!({ "id": space.id, "name": space.name, "icon": space.icon })).collect();
         let tabs: Vec<Value> = self
             .tabs
@@ -252,6 +265,8 @@ impl Browser {
                         this.account.synced_at = Some(Instant::now());
                         match outcome {
                             Outcome::Received(document) => {
+                                // (un type coupé n'est pas reçu non plus)
+                                let document = model::mask_incoming(document, &this.whole_document(), this.sync_kinds());
                                 this.apply_document(&document, cx);
                                 this.say(t("Synchronisé depuis un autre ordinateur", "Synced from another computer"));
                             }
@@ -299,7 +314,15 @@ impl Browser {
             })
             .detach();
         }
-        if self.account.account.is_none() || self.account.syncing || self.ticks % CHECK_EVERY != 0 {
+        if self.account.account.is_none() || self.account.syncing || self.sync_paused() {
+            return;
+        }
+        // Un autre appareil vient de changer le compte : sans attendre.
+        if self.account.asked && self.ticks >= self.account.not_before {
+            self.account.asked = false;
+            return self.sync_now(false, cx);
+        }
+        if self.ticks % CHECK_EVERY != 0 {
             return;
         }
         if self.ticks < self.account.not_before {
@@ -309,6 +332,13 @@ impl Browser {
         if self.ticks >= self.account.next_pull || changed_here {
             self.sync_now(false, cx);
         }
+    }
+
+    /// Synchroniser le compte dès que possible : la synchronisation en
+    /// direct vient d'apprendre qu'il a changé ailleurs.
+    pub(super) fn sync_soon(&mut self, cx: &mut Context<Self>) {
+        self.account.asked = true;
+        self.account_tick(cx);
     }
 
     // ---------- connexion ----------
@@ -321,6 +351,7 @@ impl Browser {
         self.account.sign_in_error = None;
         self.account.confirm_delete = false;
         self.say(t("Connecté", "Signed in"));
+        self.live_account_changed();
         self.sync_now(false, cx);
     }
 
@@ -444,10 +475,13 @@ impl Browser {
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         let Some(account) = self.account.account.take() else { return };
         self.account.confirm_delete = false;
+        // Cet appareil quitte la liste de ceux du compte.
+        self.leave_account();
         // Oublié tout de suite ici ; la session est fermée sur le service
         // en tâche de fond.
         Account::forget();
-        cx.background_spawn(async move { account.sign_out() }).detach();
+        let device = (!self.private).then(|| self.device_id());
+        cx.background_spawn(async move { account.sign_out(device.as_deref()) }).detach();
         self.say(t("Déconnecté", "Signed out"));
     }
 

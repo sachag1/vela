@@ -104,6 +104,9 @@ impl Intent {
         Intent::Plain(at)
     }
 }
+/// Le script qui dit où l'on en est dans la page (défilement, instant de la
+/// vidéo), pour la reprendre ailleurs : voir `position.js`.
+const POSITION_SCRIPT: &str = include_str!("position.js");
 
 pub enum Cmd {
     /// La fenêtre de l'interface existe : y glisser le cadre de page.
@@ -141,6 +144,9 @@ pub enum Cmd {
     ClearData,
     /// Appuie sur un bouton du lecteur de la page (`toggle`, `next`, `previous`).
     Media { id: TabId, action: &'static str },
+    /// Remet la page où un autre appareil en était : la part déjà défilée
+    /// (0 à 1) et l'instant de la vidéo en secondes (négatif : aucun).
+    Restore { id: TabId, scroll: f64, time: f64 },
     /// Coupe ou remet le son d'une page.
     Mute { id: TabId, on: bool },
     /// La protection contre le pistage : stricte, ou équilibrée (le réglage
@@ -217,6 +223,9 @@ pub enum Event {
     DownloadStarted { id: DownloadId, url: String, path: String, total: Option<u64> },
     /// Il avance ou change d'état.
     DownloadProgress { id: DownloadId, received: u64, total: Option<u64>, phase: DownloadPhase },
+    /// Où l'on en est dans la page : la part déjà défilée (0 à 1) et, s'il y
+    /// a une vidéo, son instant en secondes.
+    Position { id: TabId, scroll: f64, time: Option<f64> },
 }
 
 pub struct Engine {
@@ -683,6 +692,10 @@ impl State {
                 let script = format!("window.__velaMedia && window.__velaMedia(\"{action}\")");
                 let _ = tab.webview.ExecuteScript(&HSTRING::from(script), None);
             }),
+            Cmd::Restore { id, scroll, time } => self.with(id, |tab| unsafe {
+                let script = format!("window.__velaRestore && window.__velaRestore({scroll}, {time})");
+                let _ = tab.webview.ExecuteScript(&HSTRING::from(script), None);
+            }),
             Cmd::Mute { id, on } => self.with(id, |tab| unsafe {
                 if let Ok(webview) = tab.webview.cast::<ICoreWebView2_8>() {
                     let _ = webview.SetIsMuted(on);
@@ -1117,7 +1130,7 @@ impl State {
         // Le lecteur : un script dans chaque page, et ses messages. Posé avant
         // la première navigation, il est là dès le premier document.
         webview.AddScriptToExecuteOnDocumentCreated(
-            &HSTRING::from(MEDIA_SCRIPT),
+            &HSTRING::from(format!("{MEDIA_SCRIPT}\n{POSITION_SCRIPT}")),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|result, _| {
                 if let Err(error) = result {
                     mark(&format!("ECHEC script du lecteur : {error}"));
@@ -1200,6 +1213,13 @@ impl State {
                         artist: text("artist"),
                         next: message["next"].as_bool().unwrap_or(false),
                         previous: message["previous"].as_bool().unwrap_or(false),
+                    });
+                } else if message["vela"] == "position" {
+                    let number = |key: &str| message[key].as_f64().filter(|value| value.is_finite());
+                    state.emit(Event::Position {
+                        id,
+                        scroll: number("scroll").unwrap_or(0.0).clamp(0.0, 1.0),
+                        time: number("time").filter(|time| *time >= 0.0),
                     });
                 }
                 Ok(())

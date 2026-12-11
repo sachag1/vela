@@ -173,6 +173,58 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   Il faut activer « Allow anonymous sign-ins » le temps de l'essai, puis le
   recouper et supprimer les comptes d'essai.
 
+## Synchronisation en direct et appareils
+
+- Côté serveur : `backend/migrations/20261211_realtime_sync.sql` (repris dans
+  `schema.sql`). Tables `devices` (les appareils du compte) et `device_tabs`
+  (les onglets ouverts, un document par appareil, que seul cet appareil
+  écrit). Des déclencheurs envoient par `realtime.send` une petite note
+  (« quoi a changé, sur quel appareil ») sur le canal privé `vela:<compte>` ;
+  jamais les données, que chaque appareil relit par REST sous les règles par
+  ligne. Rien à activer dans le tableau de bord : pas de publication
+  « Postgres Changes », seulement Realtime (allumé par défaut).
+- Côté appli : `app/src/sync/` — `model.rs` (tout ce qui se décide sans
+  réseau, et ses tests), `service.rs` (REST), `realtime.rs` (le websocket
+  Phoenix, tungstenite bloquant), `mod.rs` (le fil `vela-sync` et sa poignée
+  `Live` pour la fenêtre). L'écran est `browser/devices_view.rs`.
+- Espaces, épinglés et réglages restent le document unique de la table `sync`
+  et sa fusion à trois (`account.rs`). Ce qui est nouveau : l'écriture est
+  conditionnelle (`updated_at` inchangé, sinon on relit et on refusionne), et
+  une note « shared » fait synchroniser les autres appareils tout de suite au
+  lieu d'attendre leur prochaine relecture.
+- Onglets ouverts : chaque appareil publie les siens une seconde après le
+  dernier changement (cinq si seule la position dans une page a bougé), sous
+  un numéro `rev` qui ne recule jamais. Hors ligne, seul le dernier état
+  attend ; il part au retour, après une réinscription et une relecture
+  complète. Reconnexion : 1 s, puis le double jusqu'à 60 s, avec du hasard.
+- Reprise : `position.js` (injecté avec `media.js`) dit à la fenêtre la part
+  de page défilée et l'instant de la vidéo ; `Cmd::Restore` les remet à la
+  fin du chargement. YouTube passe par `t=` dans l'adresse ; Netflix,
+  Disney+, Prime Video, Max et Spotify ne sont pas déplacés
+  (`model::site_resumes_itself`) : leur lecteur reprend seul depuis le compte
+  du site, et un `currentTime` forcé y casse la lecture.
+- Retirer un appareil (`revoke_device`) : ses onglets sont effacés, sa ligne
+  marquée, sa session Supabase supprimée (plus de renouvellement de jeton) ;
+  les règles restrictives `session_revoked()` lui ferment tout de suite les
+  tables et le canal, sans attendre la fin de son jeton (une heure). Il le
+  voit à sa prochaine inscription (« device revoked »), oublie le compte et
+  le dit. La ligne marquée est purgée après 30 jours.
+- Un jeton, deux fils : le fil de synchronisation et la fenêtre renouvellent
+  le même jeton à usage unique. `account::RENEWING` les met l'un derrière
+  l'autre, et chacun reprend celui que l'autre vient d'écrire sur le disque.
+- Pas de chiffrement de bout en bout : il faudrait une clé que seuls les
+  appareils connaissent, donc une phrase secrète à saisir sur chacun (la
+  connexion Google, GitHub ou par code ne donne aucun secret d'où la dériver)
+  et la perte des données si on l'oublie. À faire comme option si demandé :
+  chiffrer `data` des deux tables avec une clé dérivée de cette phrase ; le
+  serveur n'a besoin d'aucun champ en clair.
+- Essais sans le vrai service : `bench/sync_mock.py` le remplace (un compte
+  en mémoire, REST et websocket), `VELA_SYNC_SERVICE=http://127.0.0.1:8765`
+  y envoie une version `dev-tools`, et `bench/live_test.py <vela.exe>
+  <dossier>` joue deux appareils de bout en bout, en arrière-plan. Actions
+  d'essai : `live:state`, `live:continue`, `live:expand`, `live:remove`,
+  `live:off`, `live:tabs-off`, `live:rename=Nom`, `settings:devices`.
+
 ## Extensions du Chrome Web Store
 
 - `app/src/extensions.rs` : lit les dossiers de `<données>/Extensions`
