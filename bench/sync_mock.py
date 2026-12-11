@@ -1,0 +1,402 @@
+"""A stand-in for the account service, for testing live sync without touching
+the real one. Standard library only.
+
+    python bench/sync_mock.py [port]          (default 8765)
+    VELA_SYNC_SERVICE=http://127.0.0.1:8765   (dev-tools builds only)
+
+It keeps ONE account in memory: every test sign-in lands on it, each with its
+own session, so two Vela instances started with different data folders behave
+like two devices of the same person. It speaks just enough of the auth, REST
+and realtime (Phoenix websocket) protocols for what Vela uses, and follows the
+rules of backend/schema.sql: conditional writes on `sync`, one row of open tabs
+per device written only by that device, removed devices refused.
+
+Extra endpoints for tests:
+    GET  /mock/state    everything it holds
+    POST /mock/seed     {"name": "...", "tabs": [...], "seen_ago": seconds}
+                        adds a pretend device with open tabs
+    POST /mock/drop     closes every realtime connection (a network cut)
+    POST /mock/down     {"seconds": n}  answers 503 to everything for a while
+"""
+
+import base64
+import hashlib
+import json
+import struct
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+USER = "11111111-2222-4333-8444-555555555555"
+TOPIC = f"realtime:vela:{USER}"
+LOCK = threading.RLock()
+
+sessions = {}  # session id -> {"refresh": str, "access": str}
+tokens = {}  # access token -> session id
+shared = None  # {"data":…, "updated_at":…, "device":…}
+devices = {}  # id -> {"id","name","platform","session_id","created_at","last_seen","revoked_at"}
+tabs = {}  # device id -> {"device_id","data","rev","updated_at"}
+sockets = []  # (connection, lock, session id)
+down_until = 0.0
+visits = 0
+log = []
+
+
+def now(ago=0):
+    return (datetime.now(timezone.utc) - timedelta(seconds=ago)).isoformat(timespec="microseconds")
+
+
+def session_reply(session):
+    sessions[session]["access"] = access = f"access-{session}-{uuid.uuid4().hex[:8]}"
+    sessions[session]["refresh"] = refresh = f"refresh-{session}-{uuid.uuid4().hex[:8]}"
+    tokens[access] = session
+    return {
+        "access_token": access,
+        "refresh_token": refresh,
+        "expires_in": 3600,
+        "user": {"id": USER, "email": "", "app_metadata": {"provider": "test"}},
+    }
+
+
+def revoked(session):
+    return any(device["session_id"] == session and device["revoked_at"] for device in devices.values())
+
+
+def frame(text):
+    data = text.encode()
+    head = b"\x81"
+    if len(data) < 126:
+        head += bytes([len(data)])
+    elif len(data) < 65536:
+        head += bytes([126]) + struct.pack(">H", len(data))
+    else:
+        head += bytes([127]) + struct.pack(">Q", len(data))
+    return head + data
+
+
+def announce(change):
+    """What the database triggers do: a small note to every listener of the
+    account, never the data itself."""
+    message = json.dumps({"topic": TOPIC, "event": "broadcast", "ref": None,
+                          "payload": {"event": "change", "type": "broadcast", "payload": change}})
+    with LOCK:
+        log.append(change)
+        for connection, lock, session in list(sockets):
+            # (a removed device still listening hears this too: the right to
+            # listen is checked when the channel is joined)
+            try:
+                with lock:
+                    connection.sendall(frame(message))
+            except OSError:
+                pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, code, body=None):
+        data = b"" if body is None else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def raw(self, code, kind, data, headers=None):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Accept-Ranges", "bytes")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(length) or b"{}") if length else {}
+
+    def session(self):
+        """The session behind the request's token, or None (answer sent)."""
+        token = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+        session = tokens.get(token)
+        if session is None or sessions[session]["access"] != token:
+            self.reply(401, {"message": "JWT expired"})
+            return None
+        return session
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (ConnectionError, OSError):
+            self.close_connection = True
+
+    def route(self, method):
+        url = urlsplit(self.path)
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        path = url.path
+        if time.time() < down_until and not path.startswith("/mock/"):
+            self.body()
+            return self.reply(503, {"message": "service unavailable"})
+        if path == "/realtime/v1/websocket":
+            return self.websocket()
+        body = self.body() if method in ("POST", "PATCH") else {}
+        with LOCK:
+            self.answer(method, path, query, body)
+
+    def answer(self, method, path, query, body):
+        global shared, down_until
+        # ---- test controls ----
+        if path == "/mock/state":
+            return self.reply(200, {"sync": shared, "devices": list(devices.values()), "tabs": list(tabs.values()),
+                                    "sessions": len(sessions), "listeners": len(sockets), "log": log[-40:]})
+        if path == "/mock/seed":
+            device = str(uuid.uuid4())
+            seen = now(body.get("seen_ago", 0))
+            devices[device] = {"id": device, "name": body.get("name", "Other"), "platform": "windows", "session_id": "seed",
+                               "created_at": seen, "last_seen": seen, "revoked_at": None}
+            rev = int(time.time() * 1000)
+            tabs[device] = {"device_id": device, "data": {"v": 1, "tabs": body.get("tabs", []), "active": None}, "rev": rev, "updated_at": seen}
+            announce({"what": "devices", "device": device})
+            announce({"what": "tabs", "device": device, "rev": rev})
+            return self.reply(200, {"device": device})
+        if path == "/mock/drop":
+            for connection, _, _ in list(sockets):
+                try:
+                    # (shutdown, not close: the thread reading it still holds it)
+                    connection.shutdown(2)
+                except OSError:
+                    pass
+            sockets.clear()
+            return self.reply(200, {})
+        if path == "/mock/down":
+            down_until = time.time() + float(body.get("seconds", 5))
+            return self.reply(200, {})
+
+        # ---- a long page with a two-minute silent sound, to test "continue
+        # here": its first visitor scrolls down and moves the sound forward by
+        # script, the next ones get the page untouched ----
+        if path == "/page":
+            global visits
+            visits += 1
+            move = "" if visits > 1 else (
+                "<script>addEventListener('load',()=>setTimeout(()=>{scrollTo(0,(document.documentElement.scrollHeight-innerHeight)*0.6);"
+                "document.querySelector('audio').currentTime=42},1500))</script>")
+            page = ("<!doctype html><meta charset=utf-8><title>A long read</title><body style='font:16px sans-serif;background:#111;color:#ccc'>"
+                    "<audio controls preload=auto src=/silence.wav></audio>"
+                    + "".join(f"<p style='margin:40px'>Paragraph {n}</p>" for n in range(1, 201)) + move).encode()
+            return self.raw(200, "text/html", page)
+        if path == "/silence.wav":
+            size = 8000 * 120
+            sound = b"RIFF" + struct.pack("<I", 36 + size) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 8000, 1, 8) + b"data" + struct.pack("<I", size) + b"\x80" * size
+            span = (self.headers.get("Range") or "").removeprefix("bytes=")
+            if span:
+                first, _, last = span.partition("-")
+                first, last = int(first or 0), min(int(last) if last else len(sound) - 1, len(sound) - 1)
+                return self.raw(206, "audio/wav", sound[first:last + 1], {"Content-Range": f"bytes {first}-{last}/{len(sound)}"})
+            return self.raw(200, "audio/wav", sound)
+
+        # ---- auth ----
+        if path == "/auth/v1/settings":
+            return self.reply(200, {"external": {"google": False, "github": False, "email": False}})
+        if path == "/auth/v1/signup":
+            session = uuid.uuid4().hex[:12]
+            sessions[session] = {}
+            return self.reply(200, session_reply(session))
+        if path == "/auth/v1/token":
+            wanted = body.get("refresh_token")
+            session = next((key for key, value in sessions.items() if value.get("refresh") == wanted), None)
+            if session is None:
+                return self.reply(400, {"error_description": "Invalid Refresh Token: Refresh Token Not Found"})
+            return self.reply(200, session_reply(session))
+
+        session = self.session()
+        if session is None:
+            return None
+        if path == "/auth/v1/logout":
+            tokens.pop(sessions.pop(session).get("access"), None)
+            return self.reply(204)
+
+        # ---- functions ----
+        if path == "/rest/v1/rpc/register_device":
+            device, known = body["device"], devices.get(body["device"])
+            if known and known["revoked_at"]:
+                return self.reply(400, {"code": "P0001", "message": "device revoked"})
+            if revoked(session):
+                return self.reply(400, {"code": "P0001", "message": "device revoked"})
+            if known is None:
+                devices[device] = {"id": device, "name": body.get("device_name", ""), "platform": body.get("device_platform", ""),
+                                   "session_id": session, "created_at": now(), "last_seen": now(), "revoked_at": None}
+                announce({"what": "devices", "device": device})
+            else:
+                renamed = known["name"] != body.get("device_name", "")
+                known.update(name=body.get("device_name", ""), session_id=session, last_seen=now())
+                if renamed:
+                    announce({"what": "devices", "device": device})
+            return self.reply(204)
+        if path == "/rest/v1/rpc/revoke_device":
+            if revoked(session):
+                return self.reply(400, {"message": "device revoked"})
+            known = devices.get(body["device"])
+            if known and not known["revoked_at"]:
+                known["revoked_at"] = now()
+                gone = tabs.pop(known["id"], None)
+                # (the real service also closes the session: no more renewal)
+                # The access token already handed out stays good until its
+                # end, as on the real service: the policies are what stop it.
+                closed = sessions.get(known["session_id"])
+                if closed:
+                    closed["refresh"] = None
+                if gone:
+                    announce({"what": "tabs", "device": known["id"], "gone": True})
+                announce({"what": "devices", "device": known["id"]})
+            return self.reply(204)
+        if path == "/rest/v1/rpc/leave_device":
+            known = devices.get(body["device"])
+            if known and known["session_id"] == session:
+                del devices[known["id"]]
+                if tabs.pop(known["id"], None):
+                    announce({"what": "tabs", "device": known["id"], "gone": True})
+                announce({"what": "devices", "device": known["id"]})
+            return self.reply(204)
+        if path == "/rest/v1/rpc/delete_account":
+            shared = None
+            devices.clear()
+            tabs.clear()
+            sessions.clear()
+            tokens.clear()
+            return self.reply(204)
+
+        # (what the "not from a removed device" policies do: nothing visible)
+        hidden = revoked(session)
+
+        # ---- tables ----
+        if path == "/rest/v1/devices" and method == "GET":
+            return self.reply(200, [] if hidden else [
+                {key: device[key] for key in ("id", "name", "platform", "last_seen", "revoked_at")} for device in devices.values()])
+        if path == "/rest/v1/device_tabs":
+            only = (query.get("device_id") or "").removeprefix("eq.")
+            mine = next((device for device in devices.values() if device["session_id"] == session and not device["revoked_at"]), None)
+            if method == "GET":
+                return self.reply(200, [] if hidden else [row for row in tabs.values() if not only or row["device_id"] == only])
+            if method == "POST":
+                if mine is None or mine["id"] != body.get("device_id"):
+                    return self.reply(403, {"code": "42501", "message": "new row violates row-level security policy"})
+                rev = max(int(body["rev"]), tabs.get(mine["id"], {}).get("rev", 0))
+                tabs[mine["id"]] = {"device_id": mine["id"], "data": body["data"], "rev": rev, "updated_at": now()}
+                mine["last_seen"] = now()
+                announce({"what": "tabs", "device": mine["id"], "rev": rev})
+                return self.reply(201)
+            if method == "DELETE":
+                if mine and mine["id"] == only and tabs.pop(only, None):
+                    announce({"what": "tabs", "device": only, "gone": True})
+                return self.reply(204)
+        if path == "/rest/v1/sync":
+            if method == "GET":
+                return self.reply(200, [] if hidden or shared is None else [{"data": shared["data"], "updated_at": shared["updated_at"]}])
+            if hidden:
+                return self.reply(403, {"code": "42501", "message": "new row violates row-level security policy"})
+            if method == "POST":
+                if shared is not None:
+                    return self.reply(409, {"code": "23505", "message": "duplicate key value"})
+            elif method == "PATCH":
+                if shared is None or (query.get("updated_at") or "").removeprefix("eq.") != shared["updated_at"]:
+                    return self.reply(200, [])
+            shared = {"data": body.get("data"), "device": body.get("device"), "updated_at": now()}
+            announce({"what": "shared", "at": shared["updated_at"]})
+            return self.reply(200 if method == "PATCH" else 201, [{"updated_at": shared["updated_at"]}])
+        return self.reply(404, {"message": f"unknown: {method} {path}"})
+
+    # ---- realtime ----
+
+    def websocket(self):
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.close_connection = True
+        connection, lock, entry = self.connection, threading.Lock(), None
+
+        def send(message):
+            with lock:
+                connection.sendall(frame(json.dumps(message)))
+
+        try:
+            while True:
+                head = self.rfile.read(2)
+                if len(head) < 2:
+                    break
+                opcode, length = head[0] & 0x0F, head[1] & 0x7F
+                if length == 126:
+                    length = struct.unpack(">H", self.rfile.read(2))[0]
+                elif length == 127:
+                    length = struct.unpack(">Q", self.rfile.read(8))[0]
+                mask = self.rfile.read(4) if head[1] & 0x80 else b"\0\0\0\0"
+                data = bytes(byte ^ mask[index % 4] for index, byte in enumerate(self.rfile.read(length)))
+                if opcode == 8:
+                    break
+                if opcode == 9:
+                    with lock:
+                        connection.sendall(b"\x8a" + bytes([len(data)]) + data)
+                    continue
+                if opcode != 1:
+                    continue
+                message = json.loads(data)
+                event, topic, ref = message.get("event"), message.get("topic"), message.get("ref")
+                if event == "heartbeat":
+                    send({"topic": "phoenix", "event": "phx_reply", "payload": {"status": "ok", "response": {}}, "ref": ref})
+                elif event == "phx_join":
+                    with LOCK:
+                        session = tokens.get(message["payload"].get("access_token"))
+                        allowed = topic == TOPIC and session is not None and not revoked(session) and message["payload"]["config"].get("private")
+                        if allowed:
+                            entry = (connection, lock, session)
+                            sockets.append(entry)
+                    if allowed:
+                        send({"topic": topic, "event": "phx_reply", "payload": {"status": "ok", "response": {"postgres_changes": []}}, "ref": ref})
+                    else:
+                        send({"topic": topic, "event": "phx_reply", "ref": ref,
+                              "payload": {"status": "error", "response": {"reason": "Unauthorized: You do not have permissions to read from this Channel topic"}}})
+                elif event == "access_token":
+                    with LOCK:
+                        session = tokens.get(message["payload"].get("access_token"))
+                        if entry in sockets and session is not None:
+                            sockets.remove(entry)
+                            entry = (connection, lock, session)
+                            sockets.append(entry)
+        except (OSError, ValueError):
+            pass
+        finally:
+            with LOCK:
+                if entry in sockets:
+                    sockets.remove(entry)
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def do_PATCH(self):
+        self.route("PATCH")
+
+    def do_DELETE(self):
+        self.route("DELETE")
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    print(f"sync mock on http://127.0.0.1:{port}", flush=True)
+    server.serve_forever()
