@@ -1670,7 +1670,12 @@ impl Browser {
             Event::Url { id, url } => {
                 if let Some(tab) = self.tab_mut(id) {
                     if tab.url != url {
+                        // (une autre page : ce qu'on avait écrit dans l'ancienne n'est plus là)
+                        let moved = crate::sync::model::page_key(&tab.url) != crate::sync::model::page_key(&url);
                         tab.url = url.clone();
+                        if moved {
+                            self.docs.dirty.remove(&id);
+                        }
                         if !self.private && self.docs_visit_counts(id, &url) {
                             self.history.record(&url, "", true);
                         }
