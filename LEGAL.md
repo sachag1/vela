@@ -28,8 +28,10 @@ and the few requests it makes on its own, are described in
 [PRIVACY.md](PRIVACY.md). The author receives nothing about your browsing.
 
 An account is optional. If you create one, the names of your spaces, your
-pinned tabs and a few settings are kept on a sync service hosted in the
-European Union so that your other computers can show them; PRIVACY.md lists
+open and pinned tabs, history, bookmarks, extensions and settings are kept on
+a sync service hosted in the European Union so that your other computers can
+show them (each type can be turned off; passwords, cookies and page content
+are never sent); PRIVACY.md lists
 exactly what, and how to erase it. The account is offered free of charge,
 without any commitment of availability: it may be interrupted, limited or
 closed, and an account used to abuse the service may be removed.

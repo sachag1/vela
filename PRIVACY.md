@@ -61,29 +61,41 @@ you change them. You never have to: Vela works the same without it.
 
 - the names of your spaces;
 - the address and title of your Essentials and pinned tabs;
-- six settings: theme, glass, search engine, suggestions, assistant, ad
-  blocking level;
+- nine settings: theme, glass, search engine, suggestions, assistant, ad
+  blocking level, language, strict tracking protection, sleeping tabs;
 - the name of the computer that made the last change, and its date;
-- for each tab open in an ordinary window: its address, its title, the space
-  it is in, how far down the page you scrolled (a number between 0 and 1) and,
-  if it plays a video or a sound, the second it has reached. This is what lets
-  another of your devices list these tabs and reopen one where you left it. It
-  is replaced every time your tabs change and erased when you sign out, remove
-  the device or turn "Open tabs" off;
+- your open tabs: for each tab open in an ordinary window, its address, its
+  title and the space it is in, in one list shared by all your computers, so
+  that the sidebar shows the same tabs everywhere. A tab is removed from the
+  list only when you close it on one of your computers;
+- for each tab open on this computer, as a separate record per device: how far
+  down the page you scrolled (a number between 0 and 1) and, if it plays a
+  video or a sound, the second it has reached. This is what lets another of
+  your devices reopen a tab where you left it. It is replaced every time your
+  tabs change and erased when you sign out, remove the device or turn "Open
+  tabs" off;
+- your history: the address, title, number of visits and date of last visit of
+  the 5000 most recent pages, sent every 30 seconds or so. "Clear history"
+  clears it on the service too;
+- your bookmarks (address and title);
+- the Chrome Web Store extensions you installed (their identifier and name),
+  never their files or their data;
 - for each computer signed in to the account: the name you see in Settings ›
   Devices (the Windows computer name unless you change it), a random
   identifier, and the date it was last seen.
 
 Settings › Devices decides what this computer sends and receives: live sync
-as a whole, and spaces, pinned tabs and open tabs separately. A type turned
+as a whole, and open tabs, pinned tabs, spaces, history, bookmarks,
+extensions and settings separately. Everything is on by default. A type turned
 off is neither sent nor received. The same screen lists your devices and lets
 you remove one: its open tabs are erased from the service, its session is
 closed, and it is signed out.
 
 **What is never sent:** the content of pages, what you type in them, your
-history, your bookmarks, your cookies and site data, your saved passwords,
-site icons, and anything from a private window: a private window has no
-account and syncs nothing.
+cookies and site data, your saved passwords, your downloads list, site icons,
+and anything from a private window: a private window has no account and syncs
+nothing. Your history, bookmarks and extensions are sent only while their
+switch in Settings › Devices is on.
 
 **How changes travel.** Each signed-in Vela keeps one connection open to the
 service. When something changes on your account, the service sends on it a
@@ -107,8 +119,8 @@ read it. It is not used for anything but syncing, and is never sold or shared.
 
 **How long, and how to erase it.** Until you delete it. Settings › Account ›
 Delete erases the account and everything it holds on the service at once
-(spaces, pinned tabs, settings, open tabs, devices); nothing is erased on your
-computer. Signing out removes the session from this computer and erases this
+(spaces, pinned tabs, settings, open tabs, history, bookmarks, extensions,
+devices); nothing is erased on your computer. Signing out removes the session from this computer and erases this
 computer's open tabs and its entry in the list of devices. A device you remove
 stays in the service's records for 30 days, marked as removed, so that it
 cannot come back by itself; then it is erased. To ask anything about your data, or to exercise your rights over it,

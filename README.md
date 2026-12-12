@@ -71,12 +71,13 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   page where you confirm. Links from other apps then open in the Vela window
   you already have.
 - **An optional account** that keeps your computers in step as you go: spaces,
-  pinned tabs and settings are the same everywhere within a second or two, and
-  the tabs open on your other devices are listed in Settings › Devices and in
-  the command bar. Reopening one brings you back to the same place in the
-  page, and in the video when the site allows it. Each kind of data can be
-  turned off, devices can be renamed or removed, and private windows never
-  sync. Vela works the same without an account.
+  pinned tabs, open tabs, history, bookmarks, extensions and settings are the
+  same everywhere within a second or two. The tabs open on your other devices
+  also show in Settings › Devices and in the command bar, and reopening one
+  brings you back to the same place in the page, and in the video when the
+  site allows it. Each kind of data can be turned off, devices can be renamed
+  or removed, and private windows never sync. Passwords, cookies and page
+  content are never sent, and the data is not end-to-end encrypted. Vela works the same without an account.
 - **Updates**: when a newer release exists, a button appears at the bottom of
   the sidebar. Nothing is downloaded until you click it, and the download is
   checked against its SHA-256 before it replaces anything.
