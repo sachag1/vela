@@ -1,0 +1,251 @@
+//! Les nouveautés de chaque version, gardées dans le programme, et la règle
+//! qui décide quand les montrer : une fois, au premier lancement normal après
+//! une mise à jour.
+//!
+//! Les notes sont écrites à la main, version par version, la plus récente en
+//! premier. Une version sans notes ne montre rien (un test échoue tant que la
+//! version du programme n'a pas les siennes).
+
+use crate::update::newer;
+
+/// Ce qu'un bouton de note peut faire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Ouvrir Réglages > Appareils.
+    Devices,
+}
+
+/// Une nouveauté : un début en gras, une phrase, et au besoin un bouton.
+/// Chaque texte existe en français puis en anglais.
+pub struct Note {
+    pub lead: (&'static str, &'static str),
+    pub text: (&'static str, &'static str),
+    /// Le bouton : ce qu'il fait, son libellé en français et en anglais.
+    pub action: Option<(Action, &'static str, &'static str)>,
+}
+
+pub struct Release {
+    pub version: &'static str,
+    pub notes: &'static [Note],
+}
+
+/// Les versions qui ont des notes, la plus récente en premier.
+pub static RELEASES: [Release; 2] = [
+    Release {
+        version: "0.8.0",
+        notes: &[
+            Note {
+                lead: ("Vos onglets ouverts, partout.", "Your open tabs, everywhere."),
+                text: (
+                    "La barre latérale montre les mêmes onglets sur tous vos PC, en direct. Fermez-en un ici, il se ferme là-bas.",
+                    "The sidebar now shows the same tabs on all your PCs, live. Close one here, it closes there.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Tout le reste suit aussi.", "Everything else follows too."),
+                text: (
+                    "L'historique, les favoris, les extensions et les réglages se synchronisent quand vous êtes connecté. Les mots de passe et les cookies ne quittent jamais ce PC.",
+                    "History, bookmarks, extensions and settings sync when you are signed in. Passwords and cookies never leave this PC.",
+                ),
+                action: Some((Action::Devices, "Choisir ce qui est synchronisé", "Choose what is synced")),
+            },
+            Note {
+                lead: ("Les nouveautés, ici même.", "What's new, right here."),
+                text: (
+                    "Après chaque mise à jour, cette fenêtre vous dit ce qui a changé.",
+                    "After each update, this window tells you what changed.",
+                ),
+                action: None,
+            },
+        ],
+    },
+    Release {
+        version: "0.7.0",
+        notes: &[
+            Note {
+                lead: ("Aperçu flottant.", "Glance."),
+                text: (
+                    "Un lien qui s'ouvre dans un nouvel onglet flotte maintenant au-dessus de la page, qui reste floue derrière : ouvrez-le en onglet, gardez-le derrière ou fermez-le.",
+                    "A link that opens a new tab now floats over the current page, blurred behind it: open it as a tab, keep it behind, or close it.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Panneau des téléchargements.", "Downloads panel."),
+                text: (
+                    "Ctrl+J ouvre un panneau avec la progression, la pause, la reprise, l'annulation et l'accès au dossier.",
+                    "Ctrl+J opens a panel with progress, pause, resume, cancel, open and show in folder.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Synchronisation en direct.", "Live sync across devices."),
+                text: (
+                    "Onglets ouverts, onglets épinglés et espaces vous suivent d'un PC à l'autre en temps réel, avec la position de défilement et le moment de la vidéo.",
+                    "Open tabs, pinned tabs and spaces follow you between your PCs in real time, with scroll position and video time.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Du mouvement.", "Motion."),
+                text: (
+                    "La barre latérale, la barre de commande et les panneaux bougent par de courtes animations discrètes, qui suivent le réglage Windows de réduction des animations.",
+                    "The sidebar, command bar and panels move with short, quiet animations that follow Windows' reduce animations setting.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Sécurité.", "Security."),
+                text: (
+                    "Les mises à jour ne s'installent qu'avec la signature de Vela, la protection contre le pistage est active et chaque adresse est vérifiée avant de s'ouvrir.",
+                    "Updates install only with Vela's own signature, tracking prevention is on, and addresses are checked before they open.",
+                ),
+                action: None,
+            },
+        ],
+    },
+];
+
+/// Ce que Vela doit faire de ces notes à ce lancement.
+pub enum Verdict {
+    /// Les montrer (la plus récente en premier), puis noter la version.
+    Show(Vec<&'static Release>),
+    /// Rien à montrer, mais noter la version (première installation, version
+    /// sans notes).
+    Record,
+    /// Rien du tout (même version, ou une plus ancienne).
+    Nothing,
+}
+
+fn same(a: &str, b: &str) -> bool {
+    !newer(a, b) && !newer(b, a)
+}
+
+/// Les notes de cette version exactement, s'il y en a.
+pub fn release_for(version: &str) -> Option<&'static Release> {
+    RELEASES.iter().find(|release| same(release.version, version))
+}
+
+/// Les versions qui ont des notes, plus récentes que `last` et au plus égales
+/// à `current`, la plus récente en premier.
+pub fn between(last: &str, current: &str) -> Vec<&'static Release> {
+    RELEASES
+        .iter()
+        .filter(|release| newer(release.version, last) && !newer(release.version, current))
+        .collect()
+}
+
+/// La décision. `last` est la version notée au dernier affichage (rien si le
+/// réglage manque) ; `existing` dit si ce profil existait avant ce lancement.
+pub fn decide(last: Option<&str>, current: &str, existing: bool) -> Verdict {
+    let shown = |releases: Vec<&'static Release>| {
+        if releases.is_empty() {
+            Verdict::Record
+        } else {
+            Verdict::Show(releases)
+        }
+    };
+    match last {
+        // Pas de réglage : un profil qui existait déjà vient de mettre à
+        // jour ; une première installation n'a rien à apprendre.
+        None if existing => shown(release_for(current).into_iter().collect()),
+        None => Verdict::Record,
+        // Même version, ou retour en arrière : jamais.
+        Some(last) if !newer(current, last) => Verdict::Nothing,
+        Some(last) => shown(between(last, current)),
+    }
+}
+
+/// « 0.8.0 » s'écrit « 0.8 » dans un titre ; « 0.8.1 » reste tel quel.
+pub fn short(version: &str) -> &str {
+    version.strip_suffix(".0").unwrap_or(version)
+}
+
+/// La page des notes complètes de cette version, sur GitHub.
+pub fn release_url(version: &str) -> String {
+    format!("https://github.com/sachag1/vela/releases/tag/v{}", version.trim_start_matches('v'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn versions(verdict: Verdict) -> Option<Vec<&'static str>> {
+        match verdict {
+            Verdict::Show(releases) => Some(releases.iter().map(|release| release.version).collect()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn current_version_has_notes() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(release_for(version).is_some(), "pas de notes pour Vela {version} (app/src/whats_new.rs)");
+    }
+
+    #[test]
+    fn notes_are_well_formed() {
+        for pair in RELEASES.windows(2) {
+            assert!(newer(pair[0].version, pair[1].version), "les versions doivent aller de la plus récente à la plus ancienne");
+        }
+        for release in &RELEASES {
+            assert!((3..=6).contains(&release.notes.len()), "{} : 3 à 6 notes", release.version);
+            for note in release.notes {
+                let texts = [note.lead.0, note.lead.1, note.text.0, note.text.1];
+                for text in texts {
+                    assert!(!text.trim().is_empty());
+                    assert!(!text.contains('\u{2014}'), "pas de tiret cadratin : {text}");
+                }
+                if let Some((_, french, english)) = note.action {
+                    assert!(!french.is_empty() && !english.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_setting_existing_profile_shows_current() {
+        assert_eq!(versions(decide(None, "0.8.0", true)), Some(vec!["0.8.0"]));
+    }
+
+    #[test]
+    fn missing_setting_fresh_install_only_records() {
+        assert!(matches!(decide(None, "0.8.0", false), Verdict::Record));
+    }
+
+    #[test]
+    fn same_version_shows_nothing() {
+        assert!(matches!(decide(Some("0.8.0"), "0.8.0", true), Verdict::Nothing));
+    }
+
+    #[test]
+    fn older_version_shows_current() {
+        assert_eq!(versions(decide(Some("0.7.0"), "0.8.0", true)), Some(vec!["0.8.0"]));
+    }
+
+    #[test]
+    fn skipped_versions_show_all_newest_first() {
+        assert_eq!(versions(decide(Some("0.6.0"), "0.8.0", true)), Some(vec!["0.8.0", "0.7.0"]));
+    }
+
+    #[test]
+    fn downgrade_shows_nothing() {
+        assert!(matches!(decide(Some("0.8.0"), "0.7.0", true), Verdict::Nothing));
+    }
+
+    #[test]
+    fn version_without_notes_only_records() {
+        // (une version plus récente que toutes les notes : on ne montre pas les anciennes)
+        assert!(matches!(decide(None, "0.9.0", true), Verdict::Record));
+        assert!(matches!(decide(Some("0.8.0"), "0.8.1", true), Verdict::Record));
+        assert_eq!(versions(decide(Some("0.7.0"), "0.8.1", true)), Some(vec!["0.8.0"]));
+    }
+
+    #[test]
+    fn titles_and_links() {
+        assert_eq!(short("0.8.0"), "0.8");
+        assert_eq!(short("0.8.1"), "0.8.1");
+        assert_eq!(release_url("0.8.0"), "https://github.com/sachag1/vela/releases/tag/v0.8.0");
+    }
+}
