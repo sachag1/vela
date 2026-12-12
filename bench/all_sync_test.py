@@ -428,7 +428,14 @@ try:
     select_url(a, P_OUT)
     a.act("address", f"type:{P_REMOTE}", "enter")
     b.until("B navigated its tab while signed out", lambda s: P_LOCAL in s["urls"])
-    time.sleep(3)
+    # (A sends its change after a quiet moment of 1 s, or 5 s at most, then a
+    # read: about 6 s. B signs in once the account has it, so that both
+    # changes are really made before the sign-in, not at the same instant)
+    begun = time.monotonic()
+    while P_REMOTE not in stored_urls() and time.monotonic() - begun < 30:
+        guard()
+        time.sleep(0.2)
+    check("A's change reached the account while B was signed out", P_REMOTE in stored_urls(), stored_urls())
     b.act("sign-in-test")
     b.until("signed in again: B keeps what it had", lambda s: P_LOCAL in s["urls"] and len(s["tabs"]) >= tabs_before, 60)
     # (the tab A looks at is never moved by sync: each side may keep its own
