@@ -10,6 +10,8 @@
 mod account_view;
 mod downloads_view;
 mod devices_view;
+mod history_view;
+mod open_view;
 mod extensions_view;
 mod glance;
 mod motion;
@@ -211,6 +213,9 @@ pub struct Tab {
     loading: bool,
     can_back: bool,
     can_forward: bool,
+    /// Son identité d'un ordinateur à l'autre (voir `sync/open.rs`) : vide
+    /// tant qu'elle n'a pas été tirée.
+    uid: String,
 }
 
 /// Ce que joue la page source du lecteur de la barre latérale.
@@ -420,6 +425,9 @@ pub struct Browser {
     downloads: downloads_view::DownloadsState,
     /// La synchronisation en direct entre les appareils du compte.
     live: devices_view::LiveState,
+    /// Ce qui est partagé avec le compte en dehors des espaces : onglets
+    /// ouverts, favoris, extensions, historique.
+    docs: open_view::DocsState,
     /// Les adresses que Windows demande d'ouvrir (un lien cliqué ailleurs).
     urls: std::sync::mpsc::Receiver<String>,
     /// Vela est-il le navigateur par défaut de Windows ?
@@ -602,6 +610,7 @@ impl Browser {
                 loading: false,
                 can_back: false,
                 can_forward: false,
+                uid: tab.uid,
             })
             .collect();
         // (une fenêtre privée a ses propres actions, sinon elle rejouerait celles de l'autre)
@@ -621,6 +630,7 @@ impl Browser {
             engine,
             account,
             live: devices_view::LiveState::new(private, cx),
+            docs: open_view::DocsState::default(),
             urls,
             is_default: default_browser::is_default(),
             framed: Rc::default(),
@@ -753,6 +763,7 @@ impl Browser {
                 loading: false,
                 can_back: false,
                 can_forward: false,
+                uid: String::new(),
             });
             added += 1;
         }
@@ -865,6 +876,7 @@ impl Browser {
                     url: tab.url.clone(),
                     home: tab.home.clone(),
                     icon: tab.icon_file.clone(),
+                    uid: tab.uid.clone(),
                 })
                 .collect(),
             active: self.active,
@@ -895,6 +907,7 @@ impl Browser {
         self.active = Some(id);
         self.last_active.insert(self.space_id(), id);
         if !was_loaded {
+            self.docs_page_created(id, &url);
             self.engine.send(Cmd::Create { id, url });
         }
         self.engine.send(Cmd::Show { id: Some(id) });
@@ -924,6 +937,7 @@ impl Browser {
             loading: true,
             can_back: false,
             can_forward: false,
+            uid: String::new(),
         });
         self.select(id, window, cx);
         id
@@ -967,6 +981,7 @@ impl Browser {
                 loading: true,
                 can_back: false,
                 can_forward: false,
+                uid: String::new(),
             },
         );
         self.last_background = self.active.map(|active| (active, id));
@@ -1659,6 +1674,7 @@ impl Browser {
                         if !self.private {
                             self.history.record(&url, "", true);
                         }
+                        self.docs_url_changed(id);
                         self.dirty = true;
                     }
                 }
@@ -1900,6 +1916,7 @@ impl Browser {
         }
         self.account_tick(cx);
         self.live_tick(cx);
+        self.docs_tick(cx);
         self.extensions_tick(cx);
         self.downloads_tick(cx);
 
@@ -1921,6 +1938,17 @@ impl Browser {
             }
         }
 
+        // Essais : le fichier `VELA_DEV_FEED` donne d'autres actions (une par
+        // ligne) pendant que l'application tourne ; il est vidé à la lecture.
+        if self.ticks >= 95
+            && self.ticks % 30 == 15
+            && let Some(feed) = dev::var("VELA_DEV_FEED")
+            && let Ok(text) = std::fs::read_to_string(&feed)
+            && !text.is_empty()
+        {
+            let _ = std::fs::write(&feed, "");
+            self.dev_actions.extend(text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string));
+        }
         // Essais : `VELA_DEV_ACTIONS=peek;bar;type:you` joue ces actions,
         // une toutes les demi-secondes, à partir de 1,5 s.
         if !self.dev_actions.is_empty() && self.ticks >= 95 && self.ticks % 30 == 0 {
@@ -1969,6 +1997,7 @@ impl Browser {
                     });
                 }
                 "live" => self.live_dev_action(argument, window, cx),
+                "docs" => self.docs_dev_action(argument, window, cx),
                 "theme" => {
                     self.settings.theme = argument.to_string();
                     settings::set_theme(argument);

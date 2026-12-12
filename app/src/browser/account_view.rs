@@ -77,8 +77,9 @@ impl AccountState {
 impl Browser {
     // ---------- synchronisation ----------
 
-    /// Ce qui se partage entre les ordinateurs d'un compte. Ni les onglets
-    /// ordinaires, ni l'historique : seulement ce qu'on a choisi de garder.
+    /// Ce qui se partage dans le document principal du compte : espaces,
+    /// épinglés, réglages. Les onglets ouverts, l'historique, les favoris et
+    /// les extensions ont leurs propres documents (`open_view`, `history_view`).
     fn sync_document(&self) -> Value {
         // Un type de données coupé dans « Appareils » n'est pas envoyé : on
         // redit pour lui ce que le compte contenait déjà.
@@ -114,6 +115,9 @@ impl Browser {
                 "suggestions": self.settings.suggestions,
                 "assistant": self.settings.assistant,
                 "blocker_level": self.settings.blocker_level,
+                "language": self.settings.language.clone().unwrap_or_default(),
+                "strict_tracking": self.settings.strict_tracking,
+                "sleep_tabs": self.settings.sleep_tabs,
             },
         })
     }
@@ -169,6 +173,16 @@ impl Browser {
                     tab
                 }
                 None => {
+                    // Un onglet ordinaire d'ici, à la même adresse et dans le même
+                    // espace, devient l'onglet épinglé : sa page reste.
+                    if let Some(index) = old.iter().position(|tab| tab.kind == Kind::Normal && tab.space == space && tab.url == url) {
+                        let mut tab = old.remove(index);
+                        tab.kind = kind;
+                        tab.home = url.to_string();
+                        tab.title = title;
+                        tabs.push(tab);
+                        continue;
+                    }
                     let id = self.next_id;
                     self.next_id += 1;
                     Tab {
@@ -184,6 +198,7 @@ impl Browser {
                         loading: false,
                         can_back: false,
                         can_forward: false,
+                        uid: String::new(),
                     }
                 }
             };
@@ -224,6 +239,15 @@ impl Browser {
         if let Some(level) = values["blocker_level"].as_u64().filter(|level| *level != u64::from(self.settings.blocker_level)) {
             self.settings.blocker_level = level.clamp(2, 3) as u8;
             self.configure_blocker();
+        }
+        if let Some(language) = values["language"].as_str() {
+            self.settings.language = Some(language.to_string()).filter(|language| !language.is_empty());
+        }
+        if let Some(strict) = values["strict_tracking"].as_bool() {
+            self.settings.strict_tracking = strict;
+        }
+        if let Some(sleep) = values["sleep_tabs"].as_bool() {
+            self.settings.sleep_tabs = sleep;
         }
         self.settings.save();
         self.save();
@@ -332,6 +356,12 @@ impl Browser {
         if self.ticks >= self.account.next_pull || changed_here {
             self.sync_now(false, cx);
         }
+    }
+
+    /// Les espaces, épinglés et réglages du compte sont-ils en cours de
+    /// synchronisation (ou à synchroniser tout de suite) ?
+    pub(super) fn sync_busy(&self) -> bool {
+        self.account.syncing || self.account.asked
     }
 
     /// Synchroniser le compte dès que possible : la synchronisation en
@@ -480,6 +510,7 @@ impl Browser {
         // Oublié tout de suite ici ; la session est fermée sur le service
         // en tâche de fond.
         Account::forget();
+        self.docs_forget();
         let device = (!self.private).then(|| self.device_id());
         cx.background_spawn(async move { account.sign_out(device.as_deref()) }).detach();
         self.say(t("Déconnecté", "Signed out"));
@@ -500,6 +531,7 @@ impl Browser {
                 match result {
                     Ok(()) => {
                         this.account.account = None;
+                        this.docs_forget();
                         this.say(t("Compte supprimé", "Account deleted"));
                     }
                     Err(error) => this.say(format!("{} : {error}", t("Suppression impossible", "Could not delete"))),
@@ -585,8 +617,8 @@ impl Browser {
 
     pub(super) fn account_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let what = t(
-            "Vos espaces, vos Essentials, vos onglets épinglés et vos réglages. Jamais l'historique, les cookies ni les mots de passe : ils restent sur cet ordinateur.",
-            "Your spaces, Essentials, pinned tabs and settings. Never history, cookies or passwords: those stay on this computer.",
+            "Vos espaces, onglets ouverts et épinglés, historique, favoris, extensions et réglages, chiffrés en transit mais pas de bout en bout. Jamais les mots de passe, les cookies ni le contenu des pages. Chaque type se coupe dans Appareils.",
+            "Your spaces, open and pinned tabs, history, bookmarks, extensions and settings, encrypted in transit but not end-to-end. Never passwords, cookies or page content. Each type can be turned off in Devices.",
         );
         let privacy = |this: &Self, cx: &mut Context<Self>| {
             this.pill("account-privacy", t("Confidentialité", "Privacy"), false, cx, |this, window, cx| {
@@ -702,8 +734,8 @@ impl Browser {
         rows.push(Self::setting(
             t("Facultatif", "Optional"),
             t(
-                "Vela fonctionne sans compte : sans connexion, rien ne quitte cet ordinateur. Avec un compte, seuls vos espaces, vos onglets épinglés et vos réglages sont envoyés ; jamais l'historique, les cookies ni les mots de passe.",
-                "Vela works without an account: unless you sign in, nothing leaves this computer. With an account, only your spaces, pinned tabs and settings are sent; never history, cookies or passwords.",
+                "Vela fonctionne sans compte : sans connexion, rien ne quitte cet ordinateur. Avec un compte, vos onglets, votre historique, vos favoris, vos extensions et vos réglages sont envoyés, chiffrés en transit mais pas de bout en bout, et chaque type se coupe dans Appareils ; jamais les mots de passe, les cookies ni le contenu des pages.",
+                "Vela works without an account: unless you sign in, nothing leaves this computer. With an account, your tabs, history, bookmarks, extensions and settings are sent, encrypted in transit but not end-to-end, and each type can be turned off in Devices; never passwords, cookies or page content.",
             ),
             vec![privacy(self, cx)],
         ));

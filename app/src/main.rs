@@ -57,15 +57,6 @@ pub fn engine_arguments() -> Vec<String> {
 }
 
 fn main() {
-    // Un journal par lancement, dans les données : ce qui s'est passé au
-    // démarrage (moteur, extensions) s'y lit après coup.
-    if std::env::var_os("VELA_TRACE").is_none() {
-        let log = store::data_dir().join("vela.log");
-        let _ = std::fs::create_dir_all(store::data_dir());
-        let _ = std::fs::write(&log, "");
-        // (au tout début de `main`, avant qu'aucun autre fil n'existe)
-        unsafe { std::env::set_var("VELA_TRACE", &log) };
-    }
     // Relancé par une mise à jour : laisser l'ancienne version finir, elle
     // tient encore le profil.
     if let Some(pid) = std::env::var("VELA_WAIT_PID").ok().and_then(|pid| pid.parse::<u32>().ok()) {
@@ -80,8 +71,6 @@ fn main() {
             }
         }
     }
-    mark(&format!("main (Vela {})", update::current()));
-
     // Une seule instance par dossier de données : deux Vela sur le même
     // profil s'écraseraient l'un l'autre leur session. Un second lancement
     // donne son adresse (un lien ouvert depuis Windows) au premier.
@@ -91,6 +80,18 @@ fn main() {
         instance::forward(launch.as_deref());
         return;
     };
+    // Un journal par lancement, dans les données : ce qui s'est passé au
+    // démarrage (moteur, extensions) s'y lit après coup. Vidé seulement une
+    // fois l'instance acquise : un second lancement ne doit pas effacer le
+    // journal de celle qui tourne.
+    if std::env::var_os("VELA_TRACE").is_none() {
+        let log = store::data_dir().join("vela.log");
+        let _ = std::fs::create_dir_all(store::data_dir());
+        let _ = std::fs::write(&log, "");
+        // (avant l'écouteur d'instance, donc avant tout autre fil)
+        unsafe { std::env::set_var("VELA_TRACE", &log) };
+    }
+    mark(&format!("main (Vela {})", update::current()));
     let urls = instance::listen(launch);
     default_browser::refresh();
     let settings = settings::Settings::load();

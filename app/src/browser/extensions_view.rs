@@ -17,7 +17,7 @@ pub(super) struct ExtensionsState {
     input: Entity<TextInput>,
     /// Ce qu'il y a dans le dossier des extensions, relu pendant que la
     /// section est ouverte (`None` tant qu'elle ne l'a pas été).
-    installed: Option<Vec<Installed>>,
+    pub(super) installed: Option<Vec<Installed>>,
     /// Une installation est en cours.
     installing: bool,
     /// Pourquoi la dernière installation n'a pas abouti : reste à l'écran.
@@ -118,6 +118,13 @@ impl Browser {
     /// Retire du moteur, puis le dossier, puis relit : sans le dossier, le
     /// moteur la rechargerait au prochain démarrage.
     pub(super) fn remove_extension(&mut self, folder: &str) {
+        // (retirée par l'utilisateur : le compte le saura)
+        self.docs_extension_removed(folder);
+        self.drop_extension(folder);
+    }
+
+    /// Le retrait lui-même, sans le dire au compte (il vient peut-être de lui).
+    pub(super) fn drop_extension(&mut self, folder: &str) {
         if let Some(state) = self.extensions.iter().find(|state| state.id == folder).cloned().or_else(|| {
             let name = extensions::list().into_iter().find(|extension| extension.folder == folder)?.name;
             self.extensions.iter().find(|state| state.name == name).cloned()

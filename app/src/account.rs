@@ -4,7 +4,9 @@
 //!
 //! Le service est un projet Supabase ; tout son côté serveur tient dans
 //! `backend/schema.sql`. Une ligne par compte, que seul ce compte peut lire.
-//! L'historique, les cookies et les mots de passe ne sont jamais envoyés.
+//! Les mots de passe, les cookies et le contenu des pages ne sont jamais
+//! envoyés ; le reste (onglets, historique, favoris, extensions, réglages)
+//! l'est, chiffré en transit, et chaque type peut être coupé.
 //!
 //! Tout ce qui parle au réseau ici est bloquant : à appeler hors du fil de
 //! l'interface.
@@ -587,6 +589,16 @@ mod tests {
         let remote = document(&["s"], &[("pinned", "s", "a"), ("pinned", "s", "b"), ("pinned", "s", "d")], "noir");
         let merged = merge(Some(&base), &local, &remote);
         assert_eq!(merged, document(&["s"], &[("pinned", "s", "a"), ("pinned", "s", "d"), ("pinned", "s", "c")], "noir"));
+    }
+
+    #[test]
+    fn settings_this_version_does_not_know_survive_the_merge() {
+        let base = document(&["s"], &[], "graphite");
+        let local = document(&["s"], &[], "graphite");
+        let mut remote = document(&["s"], &[], "graphite");
+        remote["settings"]["from_a_newer_vela"] = json!("keep me");
+        let merged = merge(Some(&base), &local, &remote);
+        assert_eq!(merged["settings"]["from_a_newer_vela"], "keep me");
     }
 
     #[test]

@@ -111,7 +111,7 @@ impl Browser {
             .into_any_element()
     }
 
-    fn on_off(&self, id: &'static str, on: bool, cx: &mut Context<Self>, set: impl Fn(&mut Self, bool) + 'static + Copy) -> Vec<AnyElement> {
+    pub(super) fn on_off(&self, id: &'static str, on: bool, cx: &mut Context<Self>, set: impl Fn(&mut Self, bool) + 'static + Copy) -> Vec<AnyElement> {
         vec![
             self.pill((id, 1usize), t("Activé", "On"), on, cx, move |this, _, _| set(this, true)),
             self.pill((id, 0usize), t("Désactivé", "Off"), !on, cx, move |this, _, _| set(this, false)),
@@ -385,7 +385,7 @@ impl Browser {
                         t("Historique", "History"),
                         t("Les adresses visitées, gardées sur cet ordinateur pour compléter ce que vous tapez.", "Visited addresses, kept on this computer to complete what you type."),
                         vec![self.pill("clear-history", t("Effacer", "Clear"), false, cx, |this, _, _| {
-                            this.history.clear();
+                            this.clear_history();
                             this.say(t("Historique effacé", "History cleared"));
                         })],
                     ),

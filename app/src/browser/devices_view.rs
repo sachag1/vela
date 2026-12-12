@@ -59,6 +59,14 @@ impl LiveState {
     }
 }
 
+impl LiveState {
+    /// Un onglet retiré d'ici : sa position et sa reprise ne servent plus.
+    pub fn forget(&mut self, id: TabId) {
+        self.positions.remove(&id);
+        self.resume.remove(&id);
+    }
+}
+
 /// « 12:34 » ou « 1:02:03 ».
 fn clock(seconds: f64) -> String {
     let seconds = seconds as u64;
@@ -134,17 +142,20 @@ impl Browser {
                 sync::Event::Revoked => {
                     Account::forget();
                     self.account.account = None;
+                    self.docs_forget();
                     self.live.live.reset_device();
                     self.say(t("Cet appareil a été retiré du compte", "This device was removed from the account"));
                 }
                 sync::Event::Expired => {
                     if self.account.account.take().is_some() {
                         Account::forget();
+                        self.docs_forget();
                         self.say(t("Session expirée : reconnectez-vous", "Session expired: please sign in again"));
                     }
                 }
                 sync::Event::Failed(error) => self.say(format!("{} : {error}", t("Impossible", "Failed"))),
                 sync::Event::Status(_) | sync::Event::Devices(_) | sync::Event::Tabs(_) => {}
+                other => self.docs_event(other),
             }
         }
         if changed {
@@ -294,6 +305,17 @@ impl Browser {
                 self.live.live.prefs.enabled = argument == "on";
                 self.live.live.configure();
             }
+            "history-off" => self.set_kinds(|kinds| kinds.history = false),
+            "history-on" => self.set_kinds(|kinds| kinds.history = true),
+            "bookmarks-off" => self.set_kinds(|kinds| kinds.bookmarks = false),
+            "bookmarks-on" => self.set_kinds(|kinds| kinds.bookmarks = true),
+            "extensions-off" => self.set_kinds(|kinds| kinds.extensions = false),
+            "extensions-on" => self.set_kinds(|kinds| kinds.extensions = true),
+            "settings-off" => self.set_kinds(|kinds| kinds.settings = false),
+            "settings-on" => self.set_kinds(|kinds| kinds.settings = true),
+            "pinned-on" => self.set_kinds(|kinds| kinds.pinned = true),
+            "spaces-on" => self.set_kinds(|kinds| kinds.spaces = true),
+            "clear-history" => self.clear_history(),
             "tabs-off" => self.set_kinds(|kinds| kinds.tabs = false),
             "tabs-on" => self.set_kinds(|kinds| kinds.tabs = true),
             "spaces-off" => self.set_kinds(|kinds| kinds.spaces = false),
@@ -504,17 +526,35 @@ impl Browser {
             Self::setting(
                 t("Ce qui est partagé", "What is shared"),
                 t(
-                    "Un type éteint n'est ni envoyé ni reçu sur cet appareil. Pour un onglet ouvert : son adresse, son titre, la hauteur de défilement et l'instant de la vidéo. Jamais le contenu des pages, ni rien d'une fenêtre privée.",
-                    "A type turned off is neither sent nor received on this device. For an open tab: its address, title, scroll position and video time. Never page content, and nothing from a private window.",
+                    "Un type éteint n'est ni envoyé ni reçu sur cet appareil. Un onglet ouvert : son adresse et son titre ; l'historique : adresses, titres et nombre de visites. Jamais les mots de passe, les cookies ni le contenu des pages, ni rien d'une fenêtre privée. Les données sont chiffrées en transit, pas de bout en bout.",
+                    "A type turned off is neither sent nor received on this device. An open tab: its address and title; history: addresses, titles and visit counts. Never passwords, cookies or page content, and nothing from a private window. Data is encrypted in transit, not end-to-end.",
                 ),
-                vec![
-                    self.pill("kind-spaces", t("Espaces", "Spaces"), on && kinds.spaces, cx, |this, _, _| this.set_kinds(|kinds| kinds.spaces = !kinds.spaces)),
-                    self.pill("kind-pinned", t("Épinglés", "Pinned"), on && kinds.pinned, cx, |this, _, _| this.set_kinds(|kinds| kinds.pinned = !kinds.pinned)),
-                    self.pill("kind-tabs", t("Onglets ouverts", "Open tabs"), on && kinds.tabs, cx, |this, _, _| this.set_kinds(|kinds| kinds.tabs = !kinds.tabs)),
-                    privacy,
-                ],
+                vec![privacy],
             ),
         ];
+        let types: [(&'static str, &'static str, &'static str, bool); 7] = [
+            ("kind-tabs", t("Onglets ouverts", "Open tabs"), t("Les mêmes onglets sur chaque ordinateur, en direct", "The same tabs on every computer, live"), kinds.tabs),
+            ("kind-pinned", t("Onglets épinglés", "Pinned tabs"), t("Épinglés et essentiels", "Pinned and essential tabs"), kinds.pinned),
+            ("kind-spaces", t("Espaces", "Spaces"), t("Noms, icônes et ordre", "Names, icons and order"), kinds.spaces),
+            ("kind-history", t("Historique", "History"), t("Adresses, titres et visites", "Addresses, titles and visits"), kinds.history),
+            ("kind-bookmarks", t("Favoris", "Bookmarks"), t("Les pages enregistrées", "Saved pages"), kinds.bookmarks),
+            ("kind-extensions", t("Extensions", "Extensions"), t("Celles du Chrome Web Store", "Those from the Chrome Web Store"), kinds.extensions),
+            ("kind-settings", t("Réglages", "Settings"), t("Thème, recherche, langue, blocage", "Theme, search, language, blocking"), kinds.settings),
+        ];
+        for (id, title, detail, state) in types {
+            let controls = self.on_off(id, on && state, cx, move |this, value| {
+                this.set_kinds(|kinds| match id {
+                    "kind-tabs" => kinds.tabs = value,
+                    "kind-pinned" => kinds.pinned = value,
+                    "kind-spaces" => kinds.spaces = value,
+                    "kind-history" => kinds.history = value,
+                    "kind-bookmarks" => kinds.bookmarks = value,
+                    "kind-extensions" => kinds.extensions = value,
+                    _ => kinds.settings = value,
+                })
+            });
+            rows.push(Self::setting(title, detail, controls));
+        }
         if !on {
             return rows;
         }
