@@ -4,8 +4,11 @@
 --
 -- `sync`: one row per account, holding that account's spaces, pinned tabs
 -- and settings. `devices` and `device_tabs` (further down): the computers of
--- an account and the tabs each has open. Browsing history, cookies,
--- passwords and page content are never sent.
+-- an account and the tabs each has open. `documents` and `history` (at the
+-- end): the open tabs, bookmarks, extensions list and browsing history, each
+-- of which the user can switch off. None of it is end-to-end encrypted: it is
+-- protected per account and in transit. Passwords, cookies and page content
+-- are never sent.
 
 create table if not exists public.sync (
   user_id uuid primary key default auth.uid() references auth.users (id) on delete cascade,
@@ -358,3 +361,223 @@ create policy "vela: listen to own account" on realtime.messages
     and (select realtime.topic()) = 'vela:' || (select auth.uid())::text
     and not public.session_revoked()
   );
+
+-- =====================================================================
+-- Sync everything (same statements as migrations/20261212_sync_all.sql):
+-- open tabs, bookmarks and the extensions list as documents, and the browsing
+-- history. Passwords, cookies and page content are never sent.
+-- =====================================================================
+
+-- -------------------------------------------------------------- documents
+
+create table if not exists public.documents (
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  kind text not null,
+  data jsonb not null,
+  device text not null default '',
+  updated_at timestamptz not null default clock_timestamp(),
+  primary key (user_id, kind),
+  constraint documents_kind check (kind in ('open', 'bookmarks', 'extensions')),
+  constraint documents_size check (octet_length(data::text) < 400000),
+  constraint documents_device check (char_length(device) < 80)
+);
+
+alter table public.documents enable row level security;
+
+drop policy if exists "documents: read own rows" on public.documents;
+drop policy if exists "documents: add own rows" on public.documents;
+drop policy if exists "documents: change own rows" on public.documents;
+drop policy if exists "documents: delete own rows" on public.documents;
+drop policy if exists "documents: not from a removed device" on public.documents;
+
+create policy "documents: read own rows" on public.documents
+  for select to authenticated using ((select auth.uid()) = user_id);
+create policy "documents: add own rows" on public.documents
+  for insert to authenticated with check ((select auth.uid()) = user_id);
+create policy "documents: change own rows" on public.documents
+  for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+create policy "documents: delete own rows" on public.documents
+  for delete to authenticated using ((select auth.uid()) = user_id);
+create policy "documents: not from a removed device" on public.documents
+  as restrictive for all to authenticated
+  using (not public.session_revoked()) with check (not public.session_revoked());
+
+revoke all on public.documents from anon, authenticated;
+grant select, insert, update, delete on public.documents to authenticated;
+
+-- The server, not the client, dates each change (the exact time: a reader
+-- compares it to tell whether it has the latest version).
+create or replace function public.touch_documents() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.updated_at := clock_timestamp();
+  return new;
+end $$;
+
+drop trigger if exists documents_touch on public.documents;
+create trigger documents_touch before insert or update on public.documents
+  for each row execute function public.touch_documents();
+
+-- The signal says which document changed, never its content.
+create or replace function public.announce_document() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  begin
+    perform realtime.send(
+      jsonb_build_object('what', 'doc', 'kind', new.kind, 'at', to_jsonb(new.updated_at), 'device', new.device),
+      'change', 'vela:' || new.user_id::text, true);
+  exception when others then
+    -- A signal that cannot be sent never blocks the change itself.
+    null;
+  end;
+  return null;
+end $$;
+
+drop trigger if exists documents_announce on public.documents;
+create trigger documents_announce after insert or update on public.documents
+  for each row execute function public.announce_document();
+
+-- ---------------------------------------------------------------- history
+
+create table if not exists public.history (
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  url text not null,
+  -- What the primary key looks at: urls can be long.
+  url_key text generated always as (md5(url)) stored,
+  title text not null default '',
+  visits integer not null default 1,
+  -- When the page was last visited, in seconds since 1970.
+  last bigint not null default 0,
+  device text not null default '',
+  updated_at timestamptz not null default clock_timestamp(),
+  primary key (user_id, url_key),
+  constraint history_url check (char_length(url) < 2000),
+  constraint history_title check (char_length(title) < 300),
+  constraint history_device check (char_length(device) < 80)
+);
+
+create index if not exists history_user_updated on public.history (user_id, updated_at);
+create index if not exists history_user_last on public.history (user_id, last desc);
+
+-- When the history was last cleared: visits older than this are not taken back.
+create table if not exists public.history_state (
+  user_id uuid primary key default auth.uid() references auth.users (id) on delete cascade,
+  cleared_at timestamptz
+);
+
+alter table public.history enable row level security;
+alter table public.history_state enable row level security;
+
+drop policy if exists "history: read own rows" on public.history;
+drop policy if exists "history: not from a removed device" on public.history;
+drop policy if exists "history_state: read own row" on public.history_state;
+drop policy if exists "history_state: not from a removed device" on public.history_state;
+
+-- Rows are read directly but only written through the functions below.
+create policy "history: read own rows" on public.history
+  for select to authenticated using ((select auth.uid()) = user_id);
+create policy "history: not from a removed device" on public.history
+  as restrictive for all to authenticated
+  using (not public.session_revoked()) with check (not public.session_revoked());
+create policy "history_state: read own row" on public.history_state
+  for select to authenticated using ((select auth.uid()) = user_id);
+create policy "history_state: not from a removed device" on public.history_state
+  as restrictive for all to authenticated
+  using (not public.session_revoked()) with check (not public.session_revoked());
+
+revoke all on public.history from anon, authenticated;
+revoke all on public.history_state from anon, authenticated;
+grant select on public.history to authenticated;
+grant select on public.history_state to authenticated;
+
+-- Sends the history signal for the account: one per call, never the rows.
+create or replace function public.announce_history(account uuid, device text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform realtime.send(
+    jsonb_build_object('what', 'history', 'device', device),
+    'change', 'vela:' || account::text, true);
+exception when others then
+  null;
+end $$;
+
+revoke all on function public.announce_history(uuid, text) from public, anon, authenticated;
+
+-- Adds or updates visits (at most 500 per call): the larger visit count and
+-- the later date win. Visits older than the last "clear history" are ignored.
+create or replace function public.push_history(rows jsonb, device text default '') returns integer
+language plpgsql security definer set search_path = '' as $$
+declare
+  me uuid := (select auth.uid());
+  cleared timestamptz;
+  done integer;
+begin
+  if me is null or public.session_revoked() then
+    raise exception 'not allowed';
+  end if;
+  if jsonb_typeof(rows) <> 'array' then
+    return 0;
+  end if;
+  select cleared_at into cleared from public.history_state where user_id = me;
+
+  with incoming as (
+    select left(r.url, 1999) as url,
+           left(coalesce(r.title, ''), 299) as title,
+           greatest(coalesce(r.visits, 1), 1) as visits,
+           coalesce(r.last, 0) as last
+    from jsonb_to_recordset(
+           (select jsonb_agg(e) from (select e from jsonb_array_elements(rows) as e limit 500) as capped)
+         ) as r(url text, title text, visits integer, last bigint)
+    where r.url is not null and char_length(r.url) < 2000
+      and (cleared is null or coalesce(r.last, 0) >= extract(epoch from cleared))
+  ), merged as (
+    -- Two rows for one address in the same call: keep the best of them.
+    select url, max(title) filter (where title <> '') as title, max(visits) as visits, max(last) as last
+    from incoming group by url
+  )
+  insert into public.history as h (user_id, url, title, visits, last, device, updated_at)
+  select me, url, coalesce(title, ''), visits, last, left(coalesce(device, ''), 79), clock_timestamp()
+  from merged
+  on conflict (user_id, url_key) do update
+    set visits = greatest(h.visits, excluded.visits),
+        last = greatest(h.last, excluded.last),
+        title = case when excluded.title <> '' then excluded.title else h.title end,
+        device = excluded.device,
+        updated_at = clock_timestamp();
+  get diagnostics done = row_count;
+
+  -- Only the 5000 most recent addresses of the account are kept.
+  delete from public.history
+  where user_id = me and url_key in (
+    select url_key from public.history where user_id = me
+    order by last desc, url_key offset 5000
+  );
+
+  if done > 0 then
+    perform public.announce_history(me, left(coalesce(device, ''), 79));
+  end if;
+  return done;
+end $$;
+
+-- "Clear history": deletes the account's history and remembers when, so that
+-- the other devices clear what they hold from before.
+create or replace function public.clear_history(device text default '') returns timestamptz
+language plpgsql security definer set search_path = '' as $$
+declare
+  me uuid := (select auth.uid());
+  moment timestamptz := clock_timestamp();
+begin
+  if me is null or public.session_revoked() then
+    raise exception 'not allowed';
+  end if;
+  delete from public.history where user_id = me;
+  insert into public.history_state (user_id, cleared_at) values (me, moment)
+  on conflict (user_id) do update set cleared_at = excluded.cleared_at;
+  perform public.announce_history(me, left(coalesce(device, ''), 79));
+  return moment;
+end $$;
+
+revoke all on function public.push_history(jsonb, text) from public, anon;
+revoke all on function public.clear_history(text) from public, anon;
+grant execute on function public.push_history(jsonb, text) to authenticated;
+grant execute on function public.clear_history(text) to authenticated;
