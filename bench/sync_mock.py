@@ -17,6 +17,13 @@ Extra endpoints for tests:
                         adds a pretend device with open tabs
     POST /mock/drop     closes every realtime connection (a network cut)
     POST /mock/down     {"seconds": n}  answers 503 to everything for a while
+    POST /mock/reset    forgets everything (documents and history included)
+
+It also holds the account's documents (open tabs, bookmarks, extensions: one
+row per kind, written only if the date the writer saw is still the current
+one), the history (rows keyed by address, written through push_history, wiped
+by clear_history, read after a date) and sends the `doc` and `history` signals
+the database triggers send.
 """
 
 import base64
@@ -39,11 +46,22 @@ sessions = {}  # session id -> {"refresh": str, "access": str}
 tokens = {}  # access token -> session id
 shared = None  # {"data":…, "updated_at":…, "device":…}
 devices = {}  # id -> {"id","name","platform","session_id","created_at","last_seen","revoked_at"}
+documents = {}  # kind -> {"kind","data","device","updated_at"}
+history = {}  # url -> {"url","title","visits","last","device","updated_at"}
+history_cleared = None  # date of the last "clear history"
+last_stamp = 0.0
 tabs = {}  # device id -> {"device_id","data","rev","updated_at"}
 sockets = []  # (connection, lock, session id)
 down_until = 0.0
 visits = 0
 log = []
+
+
+def stamp():
+    """A date that never repeats nor goes back: the cursors depend on it."""
+    global last_stamp
+    last_stamp = max(time.time(), last_stamp + 0.000002)
+    return datetime.fromtimestamp(last_stamp, timezone.utc).isoformat(timespec="microseconds")
 
 
 def now(ago=0):
@@ -152,11 +170,20 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(method, path, query, body)
 
     def answer(self, method, path, query, body):
-        global shared, down_until
+        global shared, down_until, history_cleared
         # ---- test controls ----
         if path == "/mock/state":
             return self.reply(200, {"sync": shared, "devices": list(devices.values()), "tabs": list(tabs.values()),
-                                    "sessions": len(sessions), "listeners": len(sockets), "log": log[-40:]})
+                                    "sessions": len(sessions), "listeners": len(sockets), "log": log[-40:],
+                                    "documents": documents, "history": sorted(history.values(), key=lambda row: -row["last"]),
+                                    "history_cleared": history_cleared})
+        if path == "/mock/reset":
+            shared = None
+            documents.clear()
+            history.clear()
+            history_cleared = None
+            tabs.clear()
+            return self.reply(200, {})
         if path == "/mock/seed":
             device = str(uuid.uuid4())
             seen = now(body.get("seen_ago", 0))
@@ -266,7 +293,38 @@ class Handler(BaseHTTPRequestHandler):
                     announce({"what": "tabs", "device": known["id"], "gone": True})
                 announce({"what": "devices", "device": known["id"]})
             return self.reply(204)
+        if path == "/rest/v1/rpc/push_history":
+            if revoked(session):
+                return self.reply(400, {"message": "not allowed"})
+            device, done = str(body.get("device", ""))[:79], 0
+            for row in (body.get("rows") or [])[:500]:
+                url = row.get("url")
+                if not url or len(url) >= 2000 or (history_cleared and (row.get("last") or 0) < datetime.fromisoformat(history_cleared).timestamp()):
+                    continue
+                known = history.get(url)
+                visits, last = max(int(row.get("visits") or 1), 1), int(row.get("last") or 0)
+                title = (row.get("title") or "")[:299]
+                if known:
+                    visits, last = max(visits, known["visits"]), max(last, known["last"])
+                    title = title or known["title"]
+                history[url] = {"url": url, "title": title, "visits": visits, "last": last, "device": device, "updated_at": stamp()}
+                done += 1
+            for url in [row["url"] for row in sorted(history.values(), key=lambda row: -row["last"])[5000:]]:
+                del history[url]
+            if done:
+                announce({"what": "history", "device": device})
+            return self.reply(200, done)
+        if path == "/rest/v1/rpc/clear_history":
+            if revoked(session):
+                return self.reply(400, {"message": "not allowed"})
+            history.clear()
+            history_cleared = stamp()
+            announce({"what": "history", "device": str(body.get("device", ""))[:79]})
+            return self.reply(200, history_cleared)
         if path == "/rest/v1/rpc/delete_account":
+            documents.clear()
+            history.clear()
+            history_cleared = None
             shared = None
             devices.clear()
             tabs.clear()
@@ -298,6 +356,28 @@ class Handler(BaseHTTPRequestHandler):
                 if mine and mine["id"] == only and tabs.pop(only, None):
                     announce({"what": "tabs", "device": only, "gone": True})
                 return self.reply(204)
+        if path == "/rest/v1/documents":
+            kind = (query.get("kind") or "").removeprefix("eq.")
+            if method == "GET":
+                return self.reply(200, [] if hidden else [{"data": row["data"], "updated_at": row["updated_at"]}
+                                                          for row in documents.values() if not kind or row["kind"] == kind])
+            if hidden:
+                return self.reply(403, {"code": "42501", "message": "new row violates row-level security policy"})
+            if method == "POST":
+                kind = body.get("kind")
+                if kind in documents:
+                    return self.reply(409, {"code": "23505", "message": "duplicate key value"})
+            elif kind not in documents or (query.get("updated_at") or "").removeprefix("eq.") != documents[kind]["updated_at"]:
+                return self.reply(200, [])
+            documents[kind] = {"kind": kind, "data": body.get("data"), "device": body.get("device", ""), "updated_at": stamp()}
+            announce({"what": "doc", "kind": kind, "at": documents[kind]["updated_at"], "device": documents[kind]["device"]})
+            return self.reply(200 if method == "PATCH" else 201, [{"updated_at": documents[kind]["updated_at"]}])
+        if path == "/rest/v1/history":
+            after = (query.get("updated_at") or "").removeprefix("gt.")
+            rows = sorted((row for row in history.values() if row["updated_at"] > after), key=lambda row: row["updated_at"])[:1000]
+            return self.reply(200, [] if hidden else rows)
+        if path == "/rest/v1/history_state":
+            return self.reply(200, [] if hidden or history_cleared is None else [{"cleared_at": history_cleared}])
         if path == "/rest/v1/sync":
             if method == "GET":
                 return self.reply(200, [] if hidden or shared is None else [{"data": shared["data"], "updated_at": shared["updated_at"]}])
