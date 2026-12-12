@@ -44,6 +44,8 @@ pub struct SyncState {
     pub history_uploaded: bool,
     /// Le dernier effacement de l'historique du compte dont on a tenu compte.
     pub cleared_seen: String,
+    /// L'historique du compte a déjà été lu une fois ici.
+    pub history_read: bool,
 }
 
 fn path() -> std::path::PathBuf {

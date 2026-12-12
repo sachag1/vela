@@ -92,11 +92,11 @@ impl Browser {
                 }
                 let Some(state) = self.docs.state.as_mut() else { return };
                 // Effacé ailleurs : les pages d'avant disparaissent d'ici aussi
-                // (à la toute première lecture, on ne fait que retenir la date).
+                // (à la toute première lecture, on ne fait que retenir la date :
+                // un ordinateur qui rejoint le compte garde ce qu'il a).
+                let known = std::mem::replace(&mut state.history_read, true);
                 if let Some(cleared) = cleared_at.filter(|cleared| *cleared != state.cleared_seen) {
-                    if !state.cleared_seen.is_empty()
-                        && let Some(seconds) = model::seconds(&cleared)
-                    {
+                    if known && let Some(seconds) = model::seconds(&cleared) {
                         self.history.clear_before(seconds);
                     }
                     state.cleared_seen = cleared;

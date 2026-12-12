@@ -196,6 +196,16 @@ impl Browser {
     /// défilée pareil, la vidéo au même instant quand le site le permet.
     fn continue_here(&mut self, tab: &OpenTab, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
+        // Le compte l'a peut-être déjà amené ici : on le reprend au lieu d'en
+        // ouvrir un second (la position ne s'applique qu'à une page pas encore
+        // chargée).
+        if let Some((id, loaded)) = self.tabs.iter().find(|here| here.url == tab.url).map(|here| (here.id, here.loaded)) {
+            if !loaded {
+                self.resume_on(id, tab);
+            }
+            self.select(id, window, cx);
+            return;
+        }
         let id = self.open(model::resume_url(&tab.url, tab.time), window, cx);
         self.resume_on(id, tab);
     }
@@ -261,7 +271,20 @@ impl Browser {
     // ---------- réglages ----------
 
     fn set_kinds(&mut self, change: impl Fn(&mut model::Kinds)) {
+        let before = self.live.live.prefs.kinds;
         change(&mut self.live.live.prefs.kinds);
+        let after = self.live.live.prefs.kinds;
+        // Un type remis en route : ce que le compte a reçu pendant qu'il était
+        // coupé n'a pas été appliqué ici, la version commune ne vaut plus.
+        // Sans elle, la prochaine synchronisation fusionne (le compte l'emporte
+        // pour les réglages, union pour le reste) au lieu d'écraser le compte.
+        if let Some(account) = self.account.account.as_mut()
+            && ((after.settings && !before.settings) || (after.spaces && !before.spaces) || (after.pinned && !before.pinned))
+        {
+            account.base = None;
+            account.synced.clear();
+            account.save();
+        }
         self.live.live.configure();
     }
 

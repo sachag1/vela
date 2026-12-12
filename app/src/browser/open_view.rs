@@ -406,6 +406,9 @@ impl Browser {
     fn docs_process(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(remote) = self.docs.flows[index].remote.clone() else { return };
         if index == 0 {
+            // (un onglet fermé il y a un instant est noté avant la fusion :
+            // sinon le compte, qui l'a encore, le rendrait)
+            self.open_watch(Instant::now());
             self.open_process(remote, cx);
         } else {
             self.list_process(index, remote, cx);
