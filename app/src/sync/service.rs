@@ -6,7 +6,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::model::{Device, OpenTabs, Remote};
-use crate::account::{self, Session};
+use crate::{
+    account::{self, Session},
+    store,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -66,4 +69,81 @@ pub fn publish(session: &Session, device: &str, rev: u64, tabs: &OpenTabs) -> Re
 /// Efface du service les onglets de cet appareil.
 pub fn unpublish(session: &Session, device: &str) -> Result<(), String> {
     request("DELETE", &format!("/rest/v1/device_tabs?device_id=eq.{device}"), session).call().map_err(account::failure).map(|_| ())
+}
+
+// ---------- les documents et l'historique ----------
+
+/// Le résultat d'un envoi conditionnel d'un document.
+pub enum Put {
+    /// Écrit : la date que le service lui a donnée.
+    Done(String),
+    /// Un autre appareil a écrit entre-temps : la version à jour (rien si la
+    /// ligne a disparu).
+    Conflict(Option<(Value, String)>),
+}
+
+/// Un document du compte (`open`, `bookmarks`, `extensions`) et sa date, ou
+/// rien s'il n'existe pas encore.
+pub fn doc_get(session: &Session, kind: &str) -> Result<Option<(Value, String)>, String> {
+    let rows: Value = request("GET", &format!("/rest/v1/documents?kind=eq.{kind}&select=data,updated_at"), session)
+        .call()
+        .map_err(account::failure)?
+        .into_json()
+        .map_err(|error| error.to_string())?;
+    Ok(rows.get(0).map(|row| (row["data"].clone(), row["updated_at"].as_str().unwrap_or_default().to_string())))
+}
+
+/// Envoie un document, à condition que le compte en soit resté à la version
+/// `seen` (ou qu'il n'existe pas encore, si `seen` est vide).
+pub fn doc_put(session: &Session, device: &str, kind: &str, data: &Value, seen: Option<&str>) -> Result<Put, String> {
+    let body = json!({ "user_id": session.user, "kind": kind, "data": data, "device": device });
+    let sent = match seen {
+        None => request("POST", "/rest/v1/documents?select=updated_at", session).set("Prefer", "return=representation").send_json(body),
+        Some(date) => request(
+            "PATCH",
+            &format!("/rest/v1/documents?user_id=eq.{}&kind=eq.{kind}&updated_at=eq.{}&select=updated_at", session.user, store::encode(date)),
+            session,
+        )
+        .set("Prefer", "return=representation")
+        .send_json(json!({ "data": data, "device": device })),
+    };
+    match sent {
+        Ok(response) => {
+            let rows: Value = response.into_json().map_err(|error| error.to_string())?;
+            match rows[0]["updated_at"].as_str() {
+                Some(date) => Ok(Put::Done(date.to_string())),
+                // Aucune ligne n'a été changée : la version a bougé.
+                None => Ok(Put::Conflict(doc_get(session, kind)?)),
+            }
+        }
+        // Créé ailleurs entre-temps.
+        Err(ureq::Error::Status(409, _)) if seen.is_none() => Ok(Put::Conflict(doc_get(session, kind)?)),
+        Err(error) => Err(account::failure(error)),
+    }
+}
+
+/// L'historique du compte modifié après `cursor` (une date du service), par
+/// page de mille lignes.
+pub fn history_since(session: &Session, cursor: &str) -> Result<Vec<Value>, String> {
+    let mut path = "/rest/v1/history?select=url,title,visits,last,updated_at&order=updated_at&limit=1000".to_string();
+    if !cursor.is_empty() {
+        path.push_str(&format!("&updated_at=gt.{}", store::encode(cursor)));
+    }
+    request("GET", &path, session).call().map_err(account::failure)?.into_json().map_err(|error| error.to_string())
+}
+
+/// Quand l'historique du compte a été effacé pour la dernière fois.
+pub fn history_cleared(session: &Session) -> Result<Option<String>, String> {
+    let rows: Value =
+        request("GET", "/rest/v1/history_state?select=cleared_at", session).call().map_err(account::failure)?.into_json().map_err(|error| error.to_string())?;
+    Ok(rows[0]["cleared_at"].as_str().map(str::to_string))
+}
+
+pub fn push_history(session: &Session, device: &str, rows: &[Value]) -> Result<(), String> {
+    call(session, "push_history", json!({ "rows": rows, "device": device })).map(|_| ())
+}
+
+/// Efface l'historique du compte : la date de l'effacement.
+pub fn clear_history(session: &Session, device: &str) -> Result<Option<String>, String> {
+    Ok(call(session, "clear_history", json!({ "device": device }))?.as_str().map(str::to_string))
 }

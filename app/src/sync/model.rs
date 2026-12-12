@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Un onglet ouvert sur un appareil. Rien de la page elle-même : son adresse,
 /// son titre et où l'on en est.
@@ -269,11 +269,24 @@ pub struct Kinds {
     pub spaces: bool,
     pub pinned: bool,
     pub tabs: bool,
+    /// Ajoutés en 0.8 : un `sync.json` plus ancien les reçoit allumés.
+    #[serde(default = "yes")]
+    pub history: bool,
+    #[serde(default = "yes")]
+    pub bookmarks: bool,
+    #[serde(default = "yes")]
+    pub extensions: bool,
+    #[serde(default = "yes")]
+    pub settings: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Kinds {
     fn default() -> Self {
-        Self { spaces: true, pinned: true, tabs: true }
+        Self { spaces: true, pinned: true, tabs: true, history: true, bookmarks: true, extensions: true, settings: true }
     }
 }
 
@@ -286,6 +299,9 @@ pub fn mask_outgoing(mut local: Value, base: Option<&Value>, kinds: Kinds) -> Va
             local[key] = base.map(|base| base[key].clone()).filter(Value::is_array).unwrap_or_else(|| Value::Array(Vec::new()));
         }
     }
+    if !kinds.settings {
+        local["settings"] = base.map(|base| base["settings"].clone()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    }
     local
 }
 
@@ -296,6 +312,9 @@ pub fn mask_incoming(mut received: Value, local: &Value, kinds: Kinds) -> Value 
         if !on {
             received[key] = local[key].clone();
         }
+    }
+    if !kinds.settings {
+        received["settings"] = local["settings"].clone();
     }
     received
 }
@@ -521,7 +540,7 @@ mod tests {
     fn a_kind_turned_off_neither_leaves_nor_arrives() {
         let local = json!({ "spaces": [{ "id": "here" }], "tabs": [{ "url": "https://mine.example/" }], "settings": { "theme": "dark" } });
         let base = json!({ "spaces": [{ "id": "account" }], "tabs": [] });
-        let kinds = Kinds { spaces: false, pinned: true, tabs: true };
+        let kinds = Kinds { spaces: false, ..Kinds::default() };
         let sent = mask_outgoing(local.clone(), Some(&base), kinds);
         assert_eq!(sent["spaces"], base["spaces"], "the account keeps its spaces");
         assert_eq!(sent["tabs"], local["tabs"]);
@@ -531,6 +550,18 @@ mod tests {
         assert_eq!(applied["spaces"], local["spaces"]);
         assert_eq!(applied["tabs"], json!([]));
         assert_eq!(applied["settings"]["theme"], "light");
+    }
+
+    #[test]
+    fn settings_off_keeps_the_accounts_settings_and_an_old_file_has_every_type_on() {
+        let local = json!({ "settings": { "theme": "dark" } });
+        let base = json!({ "settings": { "theme": "light", "future": 1 } });
+        let kinds = Kinds { settings: false, ..Kinds::default() };
+        assert_eq!(mask_outgoing(local.clone(), Some(&base), kinds)["settings"], base["settings"]);
+        assert_eq!(mask_incoming(base.clone(), &local, kinds)["settings"], local["settings"]);
+        // Un fichier de 0.7 : les nouveaux types sont allumés, un type coupé le reste.
+        let old: Kinds = serde_json::from_str(r#"{"spaces":true,"pinned":true,"tabs":false}"#).unwrap();
+        assert!(!old.tabs && old.history && old.bookmarks && old.extensions && old.settings);
     }
 
     #[test]

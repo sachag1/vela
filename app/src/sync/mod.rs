@@ -17,8 +17,11 @@
 pub mod lists;
 pub mod model;
 pub mod open;
+pub mod state;
 mod realtime;
 mod service;
+
+pub use self::service::Put;
 
 use std::{
     fs,
@@ -27,6 +30,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use vela_shell::trace::mark;
 
 use self::model::{Backoff, Device, Kinds, OpenTabs, Outbox, Remote, Roster};
@@ -103,6 +107,14 @@ enum Command {
     Account,
     Publish(OpenTabs),
     Revoke(String),
+    /// Lire un document du compte.
+    GetDoc(String),
+    /// Envoyer un document, si le compte en est resté à `seen`.
+    PutDoc { kind: String, data: Value, seen: Option<String> },
+    /// Lire l'historique du compte modifié après ce curseur.
+    PullHistory(String),
+    PushHistory(Vec<Value>),
+    ClearHistory,
     /// Cet appareil quitte le compte (déconnexion).
     Leave,
 }
@@ -121,6 +133,22 @@ pub enum Event {
     Expired,
     /// Une action demandée (retirer un appareil) n'a pas abouti.
     Failed(String),
+    /// Un document du compte a changé ailleurs (ou vient d'être connecté) :
+    /// à relire si ce genre est synchronisé.
+    DocChanged(String),
+    /// L'historique du compte a changé ailleurs.
+    HistoryChanged,
+    /// Un document lu : `None` si le service n'en a pas ; `ok` faux si la
+    /// lecture a échoué (on ne conclut alors rien).
+    Doc { kind: String, doc: Option<(Value, String)>, ok: bool },
+    /// Le sort d'un envoi de document (`None` : l'envoi n'a pas pu partir).
+    DocPut { kind: String, put: Option<Put> },
+    /// Une page d'historique : les lignes, le nouveau curseur, et la date du
+    /// dernier effacement du compte.
+    History { rows: Vec<Value>, cursor: String, cleared_at: Option<String>, ok: bool },
+    HistoryPushed(bool),
+    /// L'historique du compte a été effacé : la date.
+    HistoryCleared(Option<String>),
 }
 
 /// La synchronisation en direct, vue de la fenêtre.
@@ -189,6 +217,26 @@ impl Live {
             self.prefs.save();
             self.send(Command::Configure(self.prefs.clone()));
         }
+    }
+
+    pub fn get_doc(&self, kind: &str) {
+        self.send(Command::GetDoc(kind.to_string()));
+    }
+
+    pub fn put_doc(&self, kind: &str, data: Value, seen: Option<String>) {
+        self.send(Command::PutDoc { kind: kind.to_string(), data, seen });
+    }
+
+    pub fn pull_history(&self, cursor: &str) {
+        self.send(Command::PullHistory(cursor.to_string()));
+    }
+
+    pub fn push_history(&self, rows: Vec<Value>) {
+        self.send(Command::PushHistory(rows));
+    }
+
+    pub fn clear_history(&self) {
+        self.send(Command::ClearHistory);
     }
 
     pub fn account_changed(&self) {
@@ -361,6 +409,71 @@ impl Worker {
                     self.emit(Event::Failed(error));
                 }
             }
+            Command::GetDoc(kind) => {
+                let result = match &self.link {
+                    Some(link) => service::doc_get(&link.session, &kind),
+                    None => Err("hors ligne".to_string()),
+                };
+                match result {
+                    Ok(doc) => self.emit(Event::Doc { kind, doc, ok: true }),
+                    Err(error) => {
+                        self.emit(Event::Doc { kind, doc: None, ok: false });
+                        self.transport_failed(error);
+                    }
+                }
+            }
+            Command::PutDoc { kind, data, seen } => {
+                let result = match &self.link {
+                    Some(link) => service::doc_put(&link.session, &self.prefs.device, &kind, &data, seen.as_deref()),
+                    None => Err("hors ligne".to_string()),
+                };
+                match result {
+                    Ok(put) => self.emit(Event::DocPut { kind, put: Some(put) }),
+                    Err(error) => {
+                        self.emit(Event::DocPut { kind, put: None });
+                        self.transport_failed(error);
+                    }
+                }
+            }
+            Command::PullHistory(cursor) => {
+                let result = match &self.link {
+                    Some(link) => service::history_since(&link.session, &cursor).and_then(|rows| Ok((rows, service::history_cleared(&link.session)?))),
+                    None => Err("hors ligne".to_string()),
+                };
+                match result {
+                    Ok((rows, cleared_at)) => {
+                        let cursor = rows.last().and_then(|row| row["updated_at"].as_str()).map_or(cursor, str::to_string);
+                        self.emit(Event::History { rows, cursor, cleared_at, ok: true });
+                    }
+                    Err(error) => {
+                        self.emit(Event::History { rows: Vec::new(), cursor, cleared_at: None, ok: false });
+                        self.transport_failed(error);
+                    }
+                }
+            }
+            Command::PushHistory(rows) => {
+                let result = match &self.link {
+                    Some(link) => service::push_history(&link.session, &self.prefs.device, &rows),
+                    None => Err("hors ligne".to_string()),
+                };
+                self.emit(Event::HistoryPushed(result.is_ok()));
+                if let Err(error) = result {
+                    self.transport_failed(error);
+                }
+            }
+            Command::ClearHistory => {
+                let result = match &self.link {
+                    Some(link) => service::clear_history(&link.session, &self.prefs.device),
+                    None => Err("hors ligne".to_string()),
+                };
+                match result {
+                    Ok(at) => self.emit(Event::HistoryCleared(at)),
+                    Err(error) => {
+                        self.emit(Event::HistoryCleared(None));
+                        self.transport_failed(error);
+                    }
+                }
+            }
             Command::Leave => {
                 // (le départ lui-même est dit au service par la déconnexion,
                 // avant que la session ne soit fermée)
@@ -368,6 +481,14 @@ impl Worker {
                 self.forget_account();
                 self.next_try = Instant::now();
             }
+        }
+    }
+
+    /// Une demande de document ou d'historique a échoué : si ce n'est pas
+    /// qu'on était déjà hors ligne, la connexion est refaite.
+    fn transport_failed(&mut self, error: String) {
+        if self.link.is_some() {
+            self.failed(error);
         }
     }
 
@@ -455,6 +576,11 @@ impl Worker {
         self.backoff.reset();
         self.set_status(Status::Live);
         self.emit(Event::Shared(String::new()));
+        // Les documents et l'historique aussi : ce qui a changé hors ligne.
+        for kind in ["open", "bookmarks", "extensions"] {
+            self.emit(Event::DocChanged(kind.to_string()));
+        }
+        self.emit(Event::HistoryChanged);
         Ok(())
     }
 
@@ -508,6 +634,12 @@ impl Worker {
                         stale.push(device.to_string());
                     }
                 }
+                Some("doc") if device != self.prefs.device => {
+                    if let Some(kind) = change["kind"].as_str() {
+                        self.emit(Event::DocChanged(kind.to_string()));
+                    }
+                }
+                Some("history") if device != self.prefs.device => self.emit(Event::HistoryChanged),
                 Some("devices") => devices = true,
                 _ => {}
             }
