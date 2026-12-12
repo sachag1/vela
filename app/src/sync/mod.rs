@@ -88,7 +88,7 @@ impl Prefs {
 
     fn save(&self) {
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = state::write_atomic(&store::data_dir().join("sync.json"), &text);
+            state::write_atomic(&store::data_dir().join("sync.json"), &text);
         }
     }
 }
@@ -568,10 +568,10 @@ impl Worker {
         }
         // Jeton refusé avant sa fin : on en demande un autre. Si cela aussi
         // est refusé, c'est cette erreur-là qui compte (session fermée).
-        if error.to_lowercase().contains("jwt") {
-            if let Err(renewal) = account::renew() {
-                error = renewal;
-            }
+        if error.to_lowercase().contains("jwt")
+            && let Err(renewal) = account::renew()
+        {
+            error = renewal;
         }
         let lower = error.to_lowercase();
         if lower.contains("device revoked") {

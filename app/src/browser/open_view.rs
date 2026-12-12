@@ -724,7 +724,7 @@ impl Browser {
         cx.notify();
     }
 
-    fn from_sync_add(&mut self, uid: &str) {
+    fn mark_from_sync(&mut self, uid: &str) {
         if let Some(state) = self.docs.state.as_mut()
             && !state.from_sync.iter().any(|known| known == uid)
         {
@@ -732,7 +732,7 @@ impl Browser {
         }
     }
 
-    fn from_sync_has(&self, uid: &str) -> bool {
+    fn is_from_sync(&self, uid: &str) -> bool {
         self.docs.state.as_ref().is_some_and(|state| state.from_sync.iter().any(|known| known == uid))
     }
 
@@ -910,7 +910,7 @@ impl Browser {
             tab.space = space;
         }
         if page_changes {
-            self.from_sync_add(uid);
+            self.mark_from_sync(uid);
         }
         self.dirty = true;
     }
@@ -931,7 +931,7 @@ impl Browser {
             .or_else(|| self.tabs.iter().position(|tab| tab.kind == Kind::Normal && tab.space == entry.space))
             .unwrap_or(self.tabs.len());
         let title = if entry.title.is_empty() { store::display_host(&entry.url).to_string() } else { entry.title.clone() };
-        self.from_sync_add(&entry.uid);
+        self.mark_from_sync(&entry.uid);
         self.tabs.insert(
             index,
             Tab {
@@ -984,7 +984,7 @@ impl Browser {
     /// compte, ses redirections des dix secondes suivantes ne sont pas des
     /// changements faits ici.
     pub(super) fn docs_page_created(&mut self, id: TabId, url: &str) {
-        let from_sync = self.tab(id).is_some_and(|tab| self.from_sync_has(&tab.uid));
+        let from_sync = self.tab(id).is_some_and(|tab| self.is_from_sync(&tab.uid));
         if from_sync {
             self.docs.sync_loads.insert(id, Instant::now());
             self.resume_if_remote(id, url);
