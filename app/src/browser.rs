@@ -14,6 +14,7 @@ mod extensions_view;
 mod glance;
 mod motion;
 mod settings_view;
+mod whats_new_view;
 
 use std::{
     cell::{Cell, RefCell},
@@ -55,6 +56,7 @@ use crate::{
     store::{self, History, Kind, SavedSpace, SavedTab, Session},
     text_input::{InputChanged, TextInput},
     update,
+    whats_new::{self, Release},
 };
 
 const TOP_HEIGHT: f32 = 36.0;
@@ -396,6 +398,10 @@ pub struct Browser {
     extensions_panel: extensions_view::ExtensionsState,
     /// La page de réglages, si elle est ouverte, et sa section.
     panel: Option<settings_view::Section>,
+    /// La fenêtre des nouveautés, si elle est ouverte : les versions montrées.
+    whats_new: Option<Vec<&'static Release>>,
+    /// Les nouveautés à montrer dès que l'interface est calme.
+    whats_new_pending: Option<Vec<&'static Release>>,
     /// Un téléchargement ou un import est en cours.
     working: bool,
     /// Une version plus récente publiée, s'il y en a une.
@@ -572,6 +578,23 @@ impl Browser {
         let mut settings = Settings::load();
         settings.private = private;
         settings::set_theme(&settings.theme);
+        // Les nouveautés : décidées avant que la session ne soit réécrite,
+        // c'est elle qui dit si ce profil existait déjà.
+        let whats_new_pending = if private {
+            None
+        } else {
+            let existing = store::data_dir().join("session.json").exists() || store::data_dir().join("account.bin").exists();
+            let current = update::current();
+            match whats_new::decide(settings.last_version.as_deref(), &current, existing) {
+                whats_new::Verdict::Show(releases) => Some(releases),
+                whats_new::Verdict::Record => {
+                    settings.last_version = Some(current);
+                    settings.save();
+                    None
+                }
+                whats_new::Verdict::Nothing => None,
+            }
+        };
         let glass: Rc<RefCell<GlassLayer>> = Rc::default();
         glass.borrow_mut().set_palette(th().top, th().bottom);
         // Le niveau du bloqueur : appliqué dès que l'extension est chargée.
@@ -666,6 +689,8 @@ impl Browser {
             extensions_panel,
             downloads,
             panel: None,
+            whats_new: None,
+            whats_new_pending,
             working: false,
             update: None,
             updating: false,
@@ -783,6 +808,7 @@ impl Browser {
     fn interface_has_keyboard(&self) -> bool {
         self.bar.is_some()
             || self.panel.is_some()
+            || self.whats_new.is_some()
             || self.downloads.open
             || self.picker.is_some()
             || self.tab_menu.is_some()
@@ -900,7 +926,7 @@ impl Browser {
         self.engine.send(Cmd::Show { id: Some(id) });
         // Une page déjà montrée revient tout de suite : pas d'image vide.
         self.shown = self.ready.contains(&id).then_some(id);
-        if self.bar.is_none() {
+        if self.bar.is_none() && self.whats_new.is_none() {
             self.engine.send(Cmd::Focus { id });
         }
         self.update_title(window);
@@ -1596,9 +1622,13 @@ impl Browser {
             Command::Settings if self.private => {
                 self.say(t("Réglages indisponibles en navigation privée", "Settings are not available in a private window"));
             }
-            Command::Downloads => self.toggle_downloads(window, cx),
+            Command::Downloads => {
+                self.whats_new = None;
+                self.toggle_downloads(window, cx)
+            }
             Command::Settings => {
                 self.bar = None;
+                self.whats_new = None;
                 self.downloads.open = false;
                 if self.panel.is_some() {
                     self.close_panel(cx);
@@ -1632,7 +1662,7 @@ impl Browser {
                 self.ready.insert(id);
                 if self.active == Some(id) && self.shown != Some(id) {
                     self.shown = Some(id);
-                    if self.bar.is_none() {
+                    if self.bar.is_none() && self.whats_new.is_none() {
                         self.engine.send(Cmd::Focus { id });
                     }
                 }
@@ -1728,6 +1758,7 @@ impl Browser {
                     self.bar = None;
                 }
                 self.panel = None;
+                self.whats_new = None;
                 self.downloads.open = false;
                 self.close_picker(window, cx);
             }
@@ -1898,6 +1929,7 @@ impl Browser {
         if self.ticks % 1900 == 0 {
             self.history.save_if_dirty();
         }
+        self.whats_new_tick(window, cx);
         self.account_tick(cx);
         self.live_tick(cx);
         self.extensions_tick(cx);
@@ -1955,6 +1987,7 @@ impl Browser {
                 "space" => self.switch_space(argument.parse().unwrap_or(0), window, cx),
                 "close" => self.run(Command::CloseTab, window, cx),
                 "update" => self.start_update(cx),
+                "whatsnew" => self.whats_new_dev_action(argument, window, cx),
                 "make-default" => self.make_default(cx),
                 "settings" => {
                     self.panel = Some(match argument {
@@ -2070,6 +2103,7 @@ impl Browser {
         };
         self.input.update(cx, |input, cx| input.set_text(&text, true, cx));
         self.downloads.open = false;
+        self.whats_new = None;
         self.bar = Some(Bar {
             rows: Vec::new(),
             selected: 0,
@@ -2271,6 +2305,9 @@ impl Browser {
         }
         if self.panel.is_some() && key == "escape" {
             return self.close_panel(cx);
+        }
+        if self.whats_new.is_some() && key == "escape" {
+            return self.close_whats_new(cx);
         }
         if self.downloads.open && key == "escape" {
             return self.close_downloads(cx);
@@ -3521,6 +3558,10 @@ impl Render for Browser {
         let bar_bounds = bar_bounds.map(|rest| self.motion.bar_frame(rest).0);
         let panel_bounds = panel_bounds.map(|rest| self.motion.panel_frame(rest));
         let downloads_bounds = self.downloads.open.then(|| Self::downloads_bounds(view));
+        let whats_bounds = self
+            .whats_new
+            .as_ref()
+            .map(|releases| self.motion.whats_frame(Self::whats_new_bounds(view, releases)));
 
         // Le cadre natif suit : placement, découpes à gauche et en haut,
         // découpe de la barre de commande.
@@ -3529,7 +3570,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(whats_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -3756,6 +3797,10 @@ impl Render for Browser {
 
         if let Some(bounds) = downloads_bounds {
             root = root.child(self.downloads_panel(bounds, cx));
+        }
+
+        if let (Some(releases), Some(bounds)) = (&self.whats_new, whats_bounds) {
+            root = root.child(self.whats_new_panel(releases, bounds, cx));
         }
 
         if let Some(menu) = &self.tab_menu {
