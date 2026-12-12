@@ -38,6 +38,7 @@ and handles the rows in address order.
 import base64
 import hashlib
 import json
+import os
 import struct
 import sys
 import threading
@@ -47,7 +48,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-USER = "11111111-2222-4333-8444-555555555555"
+USER = os.environ.get("MOCK_USER", "11111111-2222-4333-8444-555555555555")  # (another account: MOCK_USER)
 TOPIC = f"realtime:vela:{USER}"
 LOCK = threading.RLock()
 
@@ -64,6 +65,7 @@ tabs = {}  # device id -> {"device_id","data","rev","updated_at"}
 sockets = []  # (connection, lock, session id)
 down_until = 0.0
 visits = 0
+writes = {}  # the successful writes of each kind of document
 requests = 0  # every request that is not a /mock/ control (the realtime link included)
 hop = False  # /mock/hop: /hop pages redirect to a sign-in page
 log = []
@@ -191,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"sync": shared, "devices": list(devices.values()), "tabs": list(tabs.values()),
                                     "sessions": len(sessions), "listeners": len(sockets), "log": log[-40:],
                                     "documents": documents, "history": sorted(history.values(), key=lambda row: -row["last"]),
-                                    "history_cleared": history_cleared, "requests": requests})
+                                    "history_cleared": history_cleared, "requests": requests, "writes": writes})
         if path == "/mock/reset":
             shared = None
             documents.clear()
@@ -208,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
             # a full account: N open tabs, M bookmarks, K history rows
             space = str(body.get("space", ""))
             documents["open"] = {"kind": "open", "device": "fill", "updated_at": stamp(),
-                                 "data": [{"uid": f"fill{n:05d}", "space": space, "url": f"http://127.0.0.1:{self.server.server_address[1]}/page?fill-tab-{n}", "title": f"Tab {n}"}
+                                 "data": [{"uid": (f"fill{n:05d}" if self.server.server_address[1] == 8766 else f"other{self.server.server_address[1]}-{n:05d}"), "space": space, "url": f"http://127.0.0.1:{self.server.server_address[1]}/page?fill-tab-{n}", "title": f"Tab {n}"}
                                           for n in range(int(body.get("tabs", 0)))]}
             documents["bookmarks"] = {"kind": "bookmarks", "device": "fill", "updated_at": stamp(),
                                       "data": [{"url": f"https://example.com/fill-bookmark-{n}", "title": f"Bookmark {n}"} for n in range(int(body.get("bookmarks", 0)))]}
@@ -377,8 +379,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/rest/v1/rpc/clear_history":
             if revoked(session):
                 return self.reply(400, {"message": "not allowed"})
-            history.clear()
-            history_cleared = stamp()
+            # Like the real function: erases up to the click, never after "now".
+            moment = time.time()
+            if body.get("clicked_at"):
+                try:
+                    moment = min(moment, datetime.fromisoformat(body["clicked_at"]).timestamp())
+                except ValueError:
+                    pass
+            for url in [u for u, row in history.items() if row["last"] <= int(moment)]:
+                del history[url]
+            history_cleared = datetime.fromtimestamp(moment, timezone.utc).isoformat(timespec="microseconds")
             announce({"what": "history", "device": str(body.get("device", ""))[:79]})
             return self.reply(200, history_cleared)
         if path == "/rest/v1/rpc/delete_account":
@@ -435,6 +445,7 @@ class Handler(BaseHTTPRequestHandler):
             elif kind not in documents or (query.get("updated_at") or "").removeprefix("eq.") != documents[kind]["updated_at"]:
                 return self.reply(200, [])
             documents[kind] = {"kind": kind, "data": body.get("data"), "device": body.get("device", ""), "updated_at": stamp()}
+            writes[kind] = writes.get(kind, 0) + 1
             announce({"what": "doc", "kind": kind, "at": documents[kind]["updated_at"], "device": documents[kind]["device"]})
             return self.reply(200 if method == "PATCH" else 201, [{"updated_at": documents[kind]["updated_at"]}])
         if path == "/rest/v1/history":

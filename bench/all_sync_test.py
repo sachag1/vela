@@ -38,6 +38,7 @@ import shot  # noqa: E402
 
 PORT = 8766
 SERVICE = f"http://127.0.0.1:{PORT}"
+OTHER = "http://127.0.0.1:8767"  # a second account (second stand-in service), for the account switch
 EXE, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 V07 = Path(sys.argv[3]) if len(sys.argv) > 3 else Path("C:/vela-wt/v07/target/debug/vela.exe")
 started = []
@@ -48,9 +49,9 @@ def page(name):
     return f"{SERVICE}/page?{name}"
 
 
-def call(path, body=None):
+def call(path, body=None, service=SERVICE):
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(SERVICE + path, data=data, headers={"Content-Type": "application/json"})
+    request = urllib.request.Request(service + path, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=5) as response:
         return json.loads(response.read() or b"{}")
 
@@ -83,9 +84,14 @@ def cpu_seconds(pid):
     return sum((item.dwHighDateTime << 32 | item.dwLowDateTime) / 1e7 for item in times[2:])
 
 
+extra_mocks = []
+
+
 def stop():
     for pid in started:
         shot.kill(pid)
+    for process in extra_mocks:
+        process.kill()
     mock.kill()
 
 
@@ -93,12 +99,13 @@ class Instance:
     def __init__(self, name, device, exe=None, steps=None):
         self.name, self.device = name, device
         self.exe, self.steps = exe or EXE, steps
+        self.service = SERVICE
         self.data = OUT / name
         self.trace = OUT / f"trace-{name}.log"
         self.feed = OUT / f"feed-{name}.txt"
         self.pid = None
 
-    def launch(self, first):
+    def launch(self, first, steps=None):
         """`first`: a new data folder and a sign-in; otherwise the same folder
         again (the account is still there)."""
         if first:
@@ -106,9 +113,9 @@ class Instance:
             self.data.mkdir(parents=True)
         self.trace.unlink(missing_ok=True)
         self.feed.write_text("", encoding="utf-8")
-        steps = (self.steps or f"sign-in-test;live:rename={self.device}") if first else "wait"
+        steps = steps or ((self.steps or f"sign-in-test;live:rename={self.device}") if first else "wait")
         env = dict(os.environ, VELA_DEV_BACKGROUND="1", VELA_MUTE="1", VELA_REGISTRY_TEST="1", VELA_DATA_DIR=str(self.data),
-                   VELA_TRACE=str(self.trace), VELA_SYNC_SERVICE=SERVICE, VELA_DEV_ACTIONS=steps, VELA_DEV_FEED=str(self.feed))
+                   VELA_TRACE=str(self.trace), VELA_SYNC_SERVICE=self.service, VELA_DEV_ACTIONS=steps, VELA_DEV_FEED=str(self.feed))
         process = subprocess.Popen([str(self.exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.pid = process.pid
         started.append(self.pid)
@@ -174,6 +181,7 @@ def parse(text):
         uid, space, kind, loaded, url = item.split(":", 4)
         tabs.append({"uid": uid, "space": space, "pinned": kind == "p", "loaded": loaded == "L", "url": url})
     return {
+        "ask": last("ask"),
         "tabs": tabs,
         "urls": [tab["url"] for tab in tabs],
         "bookmarks": last("bookmarks").split(),
@@ -429,6 +437,20 @@ try:
     check("... the account holds B's local address, and no tab was lost on either side",
           P_LOCAL in stored_urls() and len(a.snap()["tabs"]) == len(b.snap()["tabs"]) and P_REMOTE in a.snap()["urls"], (a.snap()["urls"], b.snap()["urls"], stored_urls()))
     check("... nothing of B was replaced by the account's older address", P_LOCAL in b.snap()["urls"] and len(b.snap()["tabs"]) >= tabs_before, b.snap()["urls"])
+    # A moves away from that tab: the two PCs must end on the same address,
+    # with a bounded number of writes
+    writes_before = call("/mock/state")["writes"].get("open", 0)
+    other_url = next(url for url in a.snap()["urls"] if url != P_REMOTE)
+    select_url(a, other_url)
+    converged = lambda s: P_LOCAL in s["urls"] and P_REMOTE not in s["urls"]
+    # (a page seen a minute ago is kept as it is; once it has not been looked at
+    # for a long time, A adopts B's address by itself, with no further change)
+    a.act("docs:age")
+    a.until("A, having left the tab, ends on B's address with no further change", converged, 60)
+    b.holds("... and B keeps it", lambda s: P_LOCAL in s["urls"] and P_REMOTE not in s["urls"], 5)
+    time.sleep(10)
+    writes_after = call("/mock/state")["writes"].get("open", 0)
+    check(f"... with a bounded number of writes of the open tabs ({writes_after - writes_before})", writes_after - writes_before <= 6)
 
     # ---- a redirect to a sign-in page after a restart is not published ----
     HOME = f"{SERVICE}/hop?home"
@@ -444,6 +466,78 @@ try:
     check("... which the account did not get", HOME in stored_urls() and not any(url.endswith("?signin") for url in stored_urls()), stored_urls())
     check("... nor A", HOME in a.snap()["urls"] and not any(url.endswith("?signin") for url in a.snap()["urls"]), a.snap()["urls"])
     call("/mock/hop", {"on": False})
+
+    # ---- pinning is not closing ----
+    def count(snapshot, url):
+        return sum(1 for tab in snapshot["tabs"] if tab["url"] == url)
+
+    P_PIN = page("pin-me")
+    b.act("live:pinned-off")
+    time.sleep(2)
+    open_tab(a, P_PIN)
+    b.until("pinned off on B: the new tab arrives", lambda s: count(s, P_PIN) == 1)
+    a.until("A has it, active", lambda s: count(s, P_PIN) == 1)
+    a.act("pin")
+    a.until("A pinned it", lambda s: tab_of(s, P_PIN) is not None and tab_of(s, P_PIN)["pinned"])
+    b.holds("... B keeps its tab, once, not pinned (10 s)", lambda s: count(s, P_PIN) == 1 and not tab_of(s, P_PIN)["pinned"], 10)
+    check("... and the account still holds it", P_PIN in stored_urls(), stored_urls())
+    a.act("pin")
+    a.until("A unpinned it", lambda s: tab_of(s, P_PIN) is not None and not tab_of(s, P_PIN)["pinned"])
+    b.holds("... B still has it, once (10 s)", lambda s: count(s, P_PIN) == 1 and not tab_of(s, P_PIN)["pinned"], 10)
+    check("... A has it once, and the account still holds it", count(a.snap(), P_PIN) == 1 and P_PIN in stored_urls(), stored_urls())
+    b.act("live:pinned-on")
+    time.sleep(2)
+    a.act("pin")
+    a.until("pinned on both: A pins it", lambda s: tab_of(s, P_PIN) is not None and tab_of(s, P_PIN)["pinned"])
+    b.until("... B has it pinned", lambda s: tab_of(s, P_PIN) is not None and tab_of(s, P_PIN)["pinned"])
+    b.holds("... once on B (10 s)", lambda s: count(s, P_PIN) == 1, 10)
+    check("... and once on A", count(a.snap(), P_PIN) == 1, a.snap()["urls"])
+    a.act("pin")
+    b.until("A unpins it: B has it unpinned", lambda s: tab_of(s, P_PIN) is not None and not tab_of(s, P_PIN)["pinned"])
+    b.holds("... once on B (10 s)", lambda s: count(s, P_PIN) == 1, 10)
+    check("... once on A, and the account still holds it", count(a.snap(), P_PIN) == 1 and P_PIN in stored_urls(), stored_urls())
+    a.act("pin")
+    b.until("pinned again: B has it pinned, once", lambda s: count(s, P_PIN) == 1 and tab_of(s, P_PIN)["pinned"])
+    a.act("pin")
+    b.until("... and unpinned again, once", lambda s: count(s, P_PIN) == 1 and not tab_of(s, P_PIN)["pinned"])
+
+    # ---- a page loaded in the background, changed elsewhere ----
+    P_BG, P_BG2 = page("background"), page("background-moved")
+    open_tab(a, P_BG)
+    b.until("the tab arrives on B", lambda s: tab_of(s, P_BG) is not None)
+    select_url(b, P_BG)
+    b.until("B loaded it", lambda s: tab_of(s, P_BG)["loaded"])
+    select_url(b, next(url for url in b.snap()["urls"] if url != P_BG))
+    b.act("docs:age")  # (not looked at for a long time)
+    time.sleep(1)
+    writes_bg = call("/mock/state")["writes"].get("open", 0)
+    select_url(a, P_BG)
+    a.act("address", f"type:{P_BG2}", "enter")
+    b.until("A navigated it: B shows the new address", lambda s: tab_of(s, P_BG2) is not None)
+    time.sleep(12)
+    puts_bg = call("/mock/state")["writes"].get("open", 0) - writes_bg
+    check(f"... without a ping-pong: few writes of the open tabs ({puts_bg})", puts_bg <= 3)
+    check("... the page of B was kept alive, not closed", tab_of(b.snap(), P_BG2)["loaded"], b.snap()["tabs"])
+    select_url(b, P_BG2)
+    b.holds("... and when B opens it, it is still one tab with the new address", lambda s: sum(1 for url in s["urls"] if url == P_BG2) == 1 and P_BG not in s["urls"], 8)
+
+    # ---- clearing the history while the service is down ----
+    V4 = "https://example.com/cleared-while-down"
+    a.act(f"docs:visit={V4}")
+    b.until("the visit reaches B", lambda s: V4 in s["history"], 90)
+    call("/mock/down", {"seconds": 45})
+    a.act("live:clear-history")
+    time.sleep(3)
+    a.kill()
+    a.launch(False)  # (the clearing must survive a restart)
+    time.sleep(8)
+    check("down: the account still holds the visit", V4 in [row["url"] for row in call("/mock/state")["history"]])
+    begun = time.monotonic()
+    while time.monotonic() - begun < 120 and call("/mock/state")["history"]:
+        guard()
+        time.sleep(3)
+    check("back: the account was cleared", not call("/mock/state")["history"], call("/mock/state")["history"][:2])
+    b.until("... and B too", lambda s: V4 not in s["history"], 60)
 
     # ---- a real 0.7 client beside the two ----
     if V07.exists():
@@ -517,6 +611,87 @@ try:
     # that full PCs cost no more than the baseline measured above, per minute)
     check(f"... and {cpu_idle[0]:.1f} s / {cpu_idle[1]:.1f} s of processor time over 2 min (baseline {cpu_small[0]:.1f} s / {cpu_small[1]:.1f} s per min)",
           all(idle / 2 <= small * 1.5 + 0.5 for idle, small in zip(cpu_idle, cpu_small)))
+
+    # ---- the account removes most tabs at once: the question, both answers ----
+    call("/mock/fill", {"tabs": 3, "space": space})
+    for instance in (a, b):
+        instance.until(f"{instance.name}: mass removal asks the user", lambda s: s["ask"] == "mass", 60)
+    for instance in (a, b):
+        instance.holds(f"... {instance.name} keeps its tabs while the question is open", lambda s: len(s["tabs"]) >= 300 and s["ask"] == "mass", 8)
+    b.act("docs:answer=close")
+    b.until("answer 'close here too': B closes them", lambda s: len(s["tabs"]) <= 20, 60)
+    check("... without writing anything to the account", len(document("open")["data"]) == 3, len(document("open")["data"]))
+    a.act("docs:answer=keep")
+    a.until("answer 'keep': A keeps its tabs", lambda s: len(s["tabs"]) >= 300 and s["ask"] == "none", 60)
+    begun = time.monotonic()
+    while time.monotonic() - begun < 60 and len(document("open")["data"]) < 300:
+        time.sleep(2)
+    check("... and they are back in the account", len(document("open")["data"]) >= 300, len(document("open")["data"]))
+
+    # ---- another account on the same PC: the question, both answers ----
+    def second_service(user, tabs):
+        process = subprocess.Popen([sys.executable, str(HERE / "sync_mock.py"), "8767"], env=dict(os.environ, MOCK_USER=user),
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        extra_mocks.append(process)
+        for _ in range(100):
+            try:
+                call("/mock/state", service=OTHER)
+                break
+            except OSError:
+                time.sleep(0.1)
+        call("/mock/fill", {"tabs": tabs, "space": ""}, service=OTHER)
+        return process
+
+    for answer, user in (("all", "22222222-3333-4444-8555-666666666666"), ("keep", "33333333-4444-4555-8666-777777777777")):
+        d = Instance(f"d-{answer}", "Third PC")
+        d.launch(True)
+        begun = time.monotonic()
+        while time.monotonic() - begun < 60 and not any(device["name"] == "Third PC" for device in call("/mock/state")["devices"]):
+            guard()
+            time.sleep(0.5)
+        P_JOIN = page(f"join-{answer}")
+        open_tab(d, P_JOIN)
+        d.until("the third PC has its own tab", lambda s: P_JOIN in s["urls"])
+        time.sleep(2)
+        d.act("sign-out")
+        time.sleep(4)
+        d.kill()
+        service = second_service(user, 2)
+        d.service = OTHER
+        d.launch(False, "sign-in-test;live:rename=Third PC")
+        d.until(f"[{answer}] another account: the question is asked", lambda s: s["ask"] == "join", 60)
+        known = set(d.snap()["urls"])  # (what this PC already had: the first account's tabs too)
+        time.sleep(10)
+        held = call("/mock/state", service=OTHER)["documents"].get("open")
+        check("... nothing of the PC was sent before the answer", not any(P_JOIN == item.get("url") for item in (held or {"data": []})["data"]), held)
+        check("... nothing of the account was received", set(d.snap()["urls"]) <= known, sorted(set(d.snap()["urls"]) - known))
+        d.act(f"docs:answer={answer}")
+        if answer == "all":
+            d.until("'add everything': the account's tabs arrive", lambda s: bool(set(s["urls"]) - known), 60)
+            begun = time.monotonic()
+            while time.monotonic() - begun < 40 and not any(item.get("url") == P_JOIN for item in call("/mock/state", service=OTHER)["documents"]["open"]["data"]):
+                time.sleep(2)
+            check("... and the PC's tab reached the account", any(item.get("url") == P_JOIN for item in call("/mock/state", service=OTHER)["documents"]["open"]["data"]))
+        else:
+            d.holds("'keep separate': nothing arrives (15 s)", lambda s: set(s["urls"]) <= known and s["ask"] == "none", 15)
+            check("... and nothing is sent", not any(item.get("url") == P_JOIN for item in call("/mock/state", service=OTHER)["documents"]["open"]["data"]))
+        d.kill()
+        service.kill()
+        extra_mocks.remove(service)
+        time.sleep(1)
+
+    # ---- addresses that give access never leave this PC ----
+    SECRET = "SECRETVALUE"
+    leaks = [f"https://example.com/cb?token={SECRET}", f"https://example.com/reset?reset={SECRET}x", f"https://user:{SECRET}y@example.com/private"]
+    for leak in leaks:
+        a.act(f"docs:visit={leak}")
+    open_tab(a, leaks[0])
+    a.act(f"docs:visit=https://example.com/fine-after-leaks")
+    b.until("an ordinary visit made after them does reach B", lambda s: "https://example.com/fine-after-leaks" in s["history"], 90)
+    time.sleep(35)
+    everything = json.dumps(call("/mock/state"))
+    check("the whole account state holds none of the secret strings", SECRET not in everything, [w for w in ("token=", "reset=", "user:") if w in everything])
+    check("... and B holds none of them either", not any(SECRET in url for url in b.snap()["urls"] + list(b.snap()["history"])), list(b.snap()["history"])[:5])
 
     # ---- nothing of it reads like a leak ----
     marks = [line for line in a.text().splitlines() + b.text().splitlines() if "documents :" in line]
