@@ -45,8 +45,8 @@ pub static RELEASES: [Release; 2] = [
             Note {
                 lead: ("Tout le reste suit aussi.", "Everything else follows too."),
                 text: (
-                    "L'historique, les favoris, les extensions et les réglages se synchronisent quand vous êtes connecté. Les mots de passe et les cookies ne quittent jamais ce PC.",
-                    "History, bookmarks, extensions and settings sync when you are signed in. Passwords and cookies never leave this PC.",
+                    "Historique, favoris, extensions et réglages se synchronisent par défaut dès que vous êtes connecté, avec un interrupteur pour chaque type. Les extensions des autres PC s'installent toutes seules, avec un message. Les mots de passe et les connexions aux sites ne quittent jamais ce PC.",
+                    "History, bookmarks, extensions and settings sync by default once you are signed in, with one switch per type. Extensions from your other PCs install by themselves, with a message. Passwords and site sign-ins never leave this PC.",
                 ),
                 action: Some((Action::Devices, "Choisir ce qui est synchronisé", "Choose what is synced")),
             },

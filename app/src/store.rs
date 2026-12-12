@@ -169,6 +169,8 @@ pub struct History {
     dirty: bool,
     /// Les pages changées ici et pas encore envoyées au compte.
     pending: HashSet<String>,
+    /// Combien en contenait le fichier `history-pending.txt` la dernière fois.
+    pending_saved: usize,
 }
 
 impl History {
@@ -205,6 +207,15 @@ impl History {
                 }
             }
         }
+        // Les pages pas encore envoyées au compte quand l'application s'est fermée.
+        if let Ok(text) = fs::read_to_string(dir.join("history-pending.txt")) {
+            for url in text.lines() {
+                if history.by_url.contains_key(url) {
+                    history.pending.insert(url.to_string());
+                }
+            }
+        }
+        history.pending_saved = history.pending.len();
         history.dirty = false;
         history
     }
@@ -244,7 +255,8 @@ impl History {
     /// visites et la visite la plus récente ; un titre vide ne remplace pas
     /// celui d'ici. Rend vrai si cette page est nouvelle ici.
     pub fn merge_remote(&mut self, url: &str, title: &str, visits: u32, last: u64) -> bool {
-        if !url.starts_with("http") || url.len() > 2000 {
+        // (une adresse qui donne un accès n'entre pas ici, même venue du compte)
+        if !crate::sync::model::shareable(url) || url.len() > 2000 {
             return false;
         }
         match self.by_url.get(url) {
@@ -282,7 +294,7 @@ impl History {
             self.pending.remove(&url);
             if let Some(&index) = self.by_url.get(&url) {
                 let visit = &self.visits[index];
-                if visit.last > 0 {
+                if visit.last > 0 && crate::sync::model::shareable(&visit.url) {
                     rows.push((visit.url.clone(), visit.title.clone(), visit.visits, visit.last));
                 }
             }
@@ -301,7 +313,7 @@ impl History {
 
     /// Les `max` pages les plus récentes (première synchronisation).
     pub fn recent(&self, max: usize) -> Vec<(String, String, u32, u64)> {
-        let mut rows: Vec<&Visit> = self.visits.iter().filter(|visit| visit.last > 0 && visit.url.len() <= 2000).collect();
+        let mut rows: Vec<&Visit> = self.visits.iter().filter(|visit| visit.last > 0 && visit.url.len() <= 2000 && crate::sync::model::shareable(&visit.url)).collect();
         rows.sort_by_key(|visit| std::cmp::Reverse(visit.last));
         rows.into_iter().take(max).map(|visit| (visit.url.clone(), visit.title.clone(), visit.visits, visit.last)).collect()
     }
@@ -424,6 +436,21 @@ impl History {
     }
 
     pub fn save_if_dirty(&mut self) {
+        if self.pending.len() != self.pending_saved {
+            // Ce qui reste à envoyer survit à la fermeture : renvoyé au prochain démarrage.
+            self.pending_saved = self.pending.len();
+            let dir = data_dir();
+            if self.pending.is_empty() {
+                let _ = fs::remove_file(dir.join("history-pending.txt"));
+            } else {
+                let _ = fs::create_dir_all(&dir);
+                let text: String = self.pending.iter().filter(|url| !url.contains(['\n', '\r'])).map(|url| format!("{url}\n")).collect();
+                let temporary = dir.join("history-pending.txt.tmp");
+                if fs::write(&temporary, text).is_ok() {
+                    let _ = fs::rename(&temporary, dir.join("history-pending.txt"));
+                }
+            }
+        }
         if !self.dirty {
             return;
         }
@@ -738,6 +765,51 @@ mod history_sync_tests {
         history.merge_remote("https://a.example/", "", 7, 200);
         assert_eq!(history.recent(10)[0].2, 7);
         assert_eq!(history.recent(10)[0].3, 200);
+    }
+
+    #[test]
+    fn visits_not_yet_sent_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("vela-pending-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // (la variable ne sert qu'à ce test : les autres tests n'écrivent pas sur le disque)
+        unsafe { std::env::set_var("VELA_DATA_DIR", &dir) };
+        let mut history = History::default();
+        history.record("https://a.example/", "A", true);
+        history.record("https://b.example/", "B", true);
+        history.save_if_dirty();
+        let mut again = History::load();
+        let mut sent: Vec<String> = again.take_pending(10).into_iter().map(|row| row.0).collect();
+        sent.sort();
+        assert_eq!(sent, vec!["https://a.example/".to_string(), "https://b.example/".to_string()]);
+        // Une fois envoyé, plus rien n'est à refaire au démarrage suivant.
+        again.save_if_dirty();
+        assert!(!History::load().has_pending());
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn addresses_that_give_access_never_leave_and_never_come_in() {
+        let secrets = [
+            "https://a.example/cb?token=SECRETVALUE",
+            "https://a.example/reset?reset=SECRETVALUE",
+            "https://user:SECRETVALUE@a.example/",
+            "https://a.example/#access_token=SECRETVALUE",
+        ];
+        let mut history = History::default();
+        for url in secrets {
+            history.record(url, "Secret", true);
+        }
+        history.record("https://fine.example/", "Fine", true);
+        let sent: Vec<String> = history.take_pending(100).into_iter().map(|row| row.0).collect();
+        assert_eq!(sent, vec!["https://fine.example/".to_string()], "outgoing batches");
+        let first: Vec<String> = history.recent(100).into_iter().map(|row| row.0).collect();
+        assert_eq!(first, vec!["https://fine.example/".to_string()], "first upload");
+        for url in secrets {
+            assert!(!history.merge_remote(url, "Secret", 1, 10), "{url}");
+        }
+        assert_eq!(history.recent(100).len(), 1, "nothing came in from the account");
     }
 
     #[test]

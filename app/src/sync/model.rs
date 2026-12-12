@@ -585,6 +585,21 @@ pub fn merge_settings(base: Option<&Value>, local: &Value, remote: &Value) -> (V
     (merged, publish)
 }
 
+/// Ce qui devient « convenu » après une fusion de réglages : le document
+/// fusionné, sauf qu'une langue choisie ici que le compte n'a pas (l'autre
+/// ordinateur est revenu à « automatique ») reste dans la base : sinon elle
+/// serait vue comme un changement d'ici et renverrait l'autre en arrière.
+pub fn agreed_settings(merged: &Value, local: &Value) -> Value {
+    let mut agreed = merged.clone();
+    if let Some(object) = agreed.as_object_mut()
+        && !object.contains_key("language")
+        && !local["language"].is_null()
+    {
+        object.insert("language".to_string(), local["language"].clone());
+    }
+    agreed
+}
+
 /// L'adresse sans requête ni fragment : l'origine et le chemin.
 pub fn page_key(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
@@ -613,7 +628,7 @@ pub fn prepare_history(rows: Vec<Value>, offset: i64) -> Vec<Value> {
         .filter_map(|row| {
             let object = row.as_object()?;
             let url: String = object.get("url")?.as_str()?.chars().filter(|c| *c != '\0').collect();
-            if url.is_empty() {
+            if url.is_empty() || sensitive(&url) {
                 return None;
             }
             let title: String = object.get("title").and_then(Value::as_str).unwrap_or_default().chars().filter(|c| *c != '\0').collect();
@@ -954,6 +969,40 @@ mod tests {
         let base = json!({ "language": "fr" });
         let (merged, publish) = merge_settings(Some(&base), &local, &json!({ "language": "fr" }));
         assert!(merged.get("language").is_none() && publish);
+    }
+
+    #[test]
+    fn going_back_to_automatic_is_not_reverted_by_the_other_pc() {
+        // Deux PC d'accord sur « fr » ; le premier repasse en automatique.
+        let agreed = json!({ "language": "fr", "strict_tracking": false, "sleep_tabs": false });
+        let mut account = agreed.clone();
+        let auto = json!({ "language": null, "strict_tracking": false, "sleep_tabs": false });
+        let mut base_a = agreed.clone();
+        let mut base_b = agreed.clone();
+        let local_b = agreed.clone();
+        let mut puts = 0;
+        for _ in 0..4 {
+            let (merged, publish) = merge_settings(Some(&base_a), &auto, &account);
+            base_a = agreed_settings(&merged, &auto);
+            if publish {
+                puts += 1;
+                account = merged;
+            }
+            let (merged, publish) = merge_settings(Some(&base_b), &local_b, &account);
+            base_b = agreed_settings(&merged, &local_b);
+            if publish {
+                puts += 1;
+                account = merged;
+            }
+        }
+        assert_eq!(puts, 1, "only the first PC writes");
+        assert!(account.get("language").is_none(), "the account keeps no language: {account}");
+        // « automatique » n'est pas une valeur à suivre : l'autre PC garde sa langue, et ses
+        // changements voyagent comme avant.
+        let local_b = json!({ "language": "en", "strict_tracking": false, "sleep_tabs": false });
+        let (merged, publish) = merge_settings(Some(&base_b), &local_b, &account);
+        assert!(publish);
+        assert_eq!(merged["language"], "en");
     }
 
     #[test]
