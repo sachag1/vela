@@ -2,7 +2,7 @@
 //! qu'un appareil publie et quand, ce qu'il garde des autres, combien de
 //! temps il attend avant de se reconnecter. Tout se vérifie par des tests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -318,6 +318,70 @@ impl Backoff {
     pub fn reset(&mut self) {
         self.failures = 0;
     }
+
+    /// Une connexion vient de se terminer : l'attente ne repart de zéro que si
+    /// elle a duré. Une qui tombe aussitôt de suite ne prouve rien.
+    pub fn ended(&mut self, lasted: std::time::Duration) {
+        if lasted >= STABLE {
+            self.reset();
+        }
+    }
+}
+
+/// La durée d'une connexion qui compte comme stable.
+pub const STABLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Un refus définitif du service : une erreur 4xx qui ne passe pas en
+/// réessayant (hors session expirée, délai dépassé, trop de demandes).
+pub fn is_refusal(error: &str) -> bool {
+    let Some(rest) = error.strip_prefix("refus ") else { return false };
+    let code: u16 = rest.split(':').next().and_then(|code| code.parse().ok()).unwrap_or(0);
+    let lower = error.to_lowercase();
+    (400..500).contains(&code)
+        && ![401, 408, 429].contains(&code)
+        && !["jwt", "device revoked", "refresh token", "refresh_token", "user from sub claim"].iter().any(|sign| lower.contains(sign))
+}
+
+/// Les signaux du service regroupés : au plus une lecture par clé toutes les
+/// deux secondes, la dernière demande n'étant pas perdue.
+#[derive(Default)]
+pub struct Coalesce {
+    last: HashMap<String, u64>,
+    waiting: HashSet<String>,
+}
+
+const COALESCE: u64 = 2_000;
+
+impl Coalesce {
+    /// Vrai si la lecture peut partir tout de suite ; sinon elle est gardée
+    /// pour `due`.
+    pub fn offer(&mut self, key: &str, now: u64) -> bool {
+        match self.last.get(key) {
+            Some(last) if now < last + COALESCE => {
+                self.waiting.insert(key.to_string());
+                false
+            }
+            _ => {
+                self.last.insert(key.to_string(), now);
+                self.waiting.remove(key);
+                true
+            }
+        }
+    }
+
+    /// Les lectures gardées dont le délai est écoulé.
+    pub fn due(&mut self, now: u64) -> Vec<String> {
+        let ready: Vec<String> = self.waiting.iter().filter(|key| self.last.get(*key).is_none_or(|last| now >= last + COALESCE)).cloned().collect();
+        for key in &ready {
+            self.waiting.remove(key);
+            self.last.insert(key.clone(), now);
+        }
+        ready
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.waiting.is_empty()
+    }
 }
 
 // ------------------------------------------------- ce qui est partagé
@@ -487,6 +551,82 @@ pub fn seconds(date: &str) -> Option<u64> {
     let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
     u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second - offset).ok()
+}
+
+/// L'adresse sans requête ni fragment : l'origine et le chemin.
+pub fn page_key(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
+/// Faut-il noter cette visite dans l'historique ? Une page qui réécrit son
+/// adresse sans cesse ne donne qu'une ligne par onglet toutes les deux
+/// secondes pour la même origine et le même chemin. `last` : la dernière
+/// visite notée pour cet onglet (adresse, instant en millisecondes).
+pub fn visit_counts(last: &mut Option<(String, u64)>, url: &str, now: u64) -> bool {
+    if let Some((previous, at)) = last
+        && page_key(previous) == page_key(url)
+        && now < *at + 2_000
+    {
+        return false;
+    }
+    *last = Some((url.to_string(), now));
+    true
+}
+
+/// Les lignes d'historique prêtes à partir : les heures ramenées à l'horloge du
+/// service (`offset`, en secondes), les compteurs bornés, les caractères nuls
+/// ôtés (le service les refuse), ce qui n'est pas une ligne écarté.
+pub fn prepare_history(rows: Vec<Value>, offset: i64) -> Vec<Value> {
+    rows.into_iter()
+        .filter_map(|row| {
+            let object = row.as_object()?;
+            let url: String = object.get("url")?.as_str()?.chars().filter(|c| *c != '\0').collect();
+            if url.is_empty() {
+                return None;
+            }
+            let title: String = object.get("title").and_then(Value::as_str).unwrap_or_default().chars().filter(|c| *c != '\0').collect();
+            let visits = object.get("visits").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1_000_000);
+            let last = object.get("last").and_then(Value::as_u64).unwrap_or(0);
+            let last = u64::try_from(last as i64 + offset).unwrap_or(0);
+            Some(json!({ "url": url, "title": title, "visits": visits, "last": last }))
+        })
+        .collect()
+}
+
+/// Les secondes Unix d'une date HTTP (« Sun, 06 Nov 1994 08:49:37 GMT »).
+pub fn http_date(date: &str) -> Option<u64> {
+    let mut parts = date.split_whitespace().skip(1);
+    let day: i64 = parts.next()?.parse().ok()?;
+    let name = parts.next()?;
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|known| *known == name)? as i64 + 1;
+    let year: i64 = parts.next()?.parse().ok()?;
+    let mut clock = parts.next()?.split(':').map(|part| part.parse::<i64>().ok());
+    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+    seconds(&format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00"))
+}
+
+/// L'inverse de `seconds` : une date du service, à la seconde.
+pub fn iso_date(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    // Calendrier grégorien, années commençant en mars.
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}+00:00", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// Le curseur de l'historique, reculé de `back` secondes : les lignes écrites
+/// presque en même temps par un autre appareil ne sont pas manquées (la
+/// fusion est idempotente).
+pub fn overlap(cursor: &str, back: u64) -> String {
+    seconds(cursor).map_or_else(|| cursor.to_string(), |at| iso_date(at.saturating_sub(back)))
 }
 
 /// Un identifiant d'appareil tiré au hasard, de la forme d'un UUID.
@@ -692,6 +832,77 @@ mod tests {
         assert!(roster.set_devices(vec![device("laptop"), removed]));
         assert!(roster.tabs().is_empty());
         assert!(!roster.has("desk"));
+    }
+
+    #[test]
+    fn only_a_lasting_connection_resets_the_wait() {
+        use std::time::Duration;
+        let mut backoff = Backoff::default();
+        backoff.next(0);
+        backoff.next(0);
+        backoff.ended(Duration::from_secs(5));
+        assert_eq!(backoff.next(0), 4_000, "a connection that fell at once proves nothing");
+        backoff.ended(Duration::from_secs(61));
+        assert_eq!(backoff.next(0), 1_000);
+    }
+
+    #[test]
+    fn a_permanent_refusal_is_told_from_a_passing_failure() {
+        assert!(is_refusal("refus 400: bad request"));
+        assert!(is_refusal("refus 413: too large"));
+        assert!(!is_refusal("refus 401: JWT expired"));
+        assert!(!is_refusal("refus 429: slow down"));
+        assert!(!is_refusal("refus 408: timeout"));
+        assert!(!is_refusal("refus 400: device revoked"));
+        assert!(!is_refusal("refus 500: oops"));
+        assert!(!is_refusal("service injoignable"));
+    }
+
+    #[test]
+    fn signals_are_read_once_per_two_seconds() {
+        let mut signals = Coalesce::default();
+        assert!(signals.offer("open", 1_000));
+        let started = (0..50).filter(|step| signals.offer("open", 1_000 + step * 30)).count();
+        assert_eq!(started, 0, "the burst waits");
+        assert!(signals.offer("bookmarks", 1_100), "another kind is not held back");
+        assert!(signals.due(2_500).is_empty());
+        assert_eq!(signals.due(3_000), ["open"], "the last request is not lost");
+        assert!(signals.due(9_000).is_empty());
+        assert!(signals.is_idle());
+    }
+
+    #[test]
+    fn history_rows_are_cleaned_and_moved_to_the_service_clock() {
+        let rows = vec![
+            json!({ "url": "https://a.example/\u{0}x", "title": "T\u{0}", "visits": 0, "last": 1000 }),
+            json!({ "url": "", "title": "no url", "visits": 1, "last": 5 }),
+            json!("not an object"),
+            json!({ "url": "https://b.example/", "title": "B", "visits": 99_999_999_999u64, "last": 10 }),
+        ];
+        let sent = prepare_history(rows, -50);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], json!({ "url": "https://a.example/x", "title": "T", "visits": 1, "last": 950 }));
+        assert_eq!(sent[1]["visits"], 1_000_000);
+        assert_eq!(sent[1]["last"], 0, "never below zero");
+    }
+
+    #[test]
+    fn a_page_rewriting_its_address_leaves_one_history_row_per_two_seconds() {
+        let mut last = None;
+        let counted = (0..40).filter(|step| visit_counts(&mut last, &format!("https://a.example/p?x={step}#h{step}"), 1_000 + step * 100)).count();
+        assert_eq!(counted, 2, "4 s of rewrites give two rows");
+        assert!(visit_counts(&mut last, "https://a.example/other", 5_100), "another path counts at once");
+        assert!(visit_counts(&mut last, "https://b.example/other", 5_200));
+    }
+
+    #[test]
+    fn dates_go_both_ways() {
+        assert_eq!(http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(iso_date(784_111_777), "1994-11-06T08:49:37+00:00");
+        assert_eq!(seconds(&iso_date(1_796_000_000)), Some(1_796_000_000));
+        assert_eq!(overlap("2026-12-12T10:00:30.123456+00:00", 30), "2026-12-12T10:00:00+00:00");
+        assert_eq!(overlap("not a date", 30), "not a date");
+        assert_eq!(http_date("garbage"), None);
     }
 
     #[test]

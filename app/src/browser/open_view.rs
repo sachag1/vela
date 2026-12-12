@@ -81,6 +81,8 @@ struct Flow {
     signature: Vec<String>,
     changed: Option<Instant>,
     first: Option<Instant>,
+    /// Le service refuse ce document : on n'insiste pas avant qu'il change.
+    refused: bool,
 }
 
 impl Flow {
@@ -103,6 +105,7 @@ pub(super) struct DocsState {
     tried: HashSet<String>,
     installing: bool,
     installed: usize,
+    visits: HashMap<TabId, Option<(String, u64)>>,
     pub(super) history: HistState,
     /// La réponse de l'utilisateur à un retrait en masse, pour le prochain tour.
     mass: Mass,
@@ -397,6 +400,7 @@ impl Browser {
     /// instant de calme, ou au plus tard après cinq secondes.
     fn touch(flow: &mut Flow, signature: Vec<String>, now: Instant) {
         if signature != flow.signature {
+            flow.refused = false;
             flow.signature = signature;
             flow.changed = Some(now);
             flow.first.get_or_insert(now);
@@ -428,8 +432,10 @@ impl Browser {
                     return;
                 }
                 if !ok {
-                    flow.want = true;
-                    flow.retry_at = Some(Instant::now() + RETRY);
+                    if !flow.refused {
+                        flow.want = true;
+                        flow.retry_at = Some(Instant::now() + RETRY);
+                    }
                     return;
                 }
                 let count = doc.as_ref().and_then(|(data, _)| data.as_array()).map_or(0, Vec::len);
@@ -466,9 +472,26 @@ impl Browser {
                         }
                     }
                     None => {
-                        flow.want = true;
-                        flow.retry_at = Some(Instant::now() + RETRY);
+                        if !flow.refused {
+                            flow.want = true;
+                            flow.retry_at = Some(Instant::now() + RETRY);
+                        }
                     }
+                }
+            }
+            sync::Event::Refused { kind } => {
+                let Some(index) = index_of(&kind) else {
+                    // (l'historique, les onglets d'appareil)
+                    if kind == "tabs" {
+                        self.say(t("Le compte refuse les onglets envoyés d'ici", "The account refuses the tabs sent from here"));
+                    } else {
+                        self.history_event(sync::Event::Refused { kind });
+                    }
+                    return;
+                };
+                if !std::mem::replace(&mut self.docs.flows[index].refused, true) {
+                    let what = [t("les onglets", "the tabs"), t("les favoris", "the bookmarks"), t("les extensions", "the extensions")][index.min(2)];
+                    self.say(format!("{} {what}", t("Le compte refuse", "The account refuses")));
                 }
             }
             other => self.history_event(other),
@@ -645,6 +668,13 @@ impl Browser {
         self.docs.state.as_ref().is_some_and(|state| state.from_sync.iter().any(|known| known == uid))
     }
 
+    /// Une visite de plus dans l'historique, ou une page qui réécrit son
+    /// adresse en boucle ?
+    pub(super) fn docs_visit_counts(&mut self, id: TabId, url: &str) -> bool {
+        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
+        model::visit_counts(self.docs.visits.entry(id).or_default(), url, millis)
+    }
+
     /// Range les onglets ordinaires dans l'ordre convenu, sans toucher aux
     /// autres ni à l'onglet actif (il est repéré par son numéro).
     fn open_arrange(&mut self, order: &[String]) {
@@ -677,6 +707,7 @@ impl Browser {
         let ids: HashSet<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
         let uids: HashSet<String> = self.tabs.iter().map(|tab| tab.uid.clone()).collect();
         self.docs.seen.retain(|id, _| ids.contains(id));
+        self.docs.visits.retain(|id, _| ids.contains(id));
         self.docs.waiting.retain(|id, _| ids.contains(id));
         self.docs.dirty.retain(|id| ids.contains(id));
         self.docs.sync_loads.retain(|id, since| ids.contains(id) && since.elapsed() < GRACE * 3);
@@ -933,11 +964,19 @@ impl Browser {
         let closed: HashSet<String> = doc.closed.iter().cloned().collect();
         // (un document tronqué ou en partie illisible ne retire rien)
         let mut outcome = lists::merge(base.as_deref(), &local, &closed, &items, true, key);
-        if skipped {
-            outcome.remove_local.clear();
+        // Un document en partie illisible, ou plein (ce qui n'y tient plus y
+        // manque sans avoir été retiré), ne retire rien ici.
+        let full = if index == 1 {
+            items.len() >= MAX_BOOKMARKS || items.iter().map(|item| item.to_string().len()).sum::<usize>() >= BOOKMARKS_BYTES / 10 * 9
+        } else {
+            items.len() >= MAX_EXTENSIONS
+        };
+        let mut merged: Vec<Value> = outcome.merged.iter().chain(&outcome.add_local).cloned().collect();
+        if skipped || full {
+            let spared: HashSet<String> = std::mem::take(&mut outcome.remove_local).into_iter().collect();
+            merged.extend(local.iter().filter(|item| spared.contains(&key(item))).cloned());
         }
         let remote_keys: HashSet<String> = items.iter().map(key).collect();
-        let mut merged: Vec<Value> = outcome.merged.iter().chain(&outcome.add_local).cloned().collect();
         if index == 1 {
             // Les favoris envoyés tiennent dans la limite du service : le
             // reste demeure ici et n'est pas compté comme retiré.

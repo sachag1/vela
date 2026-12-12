@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use vela_shell::trace::mark;
 
 use super::Browser;
+use crate::dev::t;
 use crate::sync::{self, model};
 
 const PUSH_EVERY: Duration = Duration::from_secs(30);
@@ -27,6 +28,14 @@ pub(super) struct HistState {
     sent: Vec<(String, String, u32, u64)>,
     next_push: Option<Instant>,
     retry_at: Option<Instant>,
+    /// La page lue était pleine : la suivante reprend là, sans reculer.
+    more: bool,
+    /// Un effacement est parti, sa réponse n'est pas revenue.
+    clearing: bool,
+    /// Une lecture partie avant un effacement : son résultat est jeté.
+    discard: bool,
+    /// Le service refuse l'historique : dit une fois.
+    refused: bool,
 }
 
 impl Browser {
@@ -53,12 +62,24 @@ impl Browser {
                 self.history.requeue(&recent);
             }
         }
+        // Un effacement qui n'a pas abouti (hors ligne, échec) est refait avant
+        // tout envoi ou toute lecture.
+        let pending = self.docs.state.as_ref().is_some_and(|state| state.clear_pending);
+        if pending {
+            let flow = &mut self.docs.history;
+            if !flow.clearing && flow.retry_at.is_none_or(|at| now >= at) {
+                flow.clearing = true;
+                self.live.live.clear_history();
+            }
+            return;
+        }
         let flow = &mut self.docs.history;
         if flow.want_pull && !flow.pulling && flow.retry_at.is_none_or(|at| now >= at) {
             flow.want_pull = false;
             flow.pulling = true;
             let cursor = self.docs.state.as_ref().map(|state| state.history_cursor.clone()).unwrap_or_default();
-            self.live.live.pull_history(&cursor);
+            let overlap = !std::mem::take(&mut flow.more);
+            self.live.live.pull_history(&cursor, overlap);
         }
         let flow = &mut self.docs.history;
         if !flow.pushing && flow.next_push.is_none_or(|at| now >= at) && self.history.has_pending() {
@@ -80,9 +101,14 @@ impl Browser {
         let on = self.history_on();
         match event {
             sync::Event::HistoryChanged if on => self.docs.history.want_pull = true,
-            sync::Event::History { rows, cursor, cleared_at, ok } => {
+            sync::Event::History { rows, cursor, cleared_at, offset, ok } => {
                 self.docs.history.pulling = false;
                 if !on {
+                    return;
+                }
+                // Lue avant un effacement : ce qu'elle porte est périmé.
+                if std::mem::take(&mut self.docs.history.discard) {
+                    self.docs.history.want_pull = true;
                     return;
                 }
                 if !ok {
@@ -96,8 +122,9 @@ impl Browser {
                 // un ordinateur qui rejoint le compte garde ce qu'il a).
                 let known = std::mem::replace(&mut state.history_read, true);
                 if let Some(cleared) = cleared_at.filter(|cleared| *cleared != state.cleared_seen) {
+                    // (les heures d'ici sont ramenées à l'horloge du service)
                     if known && let Some(seconds) = model::seconds(&cleared) {
-                        self.history.clear_before(seconds);
+                        self.history.clear_before(seconds.saturating_add_signed(-offset));
                     }
                     state.cleared_seen = cleared;
                 }
@@ -115,6 +142,7 @@ impl Browser {
                 state.save();
                 if count >= PAGE {
                     self.docs.history.want_pull = true;
+                    self.docs.history.more = true;
                 }
                 if count > 0 {
                     mark(&format!("historique : {count} page(s) reçue(s)"));
@@ -137,9 +165,30 @@ impl Browser {
                 }
             }
             sync::Event::HistoryCleared(Some(at)) => {
+                self.docs.history.clearing = false;
+                self.docs.history.want_pull = true;
                 if let Some(state) = self.docs.state.as_mut() {
                     state.cleared_seen = at;
+                    state.clear_pending = false;
                     state.save();
+                }
+            }
+            sync::Event::HistoryCleared(None) => {
+                let flow = &mut self.docs.history;
+                flow.clearing = false;
+                flow.retry_at = Some(Instant::now() + RETRY);
+            }
+            sync::Event::Refused { kind } if kind == "history" => {
+                // (ce qui a été refusé est abandonné : le renvoyer ne changerait rien)
+                self.docs.history.clearing = false;
+                if let Some(state) = self.docs.state.as_mut()
+                    && state.clear_pending
+                {
+                    state.clear_pending = false;
+                    state.save();
+                }
+                if !std::mem::replace(&mut self.docs.history.refused, true) {
+                    self.say(t("Le compte refuse l'historique envoyé d'ici", "The account refuses the history sent from here"));
                 }
             }
             _ => {}
@@ -150,8 +199,17 @@ impl Browser {
     pub(super) fn clear_history(&mut self) {
         self.history.clear();
         if self.history_on() {
-            self.docs.history.sent.clear();
-            self.live.live.clear_history();
+            let flow = &mut self.docs.history;
+            flow.sent.clear();
+            flow.discard = flow.pulling;
+            flow.want_pull = true;
+            flow.retry_at = None;
+            // (noté d'abord : si l'envoi échoue ou si on est hors ligne,
+            // l'effacement sera refait)
+            if let Some(state) = self.docs.state.as_mut() {
+                state.clear_pending = true;
+                state.save();
+            }
         }
     }
 }

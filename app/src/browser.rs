@@ -1671,7 +1671,7 @@ impl Browser {
                 if let Some(tab) = self.tab_mut(id) {
                     if tab.url != url {
                         tab.url = url.clone();
-                        if !self.private {
+                        if !self.private && self.docs_visit_counts(id, &url) {
                             self.history.record(&url, "", true);
                         }
                         self.docs_url_changed(id);

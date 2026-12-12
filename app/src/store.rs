@@ -254,13 +254,15 @@ impl History {
                 if known.visits > visits || known.last > last {
                     self.pending.insert(url.to_string());
                 }
-                if !title.is_empty() && (known.title.is_empty() || last >= known.last) && title != known.title {
+                let title_changed = !title.is_empty() && (known.title.is_empty() || last >= known.last) && title != known.title;
+                if title_changed {
                     known.title = title.to_string();
                     known.haystack = format!("{} {}", url.to_lowercase(), title.to_lowercase());
                 }
+                let changed = known.visits < visits || known.last < last;
                 known.visits = known.visits.max(visits);
                 known.last = known.last.max(last);
-                self.dirty = true;
+                self.dirty |= changed || title_changed;
                 false
             }
             None => {
@@ -451,7 +453,12 @@ impl History {
             let _ = fs::remove_file(dir.join("bookmarks.tsv"));
         } else {
             let text: String = marks.iter().map(|visit| format!("{}\t{}\n", visit.url, visit.title.replace(['\t', '\n', '\r'], " "))).collect();
-            let _ = fs::write(dir.join("bookmarks.tsv"), text);
+            // (écrit à côté, puis renommé : un arrêt en plein milieu ne laisse
+            // jamais un fichier tronqué)
+            let temporary = dir.join("bookmarks.tsv.tmp");
+            if fs::write(&temporary, text).is_ok() {
+                let _ = fs::rename(&temporary, dir.join("bookmarks.tsv"));
+            }
         }
     }
 }
@@ -743,5 +750,23 @@ mod history_sync_tests {
         let urls: Vec<String> = history.recent(10).into_iter().map(|row| row.0).collect();
         assert_eq!(urls, vec!["https://new.example/".to_string()]);
         assert_eq!(history.bookmarks().len(), 1, "the bookmark stays");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_row_we_already_have_does_not_make_the_history_dirty() {
+        let mut history = History::default();
+        assert!(history.merge_remote("https://a.example/", "A", 3, 1_000));
+        history.dirty = false;
+        // (relue après un recul du curseur : rien de neuf)
+        assert!(!history.merge_remote("https://a.example/", "A", 3, 1_000));
+        assert!(!history.merge_remote("https://a.example/", "A", 2, 900));
+        assert!(!history.dirty, "nothing changed, nothing to write");
+        assert!(!history.merge_remote("https://a.example/", "A", 4, 1_000));
+        assert!(history.dirty, "a real change is written");
     }
 }

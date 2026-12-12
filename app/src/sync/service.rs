@@ -1,17 +1,53 @@
 //! Les demandes au service pour les appareils et leurs onglets ouverts.
 //! Tout est bloquant : c'est le fil de la synchronisation qui appelle.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicI64, Ordering},
+    time::Duration,
+};
 
 use serde_json::{json, Value};
 
-use super::model::{Device, OpenTabs, Remote};
+use super::model::{self, Device, OpenTabs, Remote};
 use crate::{
     account::{self, Session},
     store,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// L'avance du service sur l'horloge d'ici, en secondes (d'après l'en-tête
+/// Date de sa dernière réponse).
+static OFFSET: AtomicI64 = AtomicI64::new(0);
+
+pub fn clock_offset() -> i64 {
+    OFFSET.load(Ordering::Relaxed)
+}
+
+/// Une demande, dont on retient l'heure du service.
+fn send(request: ureq::Request) -> Result<ureq::Response, String> {
+    let response = request.call().map_err(fail)?;
+    note_date(&response);
+    Ok(response)
+}
+
+fn note_date(response: &ureq::Response) {
+    if let Some(server) = response.header("Date").and_then(model::http_date) {
+        let local = crate::store::now();
+        OFFSET.store(server as i64 - local as i64, Ordering::Relaxed);
+    }
+}
+
+/// Un refus du service (4xx) est dit comme tel : réessayer n'y change rien.
+fn fail(error: ureq::Error) -> String {
+    match &error {
+        ureq::Error::Status(code, _) if (400..500).contains(code) => {
+            let code = *code;
+            format!("refus {code}: {}", account::failure(error))
+        }
+        _ => account::failure(error),
+    }
+}
 
 fn request(method: &str, path: &str, session: &Session) -> ureq::Request {
     ureq::request(method, &format!("{}{path}", account::service()))
@@ -21,7 +57,8 @@ fn request(method: &str, path: &str, session: &Session) -> ureq::Request {
 }
 
 fn call(session: &Session, function: &str, arguments: Value) -> Result<Value, String> {
-    let response = request("POST", &format!("/rest/v1/rpc/{function}"), session).send_json(arguments).map_err(account::failure)?;
+    let response = request("POST", &format!("/rest/v1/rpc/{function}"), session).send_json(arguments).map_err(fail)?;
+    note_date(&response);
     Ok(response.into_json().unwrap_or(Value::Null))
 }
 
@@ -41,7 +78,7 @@ pub fn revoke(session: &Session, device: &str) -> Result<(), String> {
 pub fn devices(session: &Session) -> Result<Vec<Device>, String> {
     request("GET", "/rest/v1/devices?select=id,name,platform,last_seen,revoked_at&order=created_at", session)
         .call()
-        .map_err(account::failure)?
+        .map_err(fail)?
         .into_json()
         .map_err(|error| error.to_string())
 }
@@ -52,7 +89,7 @@ pub fn tabs(session: &Session, device: Option<&str>) -> Result<Vec<Remote>, Stri
     if let Some(device) = device {
         path.push_str(&format!("&device_id=eq.{device}"));
     }
-    let rows: Vec<Value> = request("GET", &path, session).call().map_err(account::failure)?.into_json().map_err(|error| error.to_string())?;
+    let rows: Vec<Value> = request("GET", &path, session).call().map_err(fail)?.into_json().map_err(|error| error.to_string())?;
     // Une ligne illisible (écrite par une version plus récente) est sautée.
     Ok(rows.into_iter().filter_map(|row| serde_json::from_value(row).ok()).collect())
 }
@@ -62,13 +99,13 @@ pub fn publish(session: &Session, device: &str, rev: u64, tabs: &OpenTabs) -> Re
     request("POST", "/rest/v1/device_tabs?on_conflict=device_id", session)
         .set("Prefer", "resolution=merge-duplicates,return=minimal")
         .send_json(json!({ "device_id": device, "data": tabs, "rev": rev }))
-        .map_err(account::failure)
+        .map_err(fail)
         .map(|_| ())
 }
 
 /// Efface du service les onglets de cet appareil.
 pub fn unpublish(session: &Session, device: &str) -> Result<(), String> {
-    request("DELETE", &format!("/rest/v1/device_tabs?device_id=eq.{device}"), session).call().map_err(account::failure).map(|_| ())
+    request("DELETE", &format!("/rest/v1/device_tabs?device_id=eq.{device}"), session).call().map_err(fail).map(|_| ())
 }
 
 // ---------- les documents et l'historique ----------
@@ -87,7 +124,7 @@ pub enum Put {
 pub fn doc_get(session: &Session, kind: &str) -> Result<Option<(Value, String)>, String> {
     let rows: Value = request("GET", &format!("/rest/v1/documents?kind=eq.{kind}&select=data,updated_at"), session)
         .call()
-        .map_err(account::failure)?
+        .map_err(fail)?
         .into_json()
         .map_err(|error| error.to_string())?;
     Ok(rows.get(0).map(|row| (row["data"].clone(), row["updated_at"].as_str().unwrap_or_default().to_string())))
@@ -118,7 +155,7 @@ pub fn doc_put(session: &Session, device: &str, kind: &str, data: &Value, seen: 
         }
         // Créé ailleurs entre-temps.
         Err(ureq::Error::Status(409, _)) if seen.is_none() => Ok(Put::Conflict(doc_get(session, kind)?)),
-        Err(error) => Err(account::failure(error)),
+        Err(error) => Err(fail(error)),
     }
 }
 
@@ -129,13 +166,12 @@ pub fn history_since(session: &Session, cursor: &str) -> Result<Vec<Value>, Stri
     if !cursor.is_empty() {
         path.push_str(&format!("&updated_at=gt.{}", store::encode(cursor)));
     }
-    request("GET", &path, session).call().map_err(account::failure)?.into_json().map_err(|error| error.to_string())
+    send(request("GET", &path, session))?.into_json().map_err(|error| error.to_string())
 }
 
 /// Quand l'historique du compte a été effacé pour la dernière fois.
 pub fn history_cleared(session: &Session) -> Result<Option<String>, String> {
-    let rows: Value =
-        request("GET", "/rest/v1/history_state?select=cleared_at", session).call().map_err(account::failure)?.into_json().map_err(|error| error.to_string())?;
+    let rows: Value = send(request("GET", "/rest/v1/history_state?select=cleared_at", session))?.into_json().map_err(|error| error.to_string())?;
     Ok(rows[0]["cleared_at"].as_str().map(str::to_string))
 }
 

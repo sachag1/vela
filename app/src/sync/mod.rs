@@ -33,11 +33,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vela_shell::trace::mark;
 
-use self::model::{Backoff, Device, Kinds, OpenTabs, Outbox, Remote, Roster};
+use self::model::{Backoff, Coalesce, Device, Kinds, OpenTabs, Outbox, Remote, Roster};
 use crate::{
     account::{self, Session},
     store,
 };
+
+/// De combien l'historique relu recule (secondes).
+const HISTORY_OVERLAP: u64 = 30;
 
 /// Redire au service que l'appareil est là : toutes les cinq minutes.
 const PRESENT_EVERY: Duration = Duration::from_secs(300);
@@ -85,7 +88,7 @@ impl Prefs {
 
     fn save(&self) {
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(store::data_dir().join("sync.json"), text);
+            let _ = state::write_atomic(&store::data_dir().join("sync.json"), &text);
         }
     }
 }
@@ -112,7 +115,7 @@ enum Command {
     /// Envoyer un document, si le compte en est resté à `seen`.
     PutDoc { kind: String, data: Value, seen: Option<String> },
     /// Lire l'historique du compte modifié après ce curseur.
-    PullHistory(String),
+    PullHistory { cursor: String, overlap: bool },
     PushHistory(Vec<Value>),
     ClearHistory,
     /// Cet appareil quitte le compte (déconnexion).
@@ -145,7 +148,10 @@ pub enum Event {
     DocPut { kind: String, put: Option<Put> },
     /// Une page d'historique : les lignes, le nouveau curseur, et la date du
     /// dernier effacement du compte.
-    History { rows: Vec<Value>, cursor: String, cleared_at: Option<String>, ok: bool },
+    History { rows: Vec<Value>, cursor: String, cleared_at: Option<String>, offset: i64, ok: bool },
+    /// Le service refuse pour de bon ce que ce genre lui envoie (ou demande) :
+    /// inutile de réessayer tant que le document ne change pas.
+    Refused { kind: String },
     HistoryPushed(bool),
     /// L'historique du compte a été effacé : la date.
     HistoryCleared(Option<String>),
@@ -246,8 +252,8 @@ impl Live {
         self.send(Command::PutDoc { kind: kind.to_string(), data, seen });
     }
 
-    pub fn pull_history(&self, cursor: &str) {
-        self.send(Command::PullHistory(cursor.to_string()));
+    pub fn pull_history(&self, cursor: &str, overlap: bool) {
+        self.send(Command::PullHistory { cursor: cursor.to_string(), overlap });
     }
 
     pub fn push_history(&self, rows: Vec<Value>) {
@@ -301,6 +307,9 @@ struct Worker {
     status: Status,
     /// Le service garde des onglets de cet appareil.
     published: bool,
+    /// Depuis quand la connexion tient.
+    connected_at: Option<Instant>,
+    signals: Coalesce,
 }
 
 fn now() -> u64 {
@@ -320,6 +329,8 @@ impl Worker {
             next_try: Instant::now(),
             status: Status::Connecting,
             published: false,
+            connected_at: None,
+            signals: Coalesce::default(),
         }
     }
 
@@ -436,8 +447,11 @@ impl Worker {
                 match result {
                     Ok(doc) => self.emit(Event::Doc { kind, doc, ok: true }),
                     Err(error) => {
+                        let refused = self.refused(&kind, &error);
                         self.emit(Event::Doc { kind, doc: None, ok: false });
-                        self.transport_failed(error);
+                        if !refused {
+                            self.transport_failed(error);
+                        }
                     }
                 }
             }
@@ -449,34 +463,48 @@ impl Worker {
                 match result {
                     Ok(put) => self.emit(Event::DocPut { kind, put: Some(put) }),
                     Err(error) => {
+                        let refused = self.refused(&kind, &error);
                         self.emit(Event::DocPut { kind, put: None });
-                        self.transport_failed(error);
+                        if !refused {
+                            self.transport_failed(error);
+                        }
                     }
                 }
             }
-            Command::PullHistory(cursor) => {
+            Command::PullHistory { cursor, overlap } => {
+                // (la lecture recule de 30 s : ce qu'un autre appareil a écrit
+                // presque en même temps n'est pas manqué, la fusion est
+                // idempotente)
+                let from = if overlap { model::overlap(&cursor, HISTORY_OVERLAP) } else { cursor.clone() };
                 let result = match &self.link {
-                    Some(link) => service::history_since(&link.session, &cursor).and_then(|rows| Ok((rows, service::history_cleared(&link.session)?))),
+                    Some(link) => service::history_since(&link.session, &from).and_then(|rows| Ok((rows, service::history_cleared(&link.session)?))),
                     None => Err("hors ligne".to_string()),
                 };
                 match result {
                     Ok((rows, cleared_at)) => {
                         let cursor = rows.last().and_then(|row| row["updated_at"].as_str()).map_or(cursor, str::to_string);
-                        self.emit(Event::History { rows, cursor, cleared_at, ok: true });
+                        self.emit(Event::History { rows, cursor, cleared_at, offset: service::clock_offset(), ok: true });
                     }
                     Err(error) => {
-                        self.emit(Event::History { rows: Vec::new(), cursor, cleared_at: None, ok: false });
-                        self.transport_failed(error);
+                        let refused = self.refused("history", &error);
+                        self.emit(Event::History { rows: Vec::new(), cursor, cleared_at: None, offset: 0, ok: false });
+                        if !refused {
+                            self.transport_failed(error);
+                        }
                     }
                 }
             }
             Command::PushHistory(rows) => {
+                let rows = model::prepare_history(rows, service::clock_offset());
                 let result = match &self.link {
                     Some(link) => service::push_history(&link.session, &self.prefs.device, &rows),
                     None => Err("hors ligne".to_string()),
                 };
-                self.emit(Event::HistoryPushed(result.is_ok()));
-                if let Err(error) = result {
+                let refused = result.as_ref().err().is_some_and(|error| self.refused("history", error));
+                self.emit(Event::HistoryPushed(result.is_ok() || refused));
+                if let Err(error) = result
+                    && !refused
+                {
                     self.transport_failed(error);
                 }
             }
@@ -488,8 +516,11 @@ impl Worker {
                 match result {
                     Ok(at) => self.emit(Event::HistoryCleared(at)),
                     Err(error) => {
+                        let refused = self.refused("history", &error);
                         self.emit(Event::HistoryCleared(None));
-                        self.transport_failed(error);
+                        if !refused {
+                            self.transport_failed(error);
+                        }
                     }
                 }
             }
@@ -501,6 +532,17 @@ impl Worker {
                 self.next_try = Instant::now();
             }
         }
+    }
+
+    /// Le service refuse pour de bon : la fenêtre en est avertie, la
+    /// connexion reste ouverte.
+    fn refused(&self, kind: &str, error: &str) -> bool {
+        if !model::is_refusal(error) {
+            return false;
+        }
+        mark(&format!("direct : refus du service ({kind})"));
+        self.emit(Event::Refused { kind: kind.to_string() });
+        true
     }
 
     /// Une demande de document ou d'historique a échoué : si ce n'est pas
@@ -521,6 +563,9 @@ impl Worker {
 
     fn failed(&mut self, mut error: String) {
         self.drop_link();
+        if let Some(since) = self.connected_at.take() {
+            self.backoff.ended(since.elapsed());
+        }
         // Jeton refusé avant sa fin : on en demande un autre. Si cela aussi
         // est refusé, c'est cette erreur-là qui compte (session fermée).
         if error.to_lowercase().contains("jwt") {
@@ -592,7 +637,7 @@ impl Worker {
         self.link = Some(Link { session, channel, present_at: Instant::now() });
         self.read_devices()?;
         self.read_tabs(None)?;
-        self.backoff.reset();
+        self.connected_at = Some(Instant::now());
         self.set_status(Status::Live);
         self.emit(Event::Shared(String::new()));
         // Les documents et l'historique aussi : ce qui a changé hors ligne.
@@ -639,6 +684,14 @@ impl Worker {
         let changes = link.channel.poll()?;
         let mut devices = false;
         let mut stale: Vec<String> = Vec::new();
+        let time = now();
+        for key in self.signals.due(time) {
+            match key.split_once(':') {
+                Some(("tabs", device)) => stale.push(device.to_string()),
+                Some(("doc", kind)) => self.emit(Event::DocChanged(kind.to_string())),
+                _ => self.emit(Event::HistoryChanged),
+            }
+        }
         for change in changes {
             let device = change["device"].as_str().unwrap_or_default();
             match change["what"].as_str() {
@@ -649,16 +702,25 @@ impl Worker {
                         if self.roster.remove(device) {
                             self.emit_lists();
                         }
-                    } else if self.roster.stale(device, change["rev"].as_u64().unwrap_or(u64::MAX)) && !stale.iter().any(|known| known == device) {
+                    } else if self.roster.stale(device, change["rev"].as_u64().unwrap_or(u64::MAX))
+                        && !stale.iter().any(|known| known == device)
+                        && self.signals.offer(&format!("tabs:{device}"), time)
+                    {
                         stale.push(device.to_string());
                     }
                 }
                 Some("doc") if device != self.prefs.device => {
-                    if let Some(kind) = change["kind"].as_str() {
+                    if let Some(kind) = change["kind"].as_str()
+                        && self.signals.offer(&format!("doc:{kind}"), time)
+                    {
                         self.emit(Event::DocChanged(kind.to_string()));
                     }
                 }
-                Some("history") if device != self.prefs.device => self.emit(Event::HistoryChanged),
+                Some("history") if device != self.prefs.device => {
+                    if self.signals.offer("history", time) {
+                        self.emit(Event::HistoryChanged);
+                    }
+                }
                 Some("devices") => devices = true,
                 _ => {}
             }
@@ -690,9 +752,19 @@ impl Worker {
         if self.prefs.kinds.tabs {
             let time = now();
             if let Some((rev, tabs)) = self.outbox.due(time).map(|(rev, tabs)| (rev, tabs.clone())) {
-                service::publish(&link.session, &self.prefs.device, rev, &tabs)?;
-                self.outbox.sent(rev, tabs, time);
-                self.published = true;
+                match service::publish(&link.session, &self.prefs.device, rev, &tabs) {
+                    Ok(()) => {
+                        self.outbox.sent(rev, tabs, time);
+                        self.published = true;
+                    }
+                    // Refusé pour de bon : on n'insiste pas, le prochain
+                    // changement repartira.
+                    Err(error) if model::is_refusal(&error) => {
+                        self.outbox.sent(rev, tabs, time);
+                        self.refused("tabs", &error);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(())
