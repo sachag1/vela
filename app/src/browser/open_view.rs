@@ -100,8 +100,13 @@ pub(super) struct DocsState {
     /// Les identités des onglets ordinaires au dernier tour : ce qui a disparu
     /// depuis est fermé.
     prev: HashSet<String>,
+    /// Les onglets écrits épinglés la dernière fois dans le document des
+    /// onglets ouverts.
+    marked: HashSet<String>,
     sync_loads: HashMap<TabId, Instant>,
     protected: HashSet<String>,
+    /// Les pages gardées en arrière-plan au dernier tour.
+    kept: HashSet<String>,
     /// Extensions à installer, celles déjà essayées depuis le lancement.
     to_install: Vec<String>,
     tried: HashSet<String>,
@@ -198,11 +203,25 @@ impl Browser {
 
     /// Les onglets d'ici admis dans le document, dans l'ordre de la barre.
     fn open_local(&self) -> Vec<Entry> {
+        // Un onglet épinglé garde sa place dans le document (épingler n'est pas
+        // fermer) ; marqué s'ils sont partagés, pour que celui qui reçoit les
+        // épinglés par ailleurs ne le crée pas une seconde fois. Il garde son
+        // adresse d'origine : le naviguer ne bouge rien ailleurs.
+        let pinned_shared = self.live.live.prefs.kinds.pinned;
         self.tabs
             .iter()
-            .filter(|tab| tab.kind == Kind::Normal && !tab.uid.is_empty() && model::shareable(&tab.url) && tab.url.len() < 2000)
+            .filter(|tab| !tab.uid.is_empty() && model::shareable(&tab.url) && tab.url.len() < 2000)
             .take(MAX_TABS)
-            .map(|tab| Entry { uid: tab.uid.clone(), space: tab.space.clone(), url: tab.url.clone(), title: tab.title.chars().take(200).collect() })
+            .map(|tab| {
+                let normal = tab.kind == Kind::Normal;
+                Entry {
+                    uid: tab.uid.clone(),
+                    space: tab.space.clone(),
+                    url: if normal { tab.url.clone() } else { tab.home.clone() },
+                    title: tab.title.chars().take(200).collect(),
+                    pinned: !normal && pinned_shared,
+                }
+            })
             .collect()
     }
 
@@ -302,8 +321,12 @@ impl Browser {
         // Ce qui est montré ou joué a changé : ce qui attendait peut passer.
         if self.docs.flows[0].active && self.docs.flows[0].remote.is_some() && !self.docs.flows[0].inflight {
             let protected = self.protected_uids();
-            if protected != self.docs.protected {
+            // (de même une page gardée en arrière-plan qui ne l'est plus : l'adresse
+            // du compte qu'elle attendait peut enfin passer)
+            let kept = self.keep_uids();
+            if protected != self.docs.protected || kept != self.docs.kept {
                 self.docs.protected = protected;
+                self.docs.kept = kept;
                 self.docs.flows[0].holding = true;
             }
         }
@@ -342,15 +365,8 @@ impl Browser {
         if assigned {
             self.dirty = true;
         }
-        // (épingler n'est pas fermer : si les épinglés ne sont pas partagés, les
-        // autres ordinateurs ne verraient plus l'onglet nulle part)
-        let pinned_shared = self.live.live.prefs.kinds.pinned;
-        let existing: HashSet<String> = self
-            .tabs
-            .iter()
-            .filter(|tab| !tab.uid.is_empty() && (tab.kind == Kind::Normal || (!pinned_shared && matches!(tab.kind, Kind::Pinned | Kind::Essential))))
-            .map(|tab| tab.uid.clone())
-            .collect();
+        // (épingler n'est pas fermer : l'onglet reste dans le document)
+        let existing: HashSet<String> = self.tabs.iter().filter(|tab| !tab.uid.is_empty()).map(|tab| tab.uid.clone()).collect();
         // Un onglet dont l'adresse change sans cesse n'est envoyé qu'à un
         // rythme qui ralentit ; un changement de fragment seul n'envoie rien.
         let millis = self.docs.started.map_or(0, |started| started.elapsed().as_millis() as u64) + 1;
@@ -445,13 +461,13 @@ impl Browser {
         }
         let flow = &mut self.docs.flows[3];
         if publish {
-            flow.pending = Some(Pending { base: merged.clone(), sent: merged.clone(), closed: Vec::new() });
+            flow.pending = Some(Pending { base: model::agreed_settings(&merged, &local), sent: merged.clone(), closed: Vec::new() });
             flow.inflight = true;
             mark("documents : settings envoyé");
             self.live.live.put_doc("settings", merged, remote.at);
         } else if let Some(state) = self.docs.state.as_mut() {
             // (rien à envoyer : ce qui est convenu devient la base)
-            state.settings.base = Some(vec![merged]);
+            state.settings.base = Some(vec![model::agreed_settings(&merged, &local)]);
             state.settings.at = remote.at;
             state.save();
         }
@@ -633,6 +649,8 @@ impl Browser {
         let protected = self.protected_uids();
         let keep = self.keep_uids();
         let mass = std::mem::take(&mut self.docs.mass);
+        let marked = std::mem::take(&mut self.docs.marked);
+        self.docs.marked = local.iter().filter(|entry| entry.pinned).map(|entry| entry.uid.clone()).collect();
         let Some(state) = self.docs.state.as_mut() else { return };
         let closed: HashSet<String> = state.open.closed.iter().cloned().collect();
         let base = if remote.data.is_none() { None } else { state.open.base.clone() };
@@ -654,6 +672,7 @@ impl Browser {
                 keep: &keep,
                 mass,
                 suspect,
+                marked: &marked,
             },
             &mut mint,
         );
@@ -717,7 +736,7 @@ impl Browser {
                 Op::Update { uid, space, url } => self.open_update(&uid, space, url),
             }
         }
-        self.docs.prev = self.tabs.iter().filter(|tab| tab.kind == Kind::Normal && !tab.uid.is_empty()).map(|tab| tab.uid.clone()).collect();
+        self.docs.prev = self.tabs.iter().filter(|tab| !tab.uid.is_empty()).map(|tab| tab.uid.clone()).collect();
         if let Some(state) = self.docs.state.as_ref() {
             state.save();
         }
@@ -802,6 +821,8 @@ impl Browser {
             (Some(Ask::Join), choice) => {
                 if choice == "keep" {
                     let kinds = &mut self.live.live.prefs.kinds;
+                    kinds.spaces = false;
+                    kinds.pinned = false;
                     kinds.tabs = false;
                     kinds.history = false;
                     kinds.bookmarks = false;
@@ -812,7 +833,7 @@ impl Browser {
                 if let Some(user) = self.docs.state.as_ref().map(|state| state.user.clone()) {
                     state::remember_account(&user);
                 }
-                        self.live.live.hold = false;
+                self.live.live.hold = false;
                 self.live.live.configure();
             }
             (None, _) => {}
@@ -916,7 +937,9 @@ impl Browser {
     }
 
     fn open_add(&mut self, entry: Entry, after: Option<String>) {
+        // (épinglé là-bas : si les épinglés sont partagés ici aussi, il arrive par eux)
         if self.tabs.iter().any(|tab| tab.uid == entry.uid)
+            || (entry.pinned && self.live.live.prefs.kinds.pinned)
             || !store::is_web_address(&entry.url, false)
             || model::sensitive(&entry.url)
             || !self.spaces.iter().any(|space| space.id == entry.space)
@@ -1169,6 +1192,12 @@ impl Browser {
                 let extensions: Vec<String> = self.extension_items().iter().map(key_id).collect();
                 mark(&format!("docs-dump extensions {}", extensions.join(" ")));
                 mark(&format!("docs-dump history {}", self.history.recent(5000).iter().map(|(url, _, visits, _)| format!("{url}~{visits}")).collect::<Vec<_>>().join(" ")));
+                let ask = match self.docs.ask {
+                    Some(Ask::Mass) => "mass",
+                    Some(Ask::Join) => "join",
+                    None => "none",
+                };
+                mark(&format!("docs-dump ask {ask}"));
                 mark(&format!(
                     "docs-dump settings {} {} {}",
                     self.settings.language.clone().unwrap_or_default(),
@@ -1198,6 +1227,18 @@ impl Browser {
                 self.settings.save();
             }
             "visit" => self.history.record(value, "Visited", true),
+            // La réponse à la question posée (`close`, `keep`, `all`).
+            "answer" => self.docs_answer(value, cx),
+            // Les onglets d'ici n'ont pas été regardés depuis longtemps.
+            "age" => {
+                let old = Instant::now().checked_sub(TOUCHED * 2);
+                if let Some(old) = old {
+                    for tab in &self.tabs {
+                        self.docs.seen.insert(tab.id, old);
+                    }
+                }
+                self.docs.dirty.clear();
+            }
             "clear-history" => self.clear_history(),
             _ => {}
         }

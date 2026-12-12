@@ -94,13 +94,17 @@ impl Browser {
         let tabs: Vec<Value> = self
             .tabs
             .iter()
-            .filter(|tab| tab.kind != Kind::Normal)
+            // (une adresse qui donne accès, ou un fichier d'ici, ne part pas)
+            .filter(|tab| tab.kind != Kind::Normal && model::shareable(&tab.home) && tab.home.len() < 2000)
             .map(|tab| {
                 json!({
                     "space": tab.space,
                     "kind": if tab.kind == Kind::Essential { "essential" } else { "pinned" },
                     "title": tab.title,
                     "url": tab.home,
+                    // (l'identité de l'onglet : un ordinateur qui le désépingle
+                    // ou le ferme parle du même onglet dans les onglets ouverts)
+                    "uid": tab.uid,
                 })
             })
             .collect();
@@ -159,24 +163,35 @@ impl Browser {
                 space = first.clone();
             }
             let title = entry["title"].as_str().unwrap_or_default().to_string();
+            let uid = entry["uid"].as_str().filter(|uid| !uid.is_empty() && uid.len() <= 64).unwrap_or_default().to_string();
+            // (la même identité d'abord : l'onglet a pu changer d'espace entre-temps)
             let same = old
                 .iter()
-                .position(|tab| tab.kind == kind && tab.home == url && (kind == Kind::Essential || tab.space == space));
+                .position(|tab| tab.kind == kind && !uid.is_empty() && tab.uid == uid)
+                .or_else(|| old.iter().position(|tab| tab.kind == kind && tab.home == url && (kind == Kind::Essential || tab.space == space)));
             let tab = match same {
                 Some(index) => {
                     let mut tab = old.remove(index);
                     tab.title = title;
                     tab.space = space;
+                    if tab.uid.is_empty() {
+                        tab.uid = uid;
+                    }
                     tab
                 }
                 None => {
                     // Un onglet ordinaire d'ici, à la même adresse et dans le même
                     // espace, devient l'onglet épinglé : sa page reste.
-                    if let Some(index) = old.iter().position(|tab| tab.kind == Kind::Normal && tab.space == space && tab.url == url) {
+                    // (ou celui qui porte la même identité : sa page reste aussi)
+                    let twin = |tab: &Tab| tab.kind == Kind::Normal && !uid.is_empty() && tab.uid == uid;
+                    if let Some(index) = old.iter().position(|tab| twin(tab)).or_else(|| old.iter().position(|tab| tab.kind == Kind::Normal && tab.space == space && tab.url == url)) {
                         let mut tab = old.remove(index);
                         tab.kind = kind;
                         tab.home = url.to_string();
                         tab.title = title;
+                        if tab.uid.is_empty() {
+                            tab.uid = uid;
+                        }
                         tabs.push(tab);
                         continue;
                     }
@@ -195,15 +210,24 @@ impl Browser {
                         loading: false,
                         can_back: false,
                         can_forward: false,
-                        uid: String::new(),
+                        uid,
                     }
                 }
             };
             tabs.push(tab);
         }
         for mut tab in old {
+            // (un onglet épinglé que ce PC ne partage pas n'est pas dans le document :
+            // ce n'est pas un retrait venu d'ailleurs)
+            if tab.kind != Kind::Normal && (!model::shareable(&tab.home) || tab.home.len() >= 2000) {
+                tabs.push(tab);
+                continue;
+            }
             if tab.kind != Kind::Normal {
-                if !tab.loaded {
+                // (sans page chargée il disparaît, sauf s'il a une identité : il
+                // est peut-être seulement désépinglé ailleurs, et le retirer
+                // d'ici serait une fermeture pour les autres ordinateurs)
+                if !tab.loaded && tab.uid.is_empty() {
                     continue;
                 }
                 tab.kind = Kind::Normal;

@@ -18,6 +18,11 @@ pub struct Entry {
     pub url: String,
     #[serde(default)]
     pub title: String,
+    /// L'onglet est épinglé chez celui qui l'a écrit et ses épinglés sont
+    /// partagés : un ordinateur qui partage aussi les épinglés le reçoit par
+    /// eux, les autres le gardent comme un onglet ordinaire.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// Ce que la fusion reçoit.
@@ -50,6 +55,9 @@ pub struct Input<'a> {
     pub mass: Mass,
     /// Le document du compte est vide ou tronqué : jamais une suppression en masse.
     pub suspect: bool,
+    /// Les onglets que cet ordinateur a écrits épinglés la dernière fois : s'ils
+    /// ne le sont plus, la marque tombe ; sinon celle du compte reste.
+    pub marked: &'a HashSet<String>,
 }
 
 /// Le sort d'une suppression en masse venue du compte (plus de 20 onglets et
@@ -186,6 +194,12 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
     let mut held: Vec<String> = Vec::new();
     let mut local_order: Vec<String> = Vec::new();
 
+    // La marque « épinglé » : celle d'ici si l'onglet est épinglé, effacée si on
+    // vient de le désépingler, sinon celle du compte (un ordinateur qui ne
+    // partage pas les épinglés ne dit rien de plus).
+    let mark = |uid: &str, l: &Entry, r: Option<&Entry>| -> bool {
+        l.pinned || (!input.marked.contains(&l.uid) && !input.marked.contains(uid) && r.is_some_and(|r| r.pinned))
+    };
     let mut slots: Vec<Slot> = Vec::new();
     let mut deferred: Vec<Entry> = Vec::new();
     let mut shown: HashMap<String, Place> = HashMap::new();
@@ -196,22 +210,26 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         let changed = changed_here(uid, l);
         match (remote.get(uid), b) {
             (Some(r), _) => {
-                if changed || input.keep.contains(uid) {
+                if changed {
                     // Les deux ont bougé : l'ici gagne.
-                    let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone() };
+                    let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: mark(uid, l, Some(r)) };
                     local_order.push(uid.to_string());
                     slots.push(Slot { entry, added: false });
                     shown.insert(uid.to_string(), here);
                 } else {
                     let want = target(r, input);
-                    if want != here && !prot {
+                    // Une page chargée à l'arrière-plan garde sa page comme un onglet
+                    // protégé : l'adresse du compte s'applique plus tard, et rien
+                    // d'ancien n'est renvoyé au compte.
+                    let aside = prot || input.keep.contains(uid);
+                    if want != here && !aside {
                         ops.push(Op::Update { uid: uid.to_string(), space: want.0.clone(), url: want.1.clone() });
                         shown.insert(uid.to_string(), want);
                     } else {
                         // Rien à faire, ou différé : l'affichage garde l'ancien.
                         shown.insert(uid.to_string(), here);
                     }
-                    let entry = Entry { uid: uid.to_string(), space: r.space.clone(), url: r.url.clone(), title: l.title.clone() };
+                    let entry = Entry { uid: uid.to_string(), space: r.space.clone(), url: r.url.clone(), title: l.title.clone(), pinned: mark(uid, l, Some(r)) };
                     local_order.push(uid.to_string());
                     slots.push(Slot { entry, added: false });
                 }
@@ -222,7 +240,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
                     // L'utilisateur a navigué : on garde l'onglet sous un nouvel identifiant.
                     let new = new_uid();
                     ops.push(Op::Readd { old: l.uid.clone(), new: new.clone() });
-                    let entry = Entry { uid: new.clone(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone() };
+                    let entry = Entry { uid: new.clone(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: l.pinned };
                     local_order.push(new.clone());
                     slots.push(Slot { entry, added: true });
                     shown.insert(new, here);
@@ -240,7 +258,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
                 }
             }
             (None, None) => {
-                let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone() };
+                let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: l.pinned };
                 local_order.push(uid.to_string());
                 slots.push(Slot { entry, added: true });
                 shown.insert(uid.to_string(), here);
@@ -268,7 +286,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         }
         let (space, url) = target(r, input);
         ops.push(Op::Add {
-            entry: Entry { uid: r.uid.clone(), space: space.clone(), url: url.clone(), title: r.title.clone() },
+            entry: Entry { uid: r.uid.clone(), space: space.clone(), url: url.clone(), title: r.title.clone(), pinned: r.pinned },
             after: prev.clone(),
         });
         shown.insert(r.uid.clone(), (space, url));
@@ -299,8 +317,8 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
     let kept: HashSet<&str> = new_base.iter().map(|e| e.uid.as_str()).collect();
     shown.retain(|uid, _| kept.contains(uid.as_str()));
 
-    let triples = |list: &[Entry]| -> HashSet<(String, String, String)> {
-        list.iter().map(|e| (e.uid.clone(), e.space.clone(), e.url.clone())).collect()
+    let triples = |list: &[Entry]| -> HashSet<(String, String, String, bool)> {
+        list.iter().map(|e| (e.uid.clone(), e.space.clone(), e.url.clone(), e.pinned)).collect()
     };
     let sequence = |list: &[Entry]| -> Vec<String> { list.iter().map(|e| e.uid.clone()).collect() };
     let order = sequence(&merged);
@@ -351,7 +369,7 @@ mod tests {
     use super::*;
 
     fn e(uid: &str, space: &str, url: &str) -> Entry {
-        Entry { uid: uid.into(), space: space.into(), url: url.into(), title: String::new() }
+        Entry { uid: uid.into(), space: space.into(), url: url.into(), title: String::new(), pinned: false }
     }
 
     fn set(items: &[&str]) -> HashSet<String> {
@@ -373,6 +391,7 @@ mod tests {
         keep: HashSet<String>,
         mass: Mass,
         suspect: bool,
+        marked: HashSet<String>,
     }
 
     impl Case {
@@ -388,6 +407,7 @@ mod tests {
                 keep: HashSet::new(),
                 mass: Mass::Ask,
                 suspect: false,
+                marked: HashSet::new(),
             }
         }
 
@@ -406,6 +426,7 @@ mod tests {
                 keep: &self.keep,
                 mass: self.mass,
                 suspect: self.suspect,
+                marked: &self.marked,
             };
             let mut n = 0;
             merge(&input, &mut || {
@@ -413,6 +434,52 @@ mod tests {
                 format!("new{n}")
             })
         }
+    }
+
+    fn pin(mut entry: Entry) -> Entry {
+        entry.pinned = true;
+        entry
+    }
+
+    #[test]
+    fn pinning_keeps_the_entry_with_a_mark_and_never_removes_it() {
+        // Ici l'onglet « a » vient d'être épinglé (partage des épinglés) : il
+        // reste dans le document, marqué, et rien n'est retiré.
+        let base = vec![e("a", "s1", "https://a/")];
+        let case = Case::new(Some(base.clone()), vec![pin(e("a", "s1", "https://a/"))], base);
+        let out = case.run();
+        assert_eq!(out.merged, vec![pin(e("a", "s1", "https://a/"))]);
+        assert!(out.publish);
+        assert!(out.ops.is_empty());
+    }
+
+    #[test]
+    fn marked_entry_stays_marked_through_a_device_that_does_not_share_pins() {
+        // L'autre ordinateur (épinglés coupés) a l'onglet ordinaire et ne dit rien de plus.
+        let base = vec![pin(e("a", "s1", "https://a/"))];
+        let case = Case::new(Some(base.clone()), vec![e("a", "s1", "https://a/")], base);
+        let out = case.run();
+        assert_eq!(out.merged, vec![pin(e("a", "s1", "https://a/"))]);
+        assert!(!out.publish);
+        assert!(out.ops.is_empty());
+        // Même quand sa page a changé : la marque suit toujours le compte.
+        let base = vec![pin(e("a", "s1", "https://a/"))];
+        let case = Case::new(Some(base.clone()), vec![e("a", "s1", "https://a/next")], base);
+        assert_eq!(case.run().merged, vec![pin(e("a", "s1", "https://a/next"))]);
+    }
+
+    #[test]
+    fn unpinning_clears_the_mark_only_where_it_was_set() {
+        let base = vec![pin(e("a", "s1", "https://a/"))];
+        let mut case = Case::new(Some(base.clone()), vec![e("a", "s1", "https://a/")], base.clone());
+        case.marked = set(&["a"]);
+        let out = case.run();
+        assert_eq!(out.merged, vec![e("a", "s1", "https://a/")]);
+        assert!(out.publish, "unpinning must reach the account");
+        assert!(out.ops.is_empty());
+        // Un ordinateur qui ne l'a jamais marqué ne l'efface pas.
+        let case = Case::new(Some(base.clone()), vec![e("a", "s1", "https://a/")], base);
+        assert!(case.run().merged[0].pinned);
     }
 
     #[test]
@@ -591,6 +658,36 @@ mod tests {
     }
 
     #[test]
+    fn background_page_kept_is_never_sent_back_to_the_account() {
+        let old = e("t0", "s1", "https://old");
+        let new = e("t0", "s1", "https://new");
+        // Ici la page « old » est chargée à l'arrière-plan ; le compte a « new ».
+        let mut here = Case::new(Some(vec![old.clone()]), vec![old.clone()], vec![new.clone()]);
+        here.keep = set(&["t0"]);
+        here.shown.insert("t0".into(), ("s1".into(), "https://old".into()));
+        for turn in 0..3 {
+            let out = here.run();
+            assert!(!out.publish, "turn {turn}: the old address must not go back");
+            assert!(!out.ops.iter().any(|op| matches!(op, Op::Update { .. })), "turn {turn}: the loaded page stays");
+            assert_eq!(out.merged[0].url, "https://new", "turn {turn}");
+            here.base = Some(out.base);
+            here.shown = out.shown;
+        }
+        // Une fois la page ouverte (plus retenue), la nouvelle adresse s'applique, sans rien envoyer.
+        here.keep.clear();
+        let out = here.run();
+        assert!(!out.publish);
+        assert!(out.ops.iter().any(|op| matches!(op, Op::Update { url, .. } if url == "https://new")));
+        // Si l'utilisateur a navigué ici, son adresse gagne même en arrière-plan.
+        let mut moved = Case::new(Some(vec![old.clone()]), vec![e("t0", "s1", "https://mine")], vec![new]);
+        moved.keep = set(&["t0"]);
+        moved.shown.insert("t0".into(), ("s1".into(), "https://old".into()));
+        let out = moved.run();
+        assert!(out.publish);
+        assert_eq!(out.merged[0].url, "https://mine");
+    }
+
+    #[test]
     fn remote_reorder_is_adopted() {
         let (a, b, c) = (e("a", "s1", "https://a"), e("b", "s1", "https://b"), e("c", "s1", "https://c"));
         let case = Case::new(Some(vec![a.clone(), b.clone(), c.clone()]), vec![a.clone(), b.clone(), c.clone()], vec![b, c, a]);
@@ -635,6 +732,7 @@ mod tests {
             keep: &keep,
             mass: Mass::Ask,
             suspect: false,
+            marked: &HashSet::new(),
         };
         let out = merge(&input, &mut || "new".to_string());
         device.local = out.merged.clone();
@@ -681,6 +779,64 @@ mod tests {
                 assert_eq!(uids(&devices[0].local), uids(&devices[1].local));
                 assert_eq!(uids(&devices[0].local), uids(&server));
             }
+        }
+    }
+
+    #[test]
+    fn a_device_keeping_its_pages_never_overwrites_a_navigation() {
+        let mut seed: u64 = 777;
+        let mut next = move |n: usize| -> usize {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n
+        };
+        for _ in 0..200 {
+            let start: Vec<Entry> = (0..6).map(|i| e(&format!("t{i}"), "s1", &format!("https://{i}"))).collect();
+            let mut server = start.clone();
+            let mut a = Device { local: start.clone(), base: Some(start.clone()), shown: HashMap::new() };
+            // B garde toutes ses pages chargées : ses adresses d'ici ne bougent pas.
+            let mut b = Device { local: start.clone(), base: Some(start.clone()), shown: HashMap::new() };
+            let all: HashSet<String> = start.iter().map(|x| x.uid.clone()).collect();
+            let spaces = set(&["s1", "s2"]);
+            let mut puts = 0;
+            let mut moved = Vec::new();
+            for round in 0..4 {
+                let i = next(6);
+                a.local[i].url = format!("https://moved-{round}-{i}");
+                moved.push((i, a.local[i].url.clone()));
+                for turn in 0..10 {
+                    if turn % 2 == 0 {
+                        puts += usize::from(sync_once(&mut a, &mut server));
+                    } else {
+                        let input = Input {
+                            base: b.base.as_deref(),
+                            local: &b.local,
+                            closed: &HashSet::new(),
+                            remote: &server,
+                            remote_ok: true,
+                            protected: &HashSet::new(),
+                            spaces: &spaces,
+                            fallback: "s1",
+                            shown: &b.shown,
+                            keep: &all,
+                            mass: Mass::Ask,
+                            suspect: false,
+                            marked: &HashSet::new(),
+                        };
+                        let out = merge(&input, &mut || "new".to_string());
+                        b.base = Some(out.base);
+                        b.shown = out.shown;
+                        if out.publish {
+                            puts += 1;
+                            server = out.merged;
+                        }
+                    }
+                }
+            }
+            for (i, url) in moved.iter().rev().take(1) {
+                assert_eq!(&server[*i].url, url, "the account ends on the navigation");
+            }
+            assert!(puts <= 4, "one put per navigation at most: {puts}");
+            assert_eq!(uids(&a.local), uids(&server));
         }
     }
 
