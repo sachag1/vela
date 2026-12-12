@@ -105,7 +105,7 @@ fn localized(path: &Path, manifest: &Value, name: &str) -> String {
     name.to_string()
 }
 
-fn is_store_id(text: &str) -> bool {
+pub fn is_store_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
 }
 

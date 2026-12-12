@@ -3,7 +3,7 @@
 //! (`VELA_DATA_DIR` pour un autre dossier, par exemple pendant les essais).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::PathBuf,
@@ -43,6 +43,10 @@ pub struct SavedTab {
     pub home: String,
     #[serde(default)]
     pub icon: Option<String>,
+    /// Son identité d'un ordinateur à l'autre (16 hexadécimaux), vide tant qu'elle
+    /// n'a pas été tirée.
+    #[serde(default)]
+    pub uid: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -163,6 +167,8 @@ pub struct History {
     visits: Vec<Visit>,
     by_url: HashMap<String, usize>,
     dirty: bool,
+    /// Les pages changées ici et pas encore envoyées au compte.
+    pending: HashSet<String>,
 }
 
 impl History {
@@ -234,13 +240,113 @@ impl History {
         self.dirty = true;
     }
 
-    /// Oublie tout l'historique, sur le disque aussi.
+    /// Une page de l'historique du compte : on garde le plus grand nombre de
+    /// visites et la visite la plus récente ; un titre vide ne remplace pas
+    /// celui d'ici. Rend vrai si cette page est nouvelle ici.
+    pub fn merge_remote(&mut self, url: &str, title: &str, visits: u32, last: u64) -> bool {
+        if !url.starts_with("http") || url.len() > 2000 {
+            return false;
+        }
+        match self.by_url.get(url) {
+            Some(&index) => {
+                let known = &mut self.visits[index];
+                // Ce qu'on a de plus que le compte lui sera renvoyé.
+                if known.visits > visits || known.last > last {
+                    self.pending.insert(url.to_string());
+                }
+                if !title.is_empty() && (known.title.is_empty() || last >= known.last) && title != known.title {
+                    known.title = title.to_string();
+                    known.haystack = format!("{} {}", url.to_lowercase(), title.to_lowercase());
+                }
+                known.visits = known.visits.max(visits);
+                known.last = known.last.max(last);
+                self.dirty = true;
+                false
+            }
+            None => {
+                self.insert(Visit::new(url.to_string(), title.to_string(), visits.max(1), last, false));
+                self.dirty = true;
+                true
+            }
+        }
+    }
+
+    /// Ce qui a changé ici depuis le dernier envoi, par lots : (adresse,
+    /// titre, visites, dernière visite).
+    pub fn take_pending(&mut self, max: usize) -> Vec<(String, String, u32, u64)> {
+        let urls: Vec<String> = self.pending.iter().take(max).cloned().collect();
+        let mut rows = Vec::new();
+        for url in urls {
+            self.pending.remove(&url);
+            if let Some(&index) = self.by_url.get(&url) {
+                let visit = &self.visits[index];
+                if visit.last > 0 {
+                    rows.push((visit.url.clone(), visit.title.clone(), visit.visits, visit.last));
+                }
+            }
+        }
+        rows
+    }
+
+    /// Un lot qui n'est pas parti : à renvoyer.
+    pub fn requeue(&mut self, rows: &[(String, String, u32, u64)]) {
+        self.pending.extend(rows.iter().map(|row| row.0.clone()));
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Les `max` pages les plus récentes (première synchronisation).
+    pub fn recent(&self, max: usize) -> Vec<(String, String, u32, u64)> {
+        let mut rows: Vec<&Visit> = self.visits.iter().filter(|visit| visit.last > 0 && visit.url.len() <= 2000).collect();
+        rows.sort_by_key(|visit| std::cmp::Reverse(visit.last));
+        rows.into_iter().take(max).map(|visit| (visit.url.clone(), visit.title.clone(), visit.visits, visit.last)).collect()
+    }
+
+    /// L'historique a été effacé sur un autre ordinateur à cette date : les
+    /// pages d'avant disparaissent d'ici aussi (les favoris restent).
+    pub fn clear_before(&mut self, cleared: u64) {
+        let before = self.visits.len();
+        self.visits.retain(|visit| visit.bookmark || visit.last >= cleared);
+        // (un favori d'avant reste, mais n'est plus une page visitée)
+        for visit in self.visits.iter_mut().filter(|visit| visit.last < cleared) {
+            visit.visits = 1;
+            visit.last = 0;
+        }
+        if self.visits.len() != before {
+            self.by_url = self.visits.iter().enumerate().map(|(index, visit)| (visit.url.clone(), index)).collect();
+            self.pending.retain(|url| self.by_url.contains_key(url));
+            self.dirty = true;
+        }
+    }
+
+    /// Les favoris : (adresse, titre).
+    pub fn bookmarks(&self) -> Vec<(String, String)> {
+        self.visits.iter().filter(|visit| visit.bookmark).map(|visit| (visit.url.clone(), visit.title.clone())).collect()
+    }
+
+    /// Met ou retire un favori (la page est créée, sans visite, si besoin).
+    pub fn set_bookmark(&mut self, url: &str, title: &str, on: bool) {
+        match self.by_url.get(url) {
+            Some(&index) => self.visits[index].bookmark = on,
+            None if on => self.insert(Visit::new(url.to_string(), title.to_string(), 1, 0, true)),
+            None => {}
+        }
+        self.dirty = true;
+    }
+
+    /// Oublie tout l'historique, sur le disque aussi (sauf les favoris).
     pub fn clear(&mut self) {
-        self.visits.clear();
-        self.by_url.clear();
-        let dir = data_dir();
-        let _ = fs::remove_file(dir.join("history.tsv"));
-        let _ = fs::remove_file(dir.join("bookmarks.tsv"));
+        // (les favoris restent : ils ne sont pas de l'historique)
+        self.visits.retain(|visit| visit.bookmark);
+        for visit in &mut self.visits {
+            visit.visits = 1;
+            visit.last = 0;
+        }
+        self.by_url = self.visits.iter().enumerate().map(|(index, visit)| (visit.url.clone(), index)).collect();
+        self.pending.clear();
+        let _ = fs::remove_file(data_dir().join("history.tsv"));
         self.dirty = false;
     }
 
@@ -252,6 +358,7 @@ impl History {
         self.dirty = true;
         match self.by_url.get(url) {
             Some(&index) => {
+                self.pending.insert(url.to_string());
                 let known = &mut self.visits[index];
                 if counts {
                     known.visits += 1;
@@ -262,7 +369,10 @@ impl History {
                     known.haystack = format!("{} {}", url.to_lowercase(), title.to_lowercase());
                 }
             }
-            None => self.insert(Visit::new(url.to_string(), title.to_string(), 1, now(), false)),
+            None => {
+                self.pending.insert(url.to_string());
+                self.insert(Visit::new(url.to_string(), title.to_string(), 1, now(), false));
+            }
         }
     }
 
@@ -327,6 +437,15 @@ impl History {
         }
         drop(file);
         let _ = fs::rename(&temporary, dir.join("history.tsv"));
+        // Les favoris, relus au démarrage (ceux reçus d'un autre ordinateur
+        // n'ont pas de visite à garder).
+        let marks: Vec<&Visit> = self.visits.iter().filter(|visit| visit.bookmark).collect();
+        if marks.is_empty() {
+            let _ = fs::remove_file(dir.join("bookmarks.tsv"));
+        } else {
+            let text: String = marks.iter().map(|visit| format!("{}\t{}\n", visit.url, visit.title.replace(['\t', '\n', '\r'], " "))).collect();
+            let _ = fs::write(dir.join("bookmarks.tsv"), text);
+        }
     }
 }
 
@@ -583,5 +702,39 @@ mod address_tests {
         assert_eq!(host_of("https://banque.example@faux.example/"), "faux.example");
         assert_eq!(host_of("https://faux.example\\@banque.example/"), "faux.example");
         assert_eq!(display_host("https://www.example.com?x=@autre.example"), "example.com");
+    }
+}
+
+#[cfg(test)]
+mod history_sync_tests {
+    use super::*;
+
+    #[test]
+    fn remote_rows_merge_by_greatest_and_keep_a_local_title() {
+        let mut history = History::default();
+        history.merge_remote("https://a.example/", "Mine", 3, 100);
+        history.take_pending(10);
+        // Le compte a moins de visites et une date plus ancienne, sans titre : rien ne baisse.
+        history.merge_remote("https://a.example/", "", 1, 50);
+        let rows = history.recent(10);
+        assert_eq!(rows, vec![("https://a.example/".to_string(), "Mine".to_string(), 3, 100)]);
+        // Ce qu'on a de plus que le compte lui est renvoyé.
+        assert_eq!(history.take_pending(10).len(), 1);
+        // Plus de visites ailleurs : on prend le plus grand.
+        history.merge_remote("https://a.example/", "", 7, 200);
+        assert_eq!(history.recent(10)[0].2, 7);
+        assert_eq!(history.recent(10)[0].3, 200);
+    }
+
+    #[test]
+    fn clearing_before_a_date_keeps_bookmarks_and_newer_pages() {
+        let mut history = History::default();
+        history.merge_remote("https://old.example/", "Old", 1, 10);
+        history.merge_remote("https://new.example/", "New", 1, 500);
+        history.set_bookmark("https://old.example/", "Old", true);
+        history.clear_before(100);
+        let urls: Vec<String> = history.recent(10).into_iter().map(|row| row.0).collect();
+        assert_eq!(urls, vec!["https://new.example/".to_string()]);
+        assert_eq!(history.bookmarks().len(), 1, "the bookmark stays");
     }
 }

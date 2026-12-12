@@ -349,6 +349,7 @@ impl Browser {
                 loading: true,
                 can_back: false,
                 can_forward: false,
+                uid: String::new(),
             }),
             icon_png: None,
             parent: source,
