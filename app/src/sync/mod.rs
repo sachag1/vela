@@ -14,7 +14,9 @@
 //! - `service` : les demandes au service ;
 //! - `realtime` : le canal des signaux.
 
+pub mod lists;
 pub mod model;
+pub mod open;
 mod realtime;
 mod service;
 
