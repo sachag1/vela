@@ -377,10 +377,15 @@ create table if not exists public.documents (
   device text not null default '',
   updated_at timestamptz not null default clock_timestamp(),
   primary key (user_id, kind),
-  constraint documents_kind check (kind in ('open', 'bookmarks', 'extensions')),
+  constraint documents_kind check (kind in ('open', 'bookmarks', 'extensions', 'settings')),
   constraint documents_size check (octet_length(data::text) < 400000),
   constraint documents_device check (char_length(device) < 80)
 );
+
+-- A table made by an earlier run keeps the old list: set it again.
+alter table public.documents drop constraint if exists documents_kind;
+alter table public.documents add constraint documents_kind
+  check (kind in ('open', 'bookmarks', 'extensions', 'settings'));
 
 alter table public.documents enable row level security;
 
@@ -520,16 +525,24 @@ begin
   end if;
   select cleared_at into cleared from public.history_state where user_id = me;
 
+  -- Anything that is not an object, or has no usable address, is skipped. The
+  -- numbers are read as numeric (a huge one never overflows) then clamped: a
+  -- visit is never dated after the server's clock. (A NUL character cannot
+  -- reach this function: jsonb refuses it before the call.)
   with incoming as (
-    select left(r.url, 1999) as url,
-           left(coalesce(r.title, ''), 299) as title,
-           greatest(coalesce(r.visits, 1), 1) as visits,
-           coalesce(r.last, 0) as last
-    from jsonb_to_recordset(
-           (select jsonb_agg(e) from (select e from jsonb_array_elements(rows) as e limit 500) as capped)
-         ) as r(url text, title text, visits integer, last bigint)
-    where r.url is not null and char_length(r.url) < 2000
-      and (cleared is null or coalesce(r.last, 0) >= extract(epoch from cleared))
+    select left(u, 1999) as url,
+           left(coalesce(t, ''), 299) as title,
+           least(greatest(coalesce(v, 1), 1), 1000000)::integer as visits,
+           least(greatest(coalesce(l, 0), 0), floor(extract(epoch from now())))::bigint as last
+    from (
+      select case when jsonb_typeof(e -> 'url') = 'string' then e ->> 'url' end as u,
+             case when jsonb_typeof(e -> 'title') = 'string' then e ->> 'title' end as t,
+             case when jsonb_typeof(e -> 'visits') = 'number' then (e ->> 'visits')::numeric end as v,
+             case when jsonb_typeof(e -> 'last') = 'number' then (e ->> 'last')::numeric end as l
+      from (select e from jsonb_array_elements(rows) as e where jsonb_typeof(e) = 'object' limit 500) as capped
+    ) as r
+    where u is not null and u <> '' and char_length(u) < 2000
+      and (cleared is null or coalesce(l, 0) >= extract(epoch from cleared))
   ), merged as (
     -- Two rows for one address in the same call: keep the best of them.
     select url, max(title) filter (where title <> '') as title, max(visits) as visits, max(last) as last
@@ -538,6 +551,8 @@ begin
   insert into public.history as h (user_id, url, title, visits, last, device, updated_at)
   select me, url, coalesce(title, ''), visits, last, left(coalesce(device, ''), 79), clock_timestamp()
   from merged
+  -- Always in the same order, so that two calls at once cannot lock each other.
+  order by url collate "C"
   on conflict (user_id, url_key) do update
     set visits = greatest(h.visits, excluded.visits),
         last = greatest(h.last, excluded.last),

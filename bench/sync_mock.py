@@ -17,13 +17,22 @@ Extra endpoints for tests:
                         adds a pretend device with open tabs
     POST /mock/drop     closes every realtime connection (a network cut)
     POST /mock/down     {"seconds": n}  answers 503 to everything for a while
-    POST /mock/reset    forgets everything (documents and history included)
+    POST /mock/reset    forgets everything (documents and history included,
+                        and any /mock/refuse)
+    POST /mock/refuse   {"kind": "open"|null}  every write to that kind of
+                        document answers 400 (null lifts it)
 
 It also holds the account's documents (open tabs, bookmarks, extensions: one
 row per kind, written only if the date the writer saw is still the current
 one), the history (rows keyed by address, written through push_history, wiped
 by clear_history, read after a date) and sends the `doc` and `history` signals
 the database triggers send.
+
+Like the database, it refuses (413) a document whose data is 400000 bytes or
+more, and takes any kind (`settings` included). In
+push_history it ignores what is not an object, clamps `last` to the server's
+clock and `visits` to 1..1000000, strips NUL characters from url and title,
+and handles the rows in address order.
 """
 
 import base64
@@ -49,6 +58,7 @@ devices = {}  # id -> {"id","name","platform","session_id","created_at","last_se
 documents = {}  # kind -> {"kind","data","device","updated_at"}
 history = {}  # url -> {"url","title","visits","last","device","updated_at"}
 history_cleared = None  # date of the last "clear history"
+refused_kind = None  # /mock/refuse: writes to this kind of document answer 400
 last_stamp = 0.0
 tabs = {}  # device id -> {"device_id","data","rev","updated_at"}
 sockets = []  # (connection, lock, session id)
@@ -170,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(method, path, query, body)
 
     def answer(self, method, path, query, body):
-        global shared, down_until, history_cleared
+        global shared, down_until, history_cleared, refused_kind
         # ---- test controls ----
         if path == "/mock/state":
             return self.reply(200, {"sync": shared, "devices": list(devices.values()), "tabs": list(tabs.values()),
@@ -182,7 +192,11 @@ class Handler(BaseHTTPRequestHandler):
             documents.clear()
             history.clear()
             history_cleared = None
+            refused_kind = None
             tabs.clear()
+            return self.reply(200, {})
+        if path == "/mock/refuse":
+            refused_kind = body.get("kind")
             return self.reply(200, {})
         if path == "/mock/seed":
             device = str(uuid.uuid4())
@@ -297,13 +311,29 @@ class Handler(BaseHTTPRequestHandler):
             if revoked(session):
                 return self.reply(400, {"message": "not allowed"})
             device, done = str(body.get("device", ""))[:79], 0
-            for row in (body.get("rows") or [])[:500]:
+            rows = body.get("rows")
+            objects = [row for row in rows if isinstance(row, dict)][:500] if isinstance(rows, list) else []
+
+            def number(value, default):
+                # (a JSON number only: a bool or a string counts as missing)
+                return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+
+            usable = []
+            for row in objects:
                 url = row.get("url")
-                if not url or len(url) >= 2000 or (history_cleared and (row.get("last") or 0) < datetime.fromisoformat(history_cleared).timestamp()):
+                url = url.replace("\x00", "") if isinstance(url, str) else None
+                if not url or len(url) >= 2000:
                     continue
+                raw_last = number(row.get("last"), 0)
+                if history_cleared and raw_last < datetime.fromisoformat(history_cleared).timestamp():
+                    continue
+                title = row.get("title")
+                usable.append((url, title.replace("\x00", "")[:299] if isinstance(title, str) else "",
+                               min(max(int(number(row.get("visits"), 1)), 1), 1000000),
+                               int(min(max(raw_last, 0), time.time()))))
+            # Same order as the database: by address.
+            for url, title, visits, last in sorted(usable, key=lambda item: item[0].encode()):
                 known = history.get(url)
-                visits, last = max(int(row.get("visits") or 1), 1), int(row.get("last") or 0)
-                title = (row.get("title") or "")[:299]
                 if known:
                     visits, last = max(visits, known["visits"]), max(last, known["last"])
                     title = title or known["title"]
@@ -365,6 +395,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403, {"code": "42501", "message": "new row violates row-level security policy"})
             if method == "POST":
                 kind = body.get("kind")
+            if kind is not None and kind == refused_kind:
+                return self.reply(400, {"code": "23514", "message": "refused by /mock/refuse"})
+            if len(json.dumps(body.get("data"), separators=(",", ":")).encode()) >= 400000:
+                return self.reply(413, {"code": "23514", "message": "documents_size"})
+            if method == "POST":
                 if kind in documents:
                     return self.reply(409, {"code": "23505", "message": "duplicate key value"})
             elif kind not in documents or (query.get("updated_at") or "").removeprefix("eq.") != documents[kind]["updated_at"]:
