@@ -322,6 +322,13 @@ impl History {
     }
 
     /// Les favoris : (adresse, titre).
+    /// Les favoris, les plus récemment visités d'abord.
+    pub fn bookmarks_recent(&self) -> Vec<(String, String)> {
+        let mut found: Vec<&Visit> = self.visits.iter().filter(|visit| visit.bookmark).collect();
+        found.sort_by_key(|visit| std::cmp::Reverse(visit.last));
+        found.into_iter().map(|visit| (visit.url.clone(), visit.title.clone())).collect()
+    }
+
     pub fn bookmarks(&self) -> Vec<(String, String)> {
         self.visits.iter().filter(|visit| visit.bookmark).map(|visit| (visit.url.clone(), visit.title.clone())).collect()
     }

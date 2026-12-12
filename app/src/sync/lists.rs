@@ -56,9 +56,37 @@ pub fn merge<T: Clone + PartialEq>(
         add_local.push(item.clone());
         merged.push(item.clone());
     }
+    // Un retrait en masse (plus de 20 et plus de la moitié d'ici), ou un
+    // document vide alors qu'on en avait un, ne retire rien : ce qu'on a ici
+    // reste, et repart vers le compte.
+    let mass = (remove_local.len() > MASS && remove_local.len() * 2 > local.len()) || (remote.is_empty() && !remove_local.is_empty());
+    if mass {
+        let kept: HashSet<String> = std::mem::take(&mut remove_local).into_iter().collect();
+        merged.extend(local.iter().filter(|item| kept.contains(&key(item))).cloned());
+    }
     let merged_keys: HashSet<String> = merged.iter().map(key).collect();
     let publish = merged_keys != remote_keys;
     Merged { merged, add_local, remove_local, publish }
+}
+
+/// Au-delà de ce nombre de retraits, et de la moitié de la liste d'ici, un
+/// retrait venu du compte n'est pas appliqué.
+const MASS: usize = 20;
+
+/// Garde de `items` ce qui tient dans `limit` octets une fois écrit en JSON,
+/// en gardant les premiers : ce qui est rogné reste ici, il n'est jamais
+/// compté comme retiré.
+pub fn fit(items: Vec<serde_json::Value>, limit: usize) -> Vec<serde_json::Value> {
+    let mut size = 2;
+    let mut kept = Vec::with_capacity(items.len());
+    for item in items {
+        size += item.to_string().len() + 1;
+        if size > limit {
+            break;
+        }
+        kept.push(item);
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -71,6 +99,34 @@ mod tests {
 
     fn set(items: &[&str]) -> HashSet<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn mass_or_empty_removal_is_kept() {
+        let local: Vec<String> = (0..30).map(|i| format!("k{i}")).collect();
+        let base: Vec<String> = local.clone();
+        let remote: Vec<String> = vec!["k0".into()];
+        let id = |s: &String| s.clone();
+        let out = merge(Some(&base), &local, &HashSet::new(), &remote, true, id);
+        assert!(out.remove_local.is_empty());
+        assert!(out.publish);
+        assert_eq!(out.merged.len(), 30);
+        // Peu de retraits : appliqués.
+        let remote: Vec<String> = local[..25].to_vec();
+        let out = merge(Some(&base), &local, &HashSet::new(), &remote, true, id);
+        assert_eq!(out.remove_local.len(), 5);
+        // Un document vide ne retire rien.
+        let out = merge(Some(&base[..3]), &local[..3], &HashSet::new(), &[], true, id);
+        assert!(out.remove_local.is_empty());
+    }
+
+    #[test]
+    fn fit_keeps_the_first_that_fit() {
+        let items: Vec<serde_json::Value> = (0..100).map(|i| serde_json::json!({"url": format!("https://example.com/{i:04}")})).collect();
+        let fitted = fit(items.clone(), 1000);
+        assert!(fitted.len() < 100 && serde_json::to_string(&fitted).unwrap().len() <= 1000);
+        assert_eq!(fitted[0], items[0]);
+        assert_eq!(fit(items.clone(), 1_000_000).len(), 100);
     }
 
     #[test]

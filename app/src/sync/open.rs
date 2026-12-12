@@ -43,7 +43,31 @@ pub struct Input<'a> {
     /// Pour chaque onglet, (espace, adresse) tels qu'affichés ici après le
     /// dernier réglage sur le compte.
     pub shown: &'a HashMap<String, (String, String)>,
+    /// Les onglets d'ici dont la valeur gagne, même si le compte a bougé
+    /// (page récente gardée, ou jamais chargée depuis le changement).
+    pub keep: &'a HashSet<String>,
+    /// Ce qu'on fait quand le compte retirerait la plupart des onglets d'ici.
+    pub mass: Mass,
+    /// Le document du compte est vide ou tronqué : jamais une suppression en masse.
+    pub suspect: bool,
 }
+
+/// Le sort d'une suppression en masse venue du compte (plus de 20 onglets et
+/// plus de la moitié de ceux d'ici).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Mass {
+    /// On ne retire rien et on demande à l'utilisateur.
+    #[default]
+    Ask,
+    /// L'utilisateur a dit de fermer aussi ici.
+    Close,
+    /// L'utilisateur a dit de garder (ou aucune question n'est posée).
+    Keep,
+}
+
+/// Au-delà de ce nombre de retraits, et de la moitié des onglets d'ici, c'est
+/// une suppression en masse.
+const MASS: usize = 20;
 
 /// Ce que l'appelant doit faire ici.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +99,11 @@ pub struct Outcome {
     /// Vrai si une entrée du compte a un espace inconnu ici : relire les
     /// espaces d'abord.
     pub unknown_space: bool,
+    /// L'ordre des onglets (identités) : celui de la barre, une fois fusionné.
+    pub order: Vec<String>,
+    /// Les onglets que le compte a retirés en masse et qu'on garde en attendant
+    /// la réponse de l'utilisateur.
+    pub held: Vec<String>,
 }
 
 /// Une place du document fusionné.
@@ -101,6 +130,8 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
             ops: Vec::new(),
             publish: false,
             unknown_space: false,
+            order: input.local.iter().take(CAP).map(|e| e.uid.clone()).collect(),
+            held: Vec::new(),
         };
     }
     let base: HashMap<&str, &Entry> = input.base.unwrap_or(&[]).iter().map(|e| (e.uid.as_str(), e)).collect();
@@ -131,6 +162,30 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         locals.push((uid, l));
     }
 
+    // Changé ici depuis le dernier réglage sur le compte. Sans version
+    // convenue pour cet onglet (déconnexion, nouveau compte), une adresse qui
+    // diffère du compte est celle d'ici : elle reste.
+    let changed_here = |uid: &str, l: &Entry| -> bool {
+        let here: Place = (l.space.clone(), l.url.clone());
+        match base.get(uid) {
+            None => remote.get(uid).is_some_and(|r| here != target(r, input)),
+            Some(b) => match input.shown.get(uid) {
+                Some(s) => here != *s,
+                None => here != target(b, input),
+            },
+        }
+    };
+    // Les retraits que le compte demande : une masse n'est pas appliquée.
+    let removals = locals
+        .iter()
+        .filter(|(uid, l)| {
+            !remote.contains_key(uid) && base.contains_key(uid) && !changed_here(uid, l) && !input.protected.contains(&l.uid)
+        })
+        .count();
+    let mass_hit = removals > MASS && removals * 2 > input.local.len();
+    let mut held: Vec<String> = Vec::new();
+    let mut local_order: Vec<String> = Vec::new();
+
     let mut slots: Vec<Slot> = Vec::new();
     let mut deferred: Vec<Entry> = Vec::new();
     let mut shown: HashMap<String, Place> = HashMap::new();
@@ -138,19 +193,13 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         let here: Place = (l.space.clone(), l.url.clone());
         let prot = input.protected.contains(&l.uid);
         let b = base.get(uid).copied();
-        // Changé ici depuis le dernier réglage sur le compte.
-        let changed = match b {
-            None => false,
-            Some(b) => match input.shown.get(uid) {
-                Some(s) => here != *s,
-                None => here != target(b, input),
-            },
-        };
+        let changed = changed_here(uid, l);
         match (remote.get(uid), b) {
             (Some(r), _) => {
-                if changed {
+                if changed || input.keep.contains(uid) {
                     // Les deux ont bougé : l'ici gagne.
                     let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone() };
+                    local_order.push(uid.to_string());
                     slots.push(Slot { entry, added: false });
                     shown.insert(uid.to_string(), here);
                 } else {
@@ -163,17 +212,25 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
                         shown.insert(uid.to_string(), here);
                     }
                     let entry = Entry { uid: uid.to_string(), space: r.space.clone(), url: r.url.clone(), title: l.title.clone() };
+                    local_order.push(uid.to_string());
                     slots.push(Slot { entry, added: false });
                 }
             }
             (None, Some(b)) => {
-                if changed {
+                let keep_aside = !changed && !prot && (input.suspect || (mass_hit && input.mass == Mass::Keep));
+                if changed || keep_aside {
                     // L'utilisateur a navigué : on garde l'onglet sous un nouvel identifiant.
                     let new = new_uid();
                     ops.push(Op::Readd { old: l.uid.clone(), new: new.clone() });
                     let entry = Entry { uid: new.clone(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone() };
+                    local_order.push(new.clone());
                     slots.push(Slot { entry, added: true });
                     shown.insert(new, here);
+                } else if mass_hit && input.mass == Mass::Ask {
+                    // Retrait en masse : rien ne part avant la réponse.
+                    deferred.push(b.clone());
+                    shown.insert(uid.to_string(), here);
+                    held.push(uid.to_string());
                 } else if prot {
                     // Retiré ailleurs mais protégé : on retentera plus tard.
                     deferred.push(b.clone());
@@ -184,6 +241,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
             }
             (None, None) => {
                 let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone() };
+                local_order.push(uid.to_string());
                 slots.push(Slot { entry, added: true });
                 shown.insert(uid.to_string(), here);
             }
@@ -220,6 +278,9 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         prev = Some(r.uid.clone());
     }
 
+    // L'ordre : celui d'ici s'il a changé depuis la base, sinon celui du compte.
+    let mut slots = arrange(slots, &local_order, input.remote, input.base);
+
     // La limite : on sacrifie d'abord les ajouts locaux les plus récents.
     let mut excess = slots.len().saturating_sub(CAP);
     let mut i = slots.len();
@@ -241,8 +302,48 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
     let triples = |list: &[Entry]| -> HashSet<(String, String, String)> {
         list.iter().map(|e| (e.uid.clone(), e.space.clone(), e.url.clone())).collect()
     };
-    let publish = triples(&merged) != triples(input.remote);
-    Outcome { merged, base: new_base, shown, ops, publish, unknown_space }
+    let sequence = |list: &[Entry]| -> Vec<String> { list.iter().map(|e| e.uid.clone()).collect() };
+    let order = sequence(&merged);
+    let publish = triples(&merged) != triples(input.remote) || order != sequence(input.remote);
+    Outcome { merged, base: new_base, shown, ops, publish, unknown_space, order, held }
+}
+
+/// L'ordre du document. Les identités communes à la base, à ici et au compte
+/// donnent la comparaison : si l'ordre d'ici diffère de la base, il gagne ;
+/// sinon on prend celui du compte. Un onglet nouveau se place après son
+/// voisin de son côté.
+fn arrange(slots: Vec<Slot>, local_order: &[String], remote: &[Entry], base: Option<&[Entry]>) -> Vec<Slot> {
+    let inside: HashSet<&str> = slots.iter().map(|s| s.entry.uid.as_str()).collect();
+    let keep = |seq: Vec<&str>| -> Vec<String> {
+        let mut seen = HashSet::new();
+        seq.into_iter().filter(|u| inside.contains(u) && seen.insert(*u)).map(str::to_string).collect()
+    };
+    let local_seq = keep(local_order.iter().map(String::as_str).collect());
+    let remote_seq = keep(remote.iter().map(|e| e.uid.as_str()).collect());
+    let local_wins = match base {
+        None => true,
+        Some(base) => {
+            let base_seq: Vec<&str> = base.iter().map(|e| e.uid.as_str()).collect();
+            let common: HashSet<&str> = base_seq
+                .iter()
+                .copied()
+                .filter(|u| local_seq.iter().any(|x| x == u) && remote_seq.iter().any(|x| x == u))
+                .collect();
+            let only_common = |seq: &[&str]| -> Vec<String> { seq.iter().filter(|u| common.contains(*u)).map(|u| u.to_string()).collect() };
+            let local_refs: Vec<&str> = local_seq.iter().map(String::as_str).collect();
+            only_common(&local_refs) != only_common(&base_seq)
+        }
+    };
+    let (mut order, other) = if local_wins { (local_seq, remote_seq) } else { (remote_seq, local_seq) };
+    for (i, uid) in other.iter().enumerate() {
+        if order.contains(uid) {
+            continue;
+        }
+        let at = other[..i].iter().rev().find_map(|before| order.iter().position(|x| x == before)).map_or(0, |p| p + 1);
+        order.insert(at, uid.clone());
+    }
+    let mut by_uid: HashMap<String, Slot> = slots.into_iter().map(|s| (s.entry.uid.clone(), s)).collect();
+    order.iter().filter_map(|uid| by_uid.remove(uid)).collect()
 }
 
 #[cfg(test)]
@@ -269,6 +370,9 @@ mod tests {
         remote_ok: bool,
         protected: HashSet<String>,
         shown: HashMap<String, (String, String)>,
+        keep: HashSet<String>,
+        mass: Mass,
+        suspect: bool,
     }
 
     impl Case {
@@ -281,6 +385,9 @@ mod tests {
                 remote_ok: true,
                 protected: HashSet::new(),
                 shown: HashMap::new(),
+                keep: HashSet::new(),
+                mass: Mass::Ask,
+                suspect: false,
             }
         }
 
@@ -296,6 +403,9 @@ mod tests {
                 spaces: &spaces,
                 fallback: "s1",
                 shown: &self.shown,
+                keep: &self.keep,
+                mass: self.mass,
+                suspect: self.suspect,
             };
             let mut n = 0;
             merge(&input, &mut || {
@@ -450,15 +560,162 @@ mod tests {
     }
 
     #[test]
-    fn titles_and_order_alone_do_not_publish() {
+    fn titles_alone_do_not_publish() {
         let (a, b) = (e("a", "s1", "https://a"), e("b", "s1", "https://b"));
         let mut a2 = a.clone();
         a2.title = "Autre titre".into();
-        let case = Case::new(Some(vec![a.clone(), b.clone()]), vec![b.clone(), a2], vec![a, b]);
+        let case = Case::new(Some(vec![a.clone(), b.clone()]), vec![a2, b.clone()], vec![a, b]);
         let out = case.run();
         assert!(!out.publish);
         assert!(out.ops.is_empty());
-        assert_eq!(uids(&out.merged), vec!["b", "a"]);
+    }
+
+    #[test]
+    fn without_base_the_local_address_stays() {
+        // Déconnexion puis reconnexion : pas de base, l'onglet a navigué ici.
+        let case = Case::new(None, vec![e("a", "s2", "https://new")], vec![e("a", "s1", "https://old")]);
+        let out = case.run();
+        assert!(out.ops.is_empty());
+        assert_eq!((out.merged[0].space.as_str(), out.merged[0].url.as_str()), ("s2", "https://new"));
+        assert!(out.publish);
+    }
+
+    #[test]
+    fn local_reorder_wins_and_publishes() {
+        let (a, b, c) = (e("a", "s1", "https://a"), e("b", "s1", "https://b"), e("c", "s1", "https://c"));
+        let case = Case::new(Some(vec![a.clone(), b.clone(), c.clone()]), vec![c.clone(), a.clone(), b.clone()], vec![a, b, c]);
+        let out = case.run();
+        assert!(out.ops.is_empty());
+        assert_eq!(uids(&out.merged), vec!["c", "a", "b"]);
+        assert!(out.publish);
+    }
+
+    #[test]
+    fn remote_reorder_is_adopted() {
+        let (a, b, c) = (e("a", "s1", "https://a"), e("b", "s1", "https://b"), e("c", "s1", "https://c"));
+        let case = Case::new(Some(vec![a.clone(), b.clone(), c.clone()]), vec![a.clone(), b.clone(), c.clone()], vec![b, c, a]);
+        let out = case.run();
+        assert_eq!(uids(&out.merged), vec!["b", "c", "a"]);
+        assert_eq!(out.order, vec!["b", "c", "a"]);
+        assert!(!out.publish);
+    }
+
+    #[test]
+    fn new_tabs_follow_their_neighbour() {
+        let (a, b, c) = (e("a", "s1", "https://a"), e("b", "s1", "https://b"), e("c", "s1", "https://c"));
+        // Ici : x après a. Compte : y après b.
+        let base = vec![a.clone(), b.clone(), c.clone()];
+        let local = vec![a.clone(), e("x", "s1", "https://x"), b.clone(), c.clone()];
+        let remote = vec![a, b, e("y", "s1", "https://y"), c];
+        let out = Case::new(Some(base), local, remote).run();
+        assert_eq!(uids(&out.merged), vec!["a", "x", "b", "y", "c"]);
+    }
+
+    /// Un appareil du test : sa liste, sa base et ce qu'il affiche.
+    struct Device {
+        local: Vec<Entry>,
+        base: Option<Vec<Entry>>,
+        shown: HashMap<String, (String, String)>,
+    }
+
+    /// Un tour de fusion ; vrai si l'appareil a publié.
+    fn sync_once(device: &mut Device, server: &mut Vec<Entry>) -> bool {
+        let spaces = set(&["s1", "s2"]);
+        let (closed, protected, keep) = (HashSet::new(), HashSet::new(), HashSet::new());
+        let input = Input {
+            base: device.base.as_deref(),
+            local: &device.local,
+            closed: &closed,
+            remote: server,
+            remote_ok: true,
+            protected: &protected,
+            spaces: &spaces,
+            fallback: "s1",
+            shown: &device.shown,
+            keep: &keep,
+            mass: Mass::Ask,
+            suspect: false,
+        };
+        let out = merge(&input, &mut || "new".to_string());
+        device.local = out.merged.clone();
+        device.base = Some(out.base);
+        device.shown = out.shown;
+        if out.publish {
+            *server = out.merged;
+        }
+        out.publish
+    }
+
+    #[test]
+    fn two_devices_reordering_converge_without_ping_pong() {
+        let mut seed: u64 = 12345;
+        let mut next = move |n: usize| -> usize {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n
+        };
+        for _ in 0..200 {
+            let start: Vec<Entry> = (0..8).map(|i| e(&format!("t{i}"), "s1", &format!("https://{i}"))).collect();
+            let mut server = start.clone();
+            let mut devices: Vec<Device> = (0..2)
+                .map(|_| Device { local: start.clone(), base: Some(start.clone()), shown: HashMap::new() })
+                .collect();
+            for _ in 0..6 {
+                // L'un des deux déplace une ligne, au hasard.
+                let who = next(2);
+                let list = &mut devices[who].local;
+                let (from, to) = (next(list.len()), next(list.len()));
+                let moved = list.remove(from);
+                list.insert(to, moved);
+                // Puis tout le monde se synchronise à tour de rôle.
+                let mut puts = 0;
+                let mut calm = 0;
+                for turn in 0..40 {
+                    let published = sync_once(&mut devices[turn % 2], &mut server);
+                    puts += usize::from(published);
+                    calm = if published { 0 } else { calm + 1 };
+                    if calm >= 2 {
+                        break;
+                    }
+                }
+                assert!(puts <= 2, "too many puts: {puts}");
+                assert_eq!(uids(&devices[0].local), uids(&devices[1].local));
+                assert_eq!(uids(&devices[0].local), uids(&server));
+            }
+        }
+    }
+
+    #[test]
+    fn mass_removal_is_held_kept_or_applied() {
+        let all: Vec<Entry> = (0..30).map(|i| e(&format!("t{i}"), "s1", &format!("https://{i}"))).collect();
+        let remote = vec![all[0].clone(), all[1].clone()];
+        // On demande : rien n'est retiré, rien ne part.
+        let mut case = Case::new(Some(all.clone()), all.clone(), remote.clone());
+        let out = case.run();
+        assert!(out.ops.iter().all(|op| !matches!(op, Op::Remove { .. })));
+        assert_eq!(out.held.len(), 28);
+        // « Garder » : les onglets repartent sous de nouvelles identités.
+        case.mass = Mass::Keep;
+        let out = case.run();
+        assert_eq!(out.ops.iter().filter(|op| matches!(op, Op::Readd { .. })).count(), 28);
+        assert!(out.publish);
+        // « Fermer aussi ici ».
+        case.mass = Mass::Close;
+        let out = case.run();
+        assert_eq!(out.ops.iter().filter(|op| matches!(op, Op::Remove { .. })).count(), 28);
+        // Un document vide ou tronqué n'est jamais une suppression en masse.
+        let mut case = Case::new(Some(all.clone()), all.clone(), vec![]);
+        case.suspect = true;
+        let out = case.run();
+        assert!(out.ops.iter().all(|op| !matches!(op, Op::Remove { .. })));
+        assert_eq!(out.merged.len(), 30);
+    }
+
+    #[test]
+    fn small_removal_is_not_a_mass() {
+        let all: Vec<Entry> = (0..30).map(|i| e(&format!("t{i}"), "s1", &format!("https://{i}"))).collect();
+        let remote: Vec<Entry> = all[..20].to_vec();
+        let out = Case::new(Some(all.clone()), all, remote).run();
+        assert_eq!(out.ops.iter().filter(|op| matches!(op, Op::Remove { .. })).count(), 10);
     }
 
     #[test]

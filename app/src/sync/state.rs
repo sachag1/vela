@@ -4,7 +4,12 @@
 //! curseurs de l'historique. Tout est oublié à la déconnexion ou quand le
 //! compte change.
 
-use std::{collections::HashMap, fs};
+use std::{
+    collections::HashMap,
+    fs,
+    sync::{mpsc, Mutex, OnceLock},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,6 +51,44 @@ pub struct SyncState {
     pub cleared_seen: String,
     /// L'historique du compte a déjà été lu une fois ici.
     pub history_read: bool,
+    /// Les onglets venus du compte : les redirections qui suivent le
+    /// chargement de leur page ne sont pas des changements d'ici, même après
+    /// un redémarrage.
+    pub from_sync: Vec<String>,
+    /// L'effacement de l'historique est à confirmer au compte (hors ligne ou
+    /// appel échoué) : refait avant tout envoi ou lecture de l'historique.
+    pub clear_pending: bool,
+}
+
+/// L'empreinte d'un compte (pas l'identifiant lui-même) : de quoi reconnaître
+/// le dernier compte connecté sur cet ordinateur.
+pub fn account_hash(user: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in user.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn last_account_path() -> std::path::PathBuf {
+    store::data_dir().join("last_account")
+}
+
+/// L'empreinte du dernier compte qui a été relié à cet ordinateur. Elle reste
+/// après la déconnexion.
+pub fn last_account() -> Option<String> {
+    fs::read_to_string(last_account_path()).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
+}
+
+pub fn remember_account(user: &str) {
+    let _ = fs::write(last_account_path(), account_hash(user));
+}
+
+/// Ce compte n'est pas celui qui était relié à cet ordinateur : ce qui est ici
+/// n'a jamais été mêlé à lui.
+pub fn is_other_account(user: &str) -> bool {
+    last_account().is_some_and(|last| last != account_hash(user))
 }
 
 fn path() -> std::path::PathBuf {
@@ -63,18 +106,68 @@ impl SyncState {
         }
     }
 
-    /// Écrit à côté puis renomme : jamais un fichier à moitié écrit.
+    /// Confie l'état au fil d'écriture : rien n'est écrit si le texte n'a pas
+    /// changé, et les demandes rapprochées n'en font qu'une (écriture
+    /// différée, à côté puis renommée : jamais un fichier à moitié écrit).
     pub fn save(&self) {
         let Ok(text) = serde_json::to_string(self) else { return };
-        let target = path();
-        let temp = target.with_extension("json.tmp");
-        if fs::write(&temp, text).is_ok() && fs::rename(&temp, &target).is_err() {
-            let _ = fs::remove_file(&temp);
+        let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if last.as_deref() == Some(text.as_str()) {
+            return;
         }
+        *last = Some(text.clone());
+        writer().send(Job::Write(text)).ok();
     }
 
     pub fn forget() {
-        let _ = fs::remove_file(path());
+        *LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        writer().send(Job::Forget).ok();
+    }
+}
+
+/// Le dernier texte confié au fil d'écriture.
+static LAST: Mutex<Option<String>> = Mutex::new(None);
+
+enum Job {
+    Write(String),
+    Forget,
+}
+
+/// Le temps de calme avant une écriture.
+const SETTLE: Duration = Duration::from_millis(300);
+
+fn writer() -> &'static mpsc::Sender<Job> {
+    static WRITER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("vela-sync-state".into())
+            .spawn(move || {
+                while let Ok(mut job) = receiver.recv() {
+                    // Seul le dernier compte : on attend le calme.
+                    while let Ok(next) = receiver.recv_timeout(SETTLE) {
+                        job = next;
+                    }
+                    match job {
+                        Job::Write(text) => write_atomic(&path(), &text),
+                        Job::Forget => {
+                            let _ = fs::remove_file(path());
+                        }
+                    }
+                }
+            })
+            .ok();
+        sender
+    })
+}
+
+/// Écrit à côté puis renomme.
+pub fn write_atomic(target: &std::path::Path, text: &str) {
+    let mut name = target.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+    name.push(".tmp");
+    let temp = target.with_file_name(name);
+    if fs::write(&temp, text).is_ok() && fs::rename(&temp, target).is_err() {
+        let _ = fs::remove_file(&temp);
     }
 }
 
@@ -93,6 +186,25 @@ mod tests {
         assert_eq!(uid.len(), 16);
         assert!(uid.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(uid, new_uid());
+    }
+
+    #[test]
+    fn account_hash_is_stable_and_hides_the_id() {
+        assert_eq!(account_hash("abc"), account_hash("abc"));
+        assert_ne!(account_hash("abc"), account_hash("abd"));
+        assert!(!account_hash("abc").contains("abc"));
+    }
+
+    #[test]
+    fn atomic_write_replaces_the_file() {
+        let dir = std::env::temp_dir().join(format!("vela-state-{}", new_uid()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("x.tsv");
+        write_atomic(&target, "one");
+        write_atomic(&target, "two");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "two");
+        assert!(!dir.join("x.tsv.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

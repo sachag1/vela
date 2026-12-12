@@ -9,19 +9,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AppContext as _, Context};
+use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, SharedString};
 use serde_json::Value;
 use vela_shell::trace::mark;
 
 use super::{history_view::HistState, Browser, Tab};
 use crate::{
+    dev::t,
     engine::{Cmd, TabId},
     extensions,
+    settings::th,
     store::{self, Kind},
     sync::{
         self, lists,
-        model::{self, Kinds},
-        open::{self, Entry, Op},
+        model::{self, Kinds, Pace},
+        open::{self, Entry, Mass, Op},
         state::{self, SyncState},
         Put,
     },
@@ -38,8 +40,16 @@ const RETRY: Duration = Duration::from_secs(5);
 /// pas des changements faits ici.
 const GRACE: Duration = Duration::from_secs(10);
 const MAX_TRIES: u8 = 4;
+/// Les limites d'un document, à l'envoi comme à la réception.
 const MAX_TABS: usize = 500;
-const MAX_LIST: usize = 2000;
+const MAX_BOOKMARKS: usize = 5000;
+const MAX_EXTENSIONS: usize = 30;
+/// Extensions installées d'après le compte, au plus, à chaque lancement.
+const MAX_INSTALLS: usize = 10;
+/// Taille d'un document de favoris : sous la limite du service (400 ko).
+const BOOKMARKS_BYTES: usize = 380_000;
+/// Un onglet touché depuis moins que cela garde son adresse d'ici.
+const TOUCHED: Duration = Duration::from_secs(600);
 
 /// Un document tel que le compte l'a donné.
 #[derive(Clone)]
@@ -86,15 +96,38 @@ pub(super) struct DocsState {
     /// Les identités des onglets ordinaires au dernier tour : ce qui a disparu
     /// depuis est fermé.
     prev: HashSet<String>,
-    /// Les onglets reçus du compte (créés ici sans page).
-    from_sync: HashSet<String>,
     sync_loads: HashMap<TabId, Instant>,
     protected: HashSet<String>,
     /// Extensions à installer, celles déjà essayées depuis le lancement.
     to_install: Vec<String>,
     tried: HashSet<String>,
     installing: bool,
+    installed: usize,
     pub(super) history: HistState,
+    /// La réponse de l'utilisateur à un retrait en masse, pour le prochain tour.
+    mass: Mass,
+    /// La question posée à l'utilisateur, s'il y en a une.
+    pub(super) ask: Option<Ask>,
+    /// Les pages où l'on a écrit quelque chose.
+    pub(super) dirty: HashSet<TabId>,
+    /// La dernière fois que chaque onglet a été regardé.
+    seen: HashMap<TabId, Instant>,
+    /// Les pages chargées dont l'adresse a changé ailleurs : elles y vont à
+    /// l'ouverture de l'onglet.
+    waiting: HashMap<TabId, String>,
+    /// Le rythme d'envoi de l'adresse de chaque onglet.
+    pace: HashMap<String, Pace>,
+    started: Option<Instant>,
+    /// Les extensions d'ici, relues quand le dossier change.
+    extensions: Option<(Option<std::time::SystemTime>, Vec<Value>)>,
+}
+
+/// Une question à l'utilisateur.
+pub(super) enum Ask {
+    /// Le compte a retiré ce nombre d'onglets d'un coup.
+    Mass,
+    /// Un autre compte : ajouter ce qui est sur ce PC ?
+    Join,
 }
 
 fn key_url(item: &Value) -> String {
@@ -121,7 +154,7 @@ impl Browser {
     /// Ce genre est-il partagé en ce moment ?
     fn docs_on(&self, index: usize) -> bool {
         let prefs = &self.live.live.prefs;
-        !self.private && self.account.account.is_some() && prefs.enabled && wanted(&prefs.kinds, index)
+        !self.private && self.account.account.is_some() && prefs.enabled && wanted(&self.live.live.kinds(), index)
     }
 
     /// L'état gardé pour le compte connecté ; faux s'il n'y en a pas.
@@ -129,7 +162,23 @@ impl Browser {
         let Some(user) = self.account.account.as_ref().map(|account| account.user.clone()) else { return false };
         if self.docs.state.as_ref().is_none_or(|state| state.user != user) {
             let history = std::mem::take(&mut self.docs.history);
-            self.docs = DocsState { state: Some(SyncState::load(&user)), history, ..DocsState::default() };
+            // Un autre compte que le dernier relié à cet ordinateur : la
+            // question est posée, et rien de neuf ne part avant la réponse.
+            let other = state::is_other_account(&user);
+            if state::last_account().is_none() {
+                state::remember_account(&user);
+            }
+            self.docs = DocsState {
+                state: Some(SyncState::load(&user)),
+                history,
+                started: Some(Instant::now()),
+                ask: other.then_some(Ask::Join),
+                ..DocsState::default()
+            };
+            if other != self.live.live.hold {
+                self.live.live.hold = other;
+                self.live.live.configure();
+            }
         }
         true
     }
@@ -153,6 +202,18 @@ impl Browser {
 
     /// Les onglets que la synchronisation ne ferme ni ne fait naviguer : celui
     /// qu'on regarde, et celui qui joue un média.
+    /// Les onglets d'ici dont l'adresse reste, même si le compte en a une
+    /// autre : une page chargée en arrière-plan où l'on a écrit quelque chose
+    /// ou qu'on a regardée depuis moins de dix minutes.
+    fn keep_uids(&self) -> HashSet<String> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.loaded && !tab.uid.is_empty() && Some(tab.id) != self.active)
+            .filter(|tab| self.docs.dirty.contains(&tab.id) || self.docs.seen.get(&tab.id).is_none_or(|seen| seen.elapsed() < TOUCHED))
+            .map(|tab| tab.uid.clone())
+            .collect()
+    }
+
     fn protected_uids(&self) -> HashSet<String> {
         let playing = self.media.as_ref().filter(|media| media.playing).map(|media| media.tab);
         self.tabs
@@ -162,22 +223,34 @@ impl Browser {
             .collect()
     }
 
+    /// Les favoris d'ici admis dans le document : les plus récents d'abord,
+    /// dans ce qui tient dans la limite. Ceux qui ne tiennent pas restent ici,
+    /// ils ne sont pas des retraits.
     fn bookmark_items(&self) -> Vec<Value> {
-        self.history
-            .bookmarks()
+        let items: Vec<Value> = self
+            .history
+            .bookmarks_recent()
             .into_iter()
             .filter(|(url, _)| model::shareable(url) && url.len() < 2000)
-            .take(MAX_LIST)
+            .take(MAX_BOOKMARKS)
             .map(|(url, title)| serde_json::json!({ "url": url, "title": title.chars().take(200).collect::<String>() }))
-            .collect()
+            .collect();
+        lists::fit(items, BOOKMARKS_BYTES)
     }
 
-    fn extension_items(&self) -> Vec<Value> {
-        extensions::list()
-            .into_iter()
-            .filter(|extension| extensions::is_store_id(&extension.folder))
-            .map(|extension| serde_json::json!({ "id": extension.folder, "name": extension.name.chars().take(100).collect::<String>() }))
-            .collect()
+    /// Les extensions d'ici : le dossier n'est relu que s'il a changé.
+    fn extension_items(&mut self) -> Vec<Value> {
+        let stamp = extensions::stamp();
+        if self.docs.extensions.as_ref().is_none_or(|(known, _)| *known != stamp || stamp.is_none()) {
+            let items: Vec<Value> = extensions::list()
+                .into_iter()
+                .filter(|extension| extensions::is_store_id(&extension.folder))
+                .take(MAX_EXTENSIONS)
+                .map(|extension| serde_json::json!({ "id": extension.folder, "name": extension.name.chars().take(100).collect::<String>() }))
+                .collect();
+            self.docs.extensions = Some((stamp, items));
+        }
+        self.docs.extensions.as_ref().map(|(_, items)| items.clone()).unwrap_or_default()
     }
 
     // ---------- à chaque battement ----------
@@ -194,6 +267,13 @@ impl Browser {
             return;
         }
         let now = Instant::now();
+        if let Some(active) = self.active {
+            self.docs.seen.insert(active, now);
+            self.docs_open_waiting(active);
+        }
+        if self.ticks.is_multiple_of(600) {
+            self.docs_expire();
+        }
         for index in 0..3 {
             if !self.docs_on(index) {
                 self.docs.flows[index].off();
@@ -256,8 +336,24 @@ impl Browser {
         if assigned {
             self.dirty = true;
         }
-        let existing: HashSet<String> = self.tabs.iter().filter(|tab| tab.kind == Kind::Normal && !tab.uid.is_empty()).map(|tab| tab.uid.clone()).collect();
-        let mut signature: Vec<String> = self.open_local().iter().map(|entry| format!("{}|{}|{}", entry.uid, entry.space, entry.url)).collect();
+        // (épingler n'est pas fermer : si les épinglés ne sont pas partagés, les
+        // autres ordinateurs ne verraient plus l'onglet nulle part)
+        let pinned_shared = self.live.live.prefs.kinds.pinned;
+        let existing: HashSet<String> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.uid.is_empty() && (tab.kind == Kind::Normal || (!pinned_shared && matches!(tab.kind, Kind::Pinned | Kind::Essential))))
+            .map(|tab| tab.uid.clone())
+            .collect();
+        // Un onglet dont l'adresse change sans cesse n'est envoyé qu'à un
+        // rythme qui ralentit ; un changement de fragment seul n'envoie rien.
+        let millis = self.docs.started.map_or(0, |started| started.elapsed().as_millis() as u64) + 1;
+        let mut signature: Vec<String> = Vec::new();
+        for entry in self.open_local() {
+            let pace = self.docs.pace.entry(entry.uid.clone()).or_insert_with(|| Pace::new(&entry.url));
+            signature.push(format!("{}|{}|{}", entry.uid, entry.space, pace.url(&entry.url, millis)));
+        }
+        self.docs.pace.retain(|uid, _| existing.contains(uid));
         let Some(state) = self.docs.state.as_mut() else { return };
         // Disparu d'ici (ou plus ordinaire) depuis le dernier tour : fermé.
         let mut changed = false;
@@ -420,12 +516,20 @@ impl Browser {
     fn open_process(&mut self, remote: Remote, cx: &mut Context<Self>) {
         // Un document absent n'est pas une liste vide qu'on aurait vidée : rien
         // de convenu. Un document illisible ne change rien nulle part.
+        // Les entrées illisibles ou trop longues sont sautées ; au-delà de 500,
+        // le reste est ignoré.
+        let mut skipped = 0;
         let (entries, ok) = match &remote.data {
             None => (Vec::new(), true),
             Some(Value::Array(items)) => {
-                let parsed: Vec<Entry> = items.iter().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect();
-                let all = parsed.len() == items.len();
-                (parsed, all)
+                let parsed: Vec<Entry> = items
+                    .iter()
+                    .filter_map(|item| serde_json::from_value::<Entry>(item.clone()).ok())
+                    .filter(|entry| !entry.uid.is_empty() && entry.uid.len() <= 64 && entry.url.len() < 2000)
+                    .take(MAX_TABS)
+                    .collect();
+                skipped = items.len() - parsed.len();
+                (parsed, true)
             }
             Some(_) => (Vec::new(), false),
         };
@@ -437,10 +541,14 @@ impl Browser {
         let spaces: HashSet<String> = self.spaces.iter().map(|space| space.id.clone()).collect();
         let fallback = self.spaces.first().map(|space| space.id.clone()).unwrap_or_default();
         let protected = self.protected_uids();
+        let keep = self.keep_uids();
+        let mass = std::mem::take(&mut self.docs.mass);
         let Some(state) = self.docs.state.as_mut() else { return };
         let closed: HashSet<String> = state.open.closed.iter().cloned().collect();
         let base = if remote.data.is_none() { None } else { state.open.base.clone() };
         let mut mint = state::new_uid;
+        // Un document vide ou tronqué n'est jamais une demande de retrait.
+        let suspect = skipped > 0 || (entries.is_empty() && base.as_ref().is_some_and(|base| !base.is_empty()));
         let outcome = open::merge(
             &open::Input {
                 base: base.as_deref(),
@@ -452,6 +560,9 @@ impl Browser {
                 spaces: &spaces,
                 fallback: &fallback,
                 shown: &state.shown,
+                keep: &keep,
+                mass,
+                suspect,
             },
             &mut mint,
         );
@@ -475,7 +586,18 @@ impl Browser {
         }
         let publish = outcome.publish;
         let merged = outcome.merged.clone();
+        let held = outcome.held.len();
+        let order = outcome.order.clone();
         self.open_apply(outcome.ops, cx);
+        self.open_arrange(&order);
+        if held > 0 {
+            mark(&format!("documents : open, retrait de {held} onglets en attente de réponse"));
+            if self.docs.ask.is_none() {
+                self.docs.ask = Some(Ask::Mass);
+            }
+        } else if matches!(self.docs.ask, Some(Ask::Mass)) {
+            self.docs.ask = None;
+        }
         if outcome.unknown_space {
             mark("documents : espace inconnu, relecture des espaces");
             self.sync_soon(cx);
@@ -505,7 +627,161 @@ impl Browser {
             }
         }
         self.docs.prev = self.tabs.iter().filter(|tab| tab.kind == Kind::Normal && !tab.uid.is_empty()).map(|tab| tab.uid.clone()).collect();
+        if let Some(state) = self.docs.state.as_ref() {
+            state.save();
+        }
         cx.notify();
+    }
+
+    fn from_sync_add(&mut self, uid: &str) {
+        if let Some(state) = self.docs.state.as_mut()
+            && !state.from_sync.iter().any(|known| known == uid)
+        {
+            state.from_sync.push(uid.to_string());
+        }
+    }
+
+    fn from_sync_has(&self, uid: &str) -> bool {
+        self.docs.state.as_ref().is_some_and(|state| state.from_sync.iter().any(|known| known == uid))
+    }
+
+    /// Range les onglets ordinaires dans l'ordre convenu, sans toucher aux
+    /// autres ni à l'onglet actif (il est repéré par son numéro).
+    fn open_arrange(&mut self, order: &[String]) {
+        let rank: HashMap<&str, usize> = order.iter().enumerate().map(|(index, uid)| (uid.as_str(), index)).collect();
+        let before: Vec<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
+        let movable = |tab: &Tab| tab.kind == Kind::Normal && rank.contains_key(tab.uid.as_str());
+        let flags: Vec<bool> = self.tabs.iter().map(movable).collect();
+        let (mut moving, fixed): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs).into_iter().partition(|tab| movable(tab));
+        moving.sort_by_key(|tab| rank[tab.uid.as_str()]);
+        let (mut moving, mut fixed) = (moving.into_iter(), fixed.into_iter());
+        self.tabs = flags.iter().filter_map(|moved| if *moved { moving.next() } else { fixed.next() }).collect();
+        if self.tabs.iter().map(|tab| tab.id).ne(before) {
+            self.dirty = true;
+        }
+    }
+
+    /// Un onglet dont la page était chargée et dont l'adresse a changé
+    /// ailleurs : on l'ouvre, il va à la nouvelle adresse.
+    fn docs_open_waiting(&mut self, id: TabId) {
+        let Some(url) = self.docs.waiting.remove(&id) else { return };
+        if self.tab(id).is_some_and(|tab| tab.loaded) {
+            self.docs.sync_loads.insert(id, Instant::now());
+            self.engine.send(Cmd::Navigate { id, url });
+        }
+    }
+
+    /// Ce qui se périme : les pages disparues, les onglets venus du compte
+    /// qui n'existent plus.
+    fn docs_expire(&mut self) {
+        let ids: HashSet<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
+        let uids: HashSet<String> = self.tabs.iter().map(|tab| tab.uid.clone()).collect();
+        self.docs.seen.retain(|id, _| ids.contains(id));
+        self.docs.waiting.retain(|id, _| ids.contains(id));
+        self.docs.dirty.retain(|id| ids.contains(id));
+        self.docs.sync_loads.retain(|id, since| ids.contains(id) && since.elapsed() < GRACE * 3);
+        if let Some(state) = self.docs.state.as_mut() {
+            let before = state.from_sync.len();
+            state.from_sync.retain(|uid| uids.contains(uid));
+            if state.from_sync.len() != before {
+                state.save();
+            }
+        }
+    }
+
+    /// La réponse de l'utilisateur à la question posée.
+    pub(super) fn docs_answer(&mut self, answer: &str, cx: &mut Context<Self>) {
+        match (self.docs.ask.take(), answer) {
+            (Some(Ask::Mass), "close") => {
+                self.docs.mass = Mass::Close;
+                self.docs.flows[0].holding = true;
+            }
+            (Some(Ask::Mass), _) => {
+                self.docs.mass = Mass::Keep;
+                self.docs.flows[0].holding = true;
+            }
+            (Some(Ask::Join), choice) => {
+                if choice == "keep" {
+                    let kinds = &mut self.live.live.prefs.kinds;
+                    kinds.tabs = false;
+                    kinds.history = false;
+                    kinds.bookmarks = false;
+                    kinds.extensions = false;
+                    kinds.settings = false;
+                    self.say(t("Gardé séparé : à rallumer dans Réglages > Appareils", "Kept separate: turn back on in Settings > Devices"));
+                }
+                if let Some(user) = self.docs.state.as_ref().map(|state| state.user.clone()) {
+                    state::remember_account(&user);
+                }
+                        self.live.live.hold = false;
+                self.live.live.configure();
+            }
+            (None, _) => {}
+        }
+        cx.notify();
+    }
+
+    /// La question en cours, en bandeau au-dessus de la fenêtre.
+    pub(super) fn docs_ask_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ask = self.docs.ask.as_ref()?;
+        let (text, yes, no, yes_answer, no_answer) = match ask {
+            Ask::Join => (
+                t("Ajouter ce qui est sur ce PC à ce compte ?", "Add what is on this PC to this account?"),
+                t("Tout ajouter", "Add everything"),
+                t("Garder séparé", "Keep separate"),
+                "all",
+                "keep",
+            ),
+            Ask::Mass => (
+                t("Un autre ordinateur a fermé beaucoup d'onglets d'un coup.", "Another computer closed many tabs at once."),
+                t("Fermer aussi ici", "Close here too"),
+                t("Garder", "Keep"),
+                "close",
+                "keep",
+            ),
+        };
+        let button = |id: &'static str, label: &'static str, answer: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(id))
+                .px(px(12.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .rounded(px(13.))
+                .cursor_pointer()
+                .bg(rgba(0xffffff1f))
+                .hover(|style| style.bg(rgba(0xffffff33)))
+                .text_size(px(12.))
+                .on_click(cx.listener(move |this, _, _, cx| this.docs_answer(answer, cx)))
+                .child(label)
+        };
+        Some(
+            div()
+                .absolute()
+                .bottom(px(72.))
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(16.))
+                        .h(px(44.))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .rounded(px(22.))
+                        .bg(rgb(th().panel))
+                        .border_1()
+                        .border_color(rgba(th().stroke))
+                        .shadow_lg()
+                        .text_size(px(12.))
+                        .child(text)
+                        .child(button("ask-yes", yes, yes_answer, cx))
+                        .child(button("ask-no", no, no_answer, cx)),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Un onglet changé ailleurs : autre espace, autre adresse. Sa page, si
@@ -514,22 +790,28 @@ impl Browser {
         let Some(index) = self.tabs.iter().position(|tab| tab.uid == uid && tab.kind == Kind::Normal) else { return };
         let id = self.tabs[index].id;
         let page_changes = self.tabs[index].url != url && store::is_web_address(&url, false);
-        if page_changes && self.tabs[index].loaded {
-            self.engine.send(Cmd::Close { id });
-            self.ready.remove(&id);
-            self.muted.remove(&id);
-        }
         let known_space = self.spaces.iter().any(|known| known.id == space);
+        let loaded = self.tabs[index].loaded;
         let tab = &mut self.tabs[index];
         if page_changes {
-            tab.loaded = false;
-            tab.loading = false;
+            // Une page chargée n'est pas lâchée : elle gardera sa place et
+            // ira à la nouvelle adresse quand on ouvrira l'onglet.
+            if !loaded {
+                tab.loading = false;
+            }
             tab.url = url.clone();
-            tab.home = url;
-            self.docs.from_sync.insert(uid.to_string());
+            tab.home = url.clone();
+            if loaded {
+                self.docs.waiting.insert(id, url);
+            } else {
+                self.docs.waiting.remove(&id);
+            }
         }
         if known_space {
             tab.space = space;
+        }
+        if page_changes {
+            self.from_sync_add(uid);
         }
         self.dirty = true;
     }
@@ -537,6 +819,7 @@ impl Browser {
     fn open_add(&mut self, entry: Entry, after: Option<String>) {
         if self.tabs.iter().any(|tab| tab.uid == entry.uid)
             || !store::is_web_address(&entry.url, false)
+            || model::sensitive(&entry.url)
             || !self.spaces.iter().any(|space| space.id == entry.space)
         {
             return;
@@ -549,7 +832,7 @@ impl Browser {
             .or_else(|| self.tabs.iter().position(|tab| tab.kind == Kind::Normal && tab.space == entry.space))
             .unwrap_or(self.tabs.len());
         let title = if entry.title.is_empty() { store::display_host(&entry.url).to_string() } else { entry.title.clone() };
-        self.docs.from_sync.insert(entry.uid.clone());
+        self.from_sync_add(&entry.uid);
         self.tabs.insert(
             index,
             Tab {
@@ -592,7 +875,9 @@ impl Browser {
         self.live.forget(id);
         let tab = self.tabs.remove(index);
         self.motion.remember(tab.id, &tab.title, tab.icon.clone());
-        self.docs.from_sync.remove(uid);
+        if let Some(state) = self.docs.state.as_mut() {
+            state.from_sync.retain(|known| known != uid);
+        }
         self.dirty = true;
     }
 
@@ -600,7 +885,7 @@ impl Browser {
     /// compte, ses redirections des dix secondes suivantes ne sont pas des
     /// changements faits ici.
     pub(super) fn docs_page_created(&mut self, id: TabId, url: &str) {
-        let from_sync = self.tab(id).is_some_and(|tab| self.docs.from_sync.contains(&tab.uid));
+        let from_sync = self.tab(id).is_some_and(|tab| self.from_sync_has(&tab.uid));
         if from_sync {
             self.docs.sync_loads.insert(id, Instant::now());
             self.resume_if_remote(id, url);
@@ -625,9 +910,15 @@ impl Browser {
 
     fn list_process(&mut self, index: usize, remote: Remote, cx: &mut Context<Self>) {
         let key: fn(&Value) -> String = if index == 1 { key_url } else { key_id };
+        // Les entrées sans clé valable sont sautées, le reste est limité.
+        let (limit, valid): (usize, fn(&str) -> bool) = if index == 1 {
+            (MAX_BOOKMARKS, |url| url.len() < 2000 && store::is_web_address(url, false))
+        } else {
+            (MAX_EXTENSIONS, extensions::is_store_id)
+        };
         let (items, ok) = match &remote.data {
             None => (Vec::new(), true),
-            Some(Value::Array(items)) if items.iter().all(|item| !key(item).is_empty()) => (items.clone(), true),
+            Some(Value::Array(items)) => (items.iter().filter(|item| valid(&key(item))).take(limit).cloned().collect(), true),
             Some(_) => (Vec::new(), false),
         };
         if !ok {
@@ -635,13 +926,27 @@ impl Browser {
             return;
         }
         let local = if index == 1 { self.bookmark_items() } else { self.extension_items() };
+        let skipped = remote.data.as_ref().and_then(Value::as_array).is_some_and(|all| all.len() != items.len());
         let Some(state) = self.docs.state.as_mut() else { return };
         let doc = if index == 1 { &mut state.bookmarks } else { &mut state.extensions };
         let base = if remote.data.is_none() { None } else { doc.base.clone() };
         let closed: HashSet<String> = doc.closed.iter().cloned().collect();
-        let outcome = lists::merge(base.as_deref(), &local, &closed, &items, true, key);
+        // (un document tronqué ou en partie illisible ne retire rien)
+        let mut outcome = lists::merge(base.as_deref(), &local, &closed, &items, true, key);
+        if skipped {
+            outcome.remove_local.clear();
+        }
         let remote_keys: HashSet<String> = items.iter().map(key).collect();
-        let merged: Vec<Value> = outcome.merged.iter().chain(&outcome.add_local).cloned().collect();
+        let mut merged: Vec<Value> = outcome.merged.iter().chain(&outcome.add_local).cloned().collect();
+        if index == 1 {
+            // Les favoris envoyés tiennent dans la limite du service : le
+            // reste demeure ici et n'est pas compté comme retiré.
+            merged = lists::fit(merged, BOOKMARKS_BYTES);
+            outcome.publish = merged.iter().map(key).collect::<HashSet<_>>() != remote_keys;
+        } else {
+            merged.truncate(MAX_EXTENSIONS);
+            outcome.publish = merged.iter().map(key).collect::<HashSet<_>>() != remote_keys;
+        }
         let sent_closed = doc.closed.clone();
         if !outcome.publish {
             doc.closed.retain(|known| remote_keys.contains(known));
@@ -665,9 +970,17 @@ impl Browser {
                 self.history.set_bookmark(url, "", false);
             }
         } else {
+            let closed_here: HashSet<String> = self.docs.state.as_ref().map(|state| state.extensions.closed.iter().cloned().collect()).unwrap_or_default();
             for item in &add {
                 let id = key_id(item);
-                if extensions::is_store_id(&id) && !self.docs.tried.contains(&id) && !self.docs.to_install.contains(&id) {
+                // (jamais une extension que l'utilisateur a retirée ici ; dix
+                // au plus par lancement)
+                if extensions::is_store_id(&id)
+                    && !closed_here.contains(&id)
+                    && !self.docs.tried.contains(&id)
+                    && !self.docs.to_install.contains(&id)
+                    && self.docs.installed + self.docs.to_install.len() < MAX_INSTALLS
+                {
                     self.docs.to_install.push(id);
                 }
             }
@@ -695,6 +1008,7 @@ impl Browser {
         }
         let id = self.docs.to_install.remove(0);
         self.docs.tried.insert(id.clone());
+        self.docs.installed += 1;
         self.docs.installing = true;
         let installing = cx.background_spawn(async move { extensions::install(&id) });
         cx.spawn(async move |this, cx| {
@@ -703,7 +1017,8 @@ impl Browser {
                 this.docs.installing = false;
                 match result {
                     Ok(extension) => {
-                        mark(&format!("extension reçue du compte : {}", extension.folder));
+                        mark("extension reçue du compte");
+                        this.say(format!("{} {}", t("Extension ajoutée depuis votre compte :", "Extension added from your account:"), extension.name));
                         this.engine.send(Cmd::SyncExtensions);
                         this.extensions_panel.installed = Some(extensions::list());
                     }

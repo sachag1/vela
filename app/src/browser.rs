@@ -1737,6 +1737,9 @@ impl Browser {
             Event::Closed { id } => self.close(id, window, cx),
             // (déjà noté par live_event)
             Event::Position { .. } => {}
+            Event::Dirty { id } => {
+                self.docs.dirty.insert(id);
+            }
             Event::Command(command) => self.run(command, window, cx),
             Event::PageFocused => {
                 // Un clic dans la page referme la barre de commande.
@@ -3789,6 +3792,10 @@ impl Render for Browser {
 
         if let Some(menu) = &self.tab_menu {
             root = root.child(self.tab_menu_view(menu, height, cx));
+        }
+
+        if let Some(ask) = self.docs_ask_view(cx) {
+            root = root.child(ask);
         }
 
         if let Some(pill) = self.arrival_pill(window) {

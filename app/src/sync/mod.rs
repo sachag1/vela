@@ -160,6 +160,9 @@ pub struct Live {
     commands: Option<Sender<Command>>,
     events: Option<Receiver<Event>>,
     offered: Option<OpenTabs>,
+    /// Un autre compte vient de se connecter : les genres ajoutés en 0.8 ne
+    /// partent ni n'arrivent avant la réponse de l'utilisateur.
+    pub hold: bool,
 }
 
 impl Live {
@@ -168,14 +171,14 @@ impl Live {
     pub fn start(private: bool) -> Self {
         if private {
             let prefs = Prefs { device: String::new(), name: String::new(), enabled: false, kinds: Kinds::default() };
-            return Self { prefs, status: Status::Off, devices: Vec::new(), remote: Vec::new(), commands: None, events: None, offered: None };
+            return Self { prefs, status: Status::Off, devices: Vec::new(), remote: Vec::new(), commands: None, events: None, offered: None, hold: false };
         }
         let prefs = Prefs::load();
         let (commands, received) = mpsc::channel();
         let (events, heard) = mpsc::channel();
         let worker = Worker::new(prefs.clone(), received, events);
         let _ = std::thread::Builder::new().name("vela-sync".into()).spawn(move || worker.run());
-        Self { prefs, status: Status::Connecting, devices: Vec::new(), remote: Vec::new(), commands: Some(commands), events: Some(heard), offered: None }
+        Self { prefs, status: Status::Connecting, devices: Vec::new(), remote: Vec::new(), commands: Some(commands), events: Some(heard), offered: None, hold: false }
     }
 
     fn send(&self, command: Command) {
@@ -211,11 +214,27 @@ impl Live {
         self.send(Command::Publish(tabs));
     }
 
+    /// Les genres réellement échangés en ce moment : les choix, moins ceux que
+    /// la réponse attendue retient.
+    pub fn kinds(&self) -> Kinds {
+        let mut kinds = self.prefs.kinds;
+        if self.hold {
+            kinds.tabs = false;
+            kinds.history = false;
+            kinds.bookmarks = false;
+            kinds.extensions = false;
+            kinds.settings = false;
+        }
+        kinds
+    }
+
     /// Les choix ont changé : on les garde et le fil s'y conforme.
     pub fn configure(&mut self) {
         if self.commands.is_some() {
             self.prefs.save();
-            self.send(Command::Configure(self.prefs.clone()));
+            let mut prefs = self.prefs.clone();
+            prefs.kinds = self.kinds();
+            self.send(Command::Configure(prefs));
         }
     }
 

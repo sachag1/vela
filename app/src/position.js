@@ -47,6 +47,13 @@
     if (document.visibilityState === 'hidden') report();
   });
   window.addEventListener('pagehide', report);
+  // Quelque chose a été écrit dans la page : un signal, jamais le contenu.
+  let typed = false;
+  window.addEventListener('input', () => {
+    if (typed) return;
+    typed = true;
+    try { window.chrome.webview.postMessage({ vela: 'dirty' }); } catch (error) {}
+  }, { passive: true, capture: true });
   // Une lecture en cours avance sans aucun événement.
   setInterval(() => {
     const playing = media();

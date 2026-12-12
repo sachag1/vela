@@ -237,6 +237,65 @@ impl Roster {
     }
 }
 
+// ------------------------------------------------- pages qui réécrivent leur adresse
+
+/// L'adresse sans son fragment (`#...`) : un changement de fragment seul n'est
+/// pas envoyé à lui seul.
+pub fn without_fragment(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(head, _)| head)
+}
+
+/// Le rythme d'envoi de l'adresse d'un onglet. Tant qu'elle change plus vite
+/// que l'intervalle, celui-ci double (d'une seconde à une minute) ; deux
+/// minutes de calme le ramènent à une seconde.
+#[derive(Debug, Clone)]
+pub struct Pace {
+    accepted: String,
+    last_accept: u64,
+    interval: u64,
+    held: bool,
+    last_activity: u64,
+}
+
+const PACE_FIRST: u64 = 1_000;
+const PACE_LONGEST: u64 = 60_000;
+const PACE_QUIET: u64 = 120_000;
+
+impl Pace {
+    pub fn new(url: &str) -> Self {
+        Self { accepted: without_fragment(url).to_string(), last_accept: 0, interval: PACE_FIRST, held: false, last_activity: 0 }
+    }
+
+    /// L'adresse à compter pour l'envoi à l'instant `now` (en millisecondes) :
+    /// la nouvelle si l'intervalle est écoulé, sinon la précédente.
+    pub fn url(&mut self, current: &str, now: u64) -> &str {
+        let key = without_fragment(current);
+        if key == self.accepted {
+            return &self.accepted;
+        }
+        if self.last_accept != 0 && now < self.last_accept + self.interval {
+            self.held = true;
+            self.last_activity = now;
+            return &self.accepted;
+        }
+        if now >= self.last_activity + PACE_QUIET {
+            self.interval = PACE_FIRST;
+        } else if self.held {
+            self.interval = (self.interval * 2).min(PACE_LONGEST);
+        }
+        self.held = false;
+        self.last_accept = now;
+        self.last_activity = now;
+        self.accepted = key.to_string();
+        &self.accepted
+    }
+
+    /// L'intervalle en cours, en millisecondes.
+    pub fn interval(&self) -> u64 {
+        self.interval
+    }
+}
+
 // ---------------------------------------------------------- reconnexion
 
 /// L'attente avant une nouvelle tentative : une seconde, puis le double à
@@ -369,7 +428,40 @@ pub fn resume_url(url: &str, time: Option<f64>) -> String {
 /// Vrai pour une adresse qu'un autre appareil peut rouvrir : une page du web.
 /// Les pages internes et les fichiers de cet ordinateur ne sortent pas d'ici.
 pub fn shareable(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
+    (url.starts_with("https://") || url.starts_with("http://")) && !sensitive(url)
+}
+
+/// Les noms de paramètres (casse ignorée) qui portent un secret : l'adresse
+/// qui les contient ne quitte jamais cet ordinateur.
+const SECRET_NAMES: [&str; 20] = [
+    "token", "access_token", "id_token", "refresh_token", "password", "passwd", "secret", "reset", "otp", "key", "api_key", "apikey", "signature", "sig",
+    "session", "sid", "auth", "jwt", "magic", "invite",
+];
+
+/// Vrai pour une adresse qui donne un accès : `user:mot-de-passe@hote`, ou un
+/// paramètre (dans la requête ou après le `#`) qui est un jeton, un mot de
+/// passe, une clé, un code de connexion (`code` avec `state`)... Une telle page
+/// reste ici : ni onglets ouverts, ni appareils, ni historique, ni favoris.
+pub fn sensitive(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if rest[..end].contains('@') {
+        return true;
+    }
+    let (mut code, mut state) = (false, false);
+    for part in rest[end..].split(['?', '#', '&', ';']) {
+        let Some((name, value)) = part.split_once('=') else { continue };
+        let name = name.trim_start_matches('/').to_ascii_lowercase();
+        if name == "code" {
+            code = true;
+        } else if name == "state" {
+            state = true;
+        }
+        if !value.is_empty() && (SECRET_NAMES.contains(&name.as_str()) || name.ends_with("_token") || name.ends_with("-token")) {
+            return true;
+        }
+    }
+    code && state
 }
 
 // --------------------------------------------------------------- dates
@@ -411,7 +503,83 @@ pub fn device_id(random: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pace_slows_down_a_page_that_keeps_rewriting_its_address() {
+        let mut pace = super::Pace::new("https://a.test/");
+        let mut accepted = 0;
+        let mut previous = String::from("https://a.test/");
+        // une réécriture toutes les 500 ms pendant 5 minutes
+        for step in 1..=600u64 {
+            let now = 1 + step * 500;
+            let url = format!("https://a.test/?n={step}");
+            let seen = pace.url(&url, now).to_string();
+            if seen != previous {
+                accepted += 1;
+                previous = seen;
+            }
+        }
+        assert!(accepted < 25, "{accepted} envois");
+        assert_eq!(pace.interval(), 60_000);
+        // deux minutes de calme : on repart d'une seconde
+        let mut now = 1 + 600 * 500 + 130_000;
+        assert_eq!(pace.url("https://a.test/?n=601", now), "https://a.test/?n=601");
+        now += 500;
+        pace.url("https://a.test/?n=602", now);
+        assert_eq!(pace.interval(), 1_000);
+    }
+
+    #[test]
+    fn pace_ignores_a_fragment_alone() {
+        let mut pace = super::Pace::new("https://a.test/p");
+        assert_eq!(pace.url("https://a.test/p#top", 10), "https://a.test/p");
+        assert_eq!(pace.url("https://a.test/p#x", 20), "https://a.test/p");
+        assert_eq!(pace.url("https://a.test/q#x", 30), "https://a.test/q");
+    }
+
     use super::*;
+
+    #[test]
+    fn sensitive_addresses_stay_here() {
+        let cases = [
+            ("https://example.com/", false),
+            ("https://example.com/page?id=3&q=rust", false),
+            ("https://example.com/#section-2", false),
+            ("https://example.com/?code=abc", false),
+            ("https://example.com/cb?code=abc&state=xyz", true),
+            ("https://example.com/cb#code=abc&state=xyz", true),
+            ("https://user:pass@example.com/", true),
+            ("https://user@example.com/", true),
+            ("https://example.com/a?token=1", true),
+            ("https://example.com/a?TOKEN=1", true),
+            ("https://example.com/a#access_token=zz&type=bearer", true),
+            ("https://example.com/a?refresh_token=1", true),
+            ("https://example.com/a?csrf-token=1", true),
+            ("https://example.com/a?x=1&password=hunter2", true),
+            ("https://example.com/a?passwd=1", true),
+            ("https://example.com/a?secret=1", true),
+            ("https://example.com/reset?reset=1", true),
+            ("https://example.com/a?otp=123456", true),
+            ("https://example.com/a?key=AIza", true),
+            ("https://example.com/a?signature=1&sig=2", true),
+            ("https://example.com/a?session=1", true),
+            ("https://example.com/a?sid=1", true),
+            ("https://example.com/a?auth=1", true),
+            ("https://example.com/a?jwt=eyJ", true),
+            ("https://example.com/a?magic=1", true),
+            ("https://example.com/a?invite=1", true),
+            ("https://example.com/a?tokens=1", false),
+            ("https://example.com/a?keyword=1", false),
+            ("https://example.com/#/route?token=1", true),
+            ("https://example.com/a?token=", false),
+            ("https://example.com/user@home", false),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(sensitive(url), expected, "{url}");
+            if expected {
+                assert!(!shareable(url), "{url}");
+            }
+        }
+    }
     use serde_json::json;
 
     fn tab(id: u64, url: &str) -> OpenTab {

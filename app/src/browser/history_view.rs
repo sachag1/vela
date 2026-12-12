@@ -32,7 +32,7 @@ pub(super) struct HistState {
 impl Browser {
     fn history_on(&self) -> bool {
         let prefs = &self.live.live.prefs;
-        !self.private && self.account.account.is_some() && prefs.enabled && prefs.kinds.history
+        !self.private && self.account.account.is_some() && prefs.enabled && self.live.live.kinds().history
     }
 
     /// À chaque battement : envoyer ce qui a changé, relire ce qui a changé

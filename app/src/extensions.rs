@@ -41,6 +41,11 @@ pub fn folder() -> PathBuf {
         .unwrap_or_else(|| store::data_dir().join("Extensions"))
 }
 
+/// La date de modification du dossier : de quoi savoir s'il faut le relire.
+pub fn stamp() -> Option<std::time::SystemTime> {
+    fs::metadata(folder()).and_then(|meta| meta.modified()).ok()
+}
+
 /// Ce que contient le dossier des extensions, par nom.
 pub fn list() -> Vec<Installed> {
     let Ok(entries) = fs::read_dir(folder()) else {

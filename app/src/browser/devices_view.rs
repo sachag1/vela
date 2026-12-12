@@ -114,7 +114,7 @@ impl Browser {
 
     /// Les types de données partagés par cet ordinateur.
     pub(super) fn sync_kinds(&self) -> model::Kinds {
-        self.live.live.prefs.kinds
+        self.live.live.kinds()
     }
 
     /// La synchronisation est-elle coupée en entier sur cet ordinateur ?
@@ -162,7 +162,7 @@ impl Browser {
             cx.notify();
         }
         let prefs = &self.live.live.prefs;
-        if self.ticks % PUBLISH_EVERY == 0 && self.account.account.is_some() && prefs.enabled && prefs.kinds.tabs {
+        if self.ticks % PUBLISH_EVERY == 0 && self.account.account.is_some() && prefs.enabled && self.live.live.kinds().tabs {
             let tabs = self.open_tabs();
             self.live.live.publish(tabs);
         }

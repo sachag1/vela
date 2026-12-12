@@ -226,6 +226,8 @@ pub enum Event {
     /// Où l'on en est dans la page : la part déjà défilée (0 à 1) et, s'il y
     /// a une vidéo, son instant en secondes.
     Position { id: TabId, scroll: f64, time: Option<f64> },
+    /// Quelque chose a été écrit dans la page (un champ de saisie).
+    Dirty { id: TabId },
 }
 
 pub struct Engine {
@@ -1214,6 +1216,8 @@ impl State {
                         next: message["next"].as_bool().unwrap_or(false),
                         previous: message["previous"].as_bool().unwrap_or(false),
                     });
+                } else if message["vela"] == "dirty" {
+                    state.emit(Event::Dirty { id });
                 } else if message["vela"] == "position" {
                     let number = |key: &str| message[key].as_f64().filter(|value| value.is_finite());
                     state.emit(Event::Position {
