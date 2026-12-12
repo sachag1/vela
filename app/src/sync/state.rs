@@ -60,6 +60,10 @@ pub struct SyncState {
     /// L'effacement de l'historique est à confirmer au compte (hors ligne ou
     /// appel échoué) : refait avant tout envoi ou lecture de l'historique.
     pub clear_pending: bool,
+    /// L'instant du clic sur « Effacer l'historique » (secondes, horloge d'ici) :
+    /// le compte efface jusque-là, pas jusqu'à l'arrivée de la demande.
+    #[serde(default)]
+    pub clear_at: u64,
 }
 
 /// L'empreinte d'un compte (pas l'identifiant lui-même) : de quoi reconnaître

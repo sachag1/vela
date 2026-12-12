@@ -180,6 +180,8 @@ pub fn push_history(session: &Session, device: &str, rows: &[Value]) -> Result<(
 }
 
 /// Efface l'historique du compte : la date de l'effacement.
-pub fn clear_history(session: &Session, device: &str) -> Result<Option<String>, String> {
-    Ok(call(session, "clear_history", json!({ "device": device }))?.as_str().map(str::to_string))
+/// `at` : l'instant du clic, à l'horloge d'ici (0 : inconnu, le service prend l'heure d'arrivée).
+pub fn clear_history(session: &Session, device: &str, at: u64) -> Result<Option<String>, String> {
+    let clicked = (at > 0).then(|| super::model::iso_date(u64::try_from(at as i64 + clock_offset()).unwrap_or(0)));
+    Ok(call(session, "clear_history", json!({ "device": device, "clicked_at": clicked }))?.as_str().map(str::to_string))
 }

@@ -117,7 +117,7 @@ enum Command {
     /// Lire l'historique du compte modifié après ce curseur.
     PullHistory { cursor: String, overlap: bool },
     PushHistory(Vec<Value>),
-    ClearHistory,
+    ClearHistory(u64),
     /// Cet appareil quitte le compte (déconnexion).
     Leave,
 }
@@ -171,6 +171,19 @@ pub struct Live {
     pub hold: bool,
 }
 
+/// Les genres retenus tant que la question « autre compte » n'a pas de
+/// réponse : tout ce qui part ou arrive d'ici, espaces et épinglés compris.
+fn held(mut kinds: Kinds) -> Kinds {
+    kinds.spaces = false;
+    kinds.pinned = false;
+    kinds.tabs = false;
+    kinds.history = false;
+    kinds.bookmarks = false;
+    kinds.extensions = false;
+    kinds.settings = false;
+    kinds
+}
+
 impl Live {
     /// `private` : une fenêtre privée, qui ne synchronise rien et n'écrit
     /// aucun fichier.
@@ -180,11 +193,18 @@ impl Live {
             return Self { prefs, status: Status::Off, devices: Vec::new(), remote: Vec::new(), commands: None, events: None, offered: None, hold: false };
         }
         let prefs = Prefs::load();
+        // Un autre compte que le dernier relié ici : tout est retenu dès la
+        // toute première lecture du fil, avant même que la fenêtre ne pose la question.
+        let hold = crate::account::Account::load().is_some_and(|account| state::is_other_account(&account.user));
         let (commands, received) = mpsc::channel();
         let (events, heard) = mpsc::channel();
-        let worker = Worker::new(prefs.clone(), received, events);
+        let mut start_prefs = prefs.clone();
+        if hold {
+            start_prefs.kinds = held(start_prefs.kinds);
+        }
+        let worker = Worker::new(start_prefs, received, events);
         let _ = std::thread::Builder::new().name("vela-sync".into()).spawn(move || worker.run());
-        Self { prefs, status: Status::Connecting, devices: Vec::new(), remote: Vec::new(), commands: Some(commands), events: Some(heard), offered: None, hold: false }
+        Self { prefs, status: Status::Connecting, devices: Vec::new(), remote: Vec::new(), commands: Some(commands), events: Some(heard), offered: None, hold }
     }
 
     fn send(&self, command: Command) {
@@ -223,15 +243,7 @@ impl Live {
     /// Les genres réellement échangés en ce moment : les choix, moins ceux que
     /// la réponse attendue retient.
     pub fn kinds(&self) -> Kinds {
-        let mut kinds = self.prefs.kinds;
-        if self.hold {
-            kinds.tabs = false;
-            kinds.history = false;
-            kinds.bookmarks = false;
-            kinds.extensions = false;
-            kinds.settings = false;
-        }
-        kinds
+        if self.hold { held(self.prefs.kinds) } else { self.prefs.kinds }
     }
 
     /// Les choix ont changé : on les garde et le fil s'y conforme.
@@ -260,8 +272,8 @@ impl Live {
         self.send(Command::PushHistory(rows));
     }
 
-    pub fn clear_history(&self) {
-        self.send(Command::ClearHistory);
+    pub fn clear_history(&self, at: u64) {
+        self.send(Command::ClearHistory(at));
     }
 
     pub fn account_changed(&self) {
@@ -508,9 +520,9 @@ impl Worker {
                     self.transport_failed(error);
                 }
             }
-            Command::ClearHistory => {
+            Command::ClearHistory(at) => {
                 let result = match &self.link {
-                    Some(link) => service::clear_history(&link.session, &self.prefs.device),
+                    Some(link) => service::clear_history(&link.session, &self.prefs.device, at),
                     None => Err("hors ligne".to_string()),
                 };
                 match result {

@@ -574,25 +574,28 @@ begin
   return done;
 end $$;
 
--- "Clear history": deletes the account's history and remembers when, so that
--- the other devices clear what they hold from before.
-create or replace function public.clear_history(device text default '') returns timestamptz
+-- "Clear history": deletes the account's history up to the moment of the click
+-- (clamped to now: a delayed call must not erase what other devices visited
+-- after the click) and remembers when, so that the other devices clear what
+-- they hold from before. Without a click time, it is now.
+drop function if exists public.clear_history(text);
+create or replace function public.clear_history(device text default '', clicked_at timestamptz default null) returns timestamptz
 language plpgsql security definer set search_path = '' as $$
 declare
   me uuid := (select auth.uid());
-  moment timestamptz := clock_timestamp();
+  moment timestamptz := least(coalesce(clicked_at, clock_timestamp()), clock_timestamp());
 begin
   if me is null or public.session_revoked() then
     raise exception 'not allowed';
   end if;
-  delete from public.history where user_id = me;
+  delete from public.history where user_id = me and last <= floor(extract(epoch from moment));
   insert into public.history_state (user_id, cleared_at) values (me, moment)
-  on conflict (user_id) do update set cleared_at = excluded.cleared_at;
+  on conflict (user_id) do update set cleared_at = greatest(public.history_state.cleared_at, excluded.cleared_at);
   perform public.announce_history(me, left(coalesce(device, ''), 79));
-  return moment;
+  return (select cleared_at from public.history_state where user_id = me);
 end $$;
 
 revoke all on function public.push_history(jsonb, text) from public, anon;
-revoke all on function public.clear_history(text) from public, anon;
+revoke all on function public.clear_history(text, timestamptz) from public, anon;
 grant execute on function public.push_history(jsonb, text) to authenticated;
-grant execute on function public.clear_history(text) to authenticated;
+grant execute on function public.clear_history(text, timestamptz) to authenticated;

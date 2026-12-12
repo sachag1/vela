@@ -69,7 +69,8 @@ impl Browser {
             let flow = &mut self.docs.history;
             if !flow.clearing && flow.retry_at.is_none_or(|at| now >= at) {
                 flow.clearing = true;
-                self.live.live.clear_history();
+                let at = self.docs.state.as_ref().map_or(0, |state| state.clear_at);
+                self.live.live.clear_history(at);
             }
             return;
         }
@@ -208,6 +209,7 @@ impl Browser {
             // l'effacement sera refait)
             if let Some(state) = self.docs.state.as_mut() {
                 state.clear_pending = true;
+                state.clear_at = crate::store::now();
                 state.save();
             }
         }
