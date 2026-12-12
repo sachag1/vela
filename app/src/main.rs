@@ -24,6 +24,7 @@ mod store;
 mod sync;
 mod text_input;
 mod update;
+mod whats_new;
 
 use std::{path::PathBuf, rc::Rc};
 

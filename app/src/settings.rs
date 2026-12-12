@@ -187,6 +187,9 @@ pub struct Settings {
     pub default_prompt: bool,
     /// Mettre en pause les onglets qu'on ne regarde plus, pour la mémoire.
     pub sleep_tabs: bool,
+    /// La dernière version dont on a montré les nouveautés (ou notée à la
+    /// première installation). Sans elle, on ne sait pas d'où l'on vient.
+    pub last_version: Option<String>,
     /// Fenêtre privée : les réglages n'y sont jamais écrits.
     #[serde(skip)]
     pub private: bool,
@@ -205,6 +208,7 @@ impl Default for Settings {
             strict_tracking: false,
             default_prompt: true,
             sleep_tabs: true,
+            last_version: None,
             private: false,
         }
     }

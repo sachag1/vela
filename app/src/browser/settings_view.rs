@@ -443,6 +443,11 @@ impl Browser {
                     vec![self.pill("check-update", t("Rechercher une mise à jour", "Check for updates"), false, cx, |this, _, cx| this.check_update(cx))],
                 ),
                 Self::setting(
+                    t("Nouveautés", "What's new"),
+                    t("Ce qui a changé dans cette version de Vela.", "What changed in this version of Vela."),
+                    vec![self.pill("whats-new", t("Afficher", "Show"), false, cx, |this, window, cx| this.show_current_whats_new(window, cx))],
+                ),
+                Self::setting(
                     t("Navigateur par défaut", "Default browser"),
                     if self.is_default {
                         t("Les liens que vous ouvrez dans vos autres applications arrivent dans Vela.", "Links you open in your other apps arrive in Vela.")

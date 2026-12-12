@@ -42,6 +42,7 @@ const SPACE: Spec = (0.26, OUT_QUINT);
 const BAR_IN: Spec = (0.20, OUT_QUINT);
 const BAR_SIZE: Spec = (0.14, OUT_QUART);
 const PANEL_IN: Spec = (0.22, OUT_QUINT);
+const WHATS_IN: Spec = (0.22, OUT_QUINT);
 const MENU_IN: Spec = (0.12, OUT_QUART);
 const ICON_IN: Spec = (0.20, OUT_QUART);
 
@@ -161,6 +162,8 @@ pub(super) struct Shown {
     /// La barre de commande : le nombre de résultats et la hauteur voulue.
     pub bar: Option<(usize, f32)>,
     pub panel: bool,
+    /// La fenêtre des nouveautés.
+    pub whats: bool,
     pub menu: Option<u64>,
     pub picker: bool,
 }
@@ -181,6 +184,7 @@ pub(super) struct Motion {
     bar_height: Anim,
     bar_since: Instant,
     panel: Anim,
+    whats: Anim,
     menu: Anim,
     picker: Anim,
 }
@@ -202,6 +206,7 @@ impl Motion {
             bar_height: Anim::at(0.0),
             bar_since: Instant::now(),
             panel: Anim::at(1.0),
+            whats: Anim::at(1.0),
             menu: Anim::at(1.0),
             picker: Anim::at(1.0),
         }
@@ -281,6 +286,9 @@ impl Motion {
         }
         if shown.panel && !seen.panel {
             self.panel = run(0.0, 1.0, PANEL_IN);
+        }
+        if shown.whats && !seen.whats {
+            self.whats = run(0.0, 1.0, WHATS_IN);
         }
         if shown.menu.is_some() && seen.menu != shown.menu {
             self.menu = run(0.0, 1.0, MENU_IN);
@@ -398,6 +406,7 @@ impl Motion {
             || !self.bar.done()
             || !self.bar_height.done()
             || !self.panel.done()
+            || !self.whats.done()
             || !self.menu.done()
             || !self.picker.done()
             || (bar_open && self.bar_since.elapsed().as_secs_f32() < self.stagger_end())
@@ -482,6 +491,12 @@ impl Motion {
         grow(rest, 1.0, 10.0, self.panel.value())
     }
 
+    /// La fenêtre des nouveautés qui s'ouvre : comme les réglages, elle monte
+    /// de quelques pixels.
+    pub fn whats_frame(&self, rest: Bounds<Pixels>) -> Bounds<Pixels> {
+        grow(rest, 1.0, 10.0, self.whats.value())
+    }
+
     /// Le menu d'un onglet : opacité et décalage vertical.
     pub fn menu(&self) -> (f32, f32) {
         let progress = self.menu.value();
@@ -547,6 +562,7 @@ impl Browser {
             lists: [list(Kind::Pinned), list(Kind::Normal)],
             bar: self.bar.as_ref().map(|bar| (bar.rows.len(), bar_height.unwrap_or(0.0))),
             panel: self.panel.is_some(),
+            whats: self.whats_new.is_some(),
             menu: self.tab_menu.as_ref().map(|menu| menu.tab),
             picker: self.picker.is_some(),
             space,
