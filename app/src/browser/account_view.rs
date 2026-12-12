@@ -115,9 +115,6 @@ impl Browser {
                 "suggestions": self.settings.suggestions,
                 "assistant": self.settings.assistant,
                 "blocker_level": self.settings.blocker_level,
-                "language": self.settings.language.clone().unwrap_or_default(),
-                "strict_tracking": self.settings.strict_tracking,
-                "sleep_tabs": self.settings.sleep_tabs,
             },
         })
     }
@@ -239,15 +236,6 @@ impl Browser {
         if let Some(level) = values["blocker_level"].as_u64().filter(|level| *level != u64::from(self.settings.blocker_level)) {
             self.settings.blocker_level = level.clamp(2, 3) as u8;
             self.configure_blocker();
-        }
-        if let Some(language) = values["language"].as_str() {
-            self.settings.language = Some(language.to_string()).filter(|language| !language.is_empty());
-        }
-        if let Some(strict) = values["strict_tracking"].as_bool() {
-            self.settings.strict_tracking = strict;
-        }
-        if let Some(sleep) = values["sleep_tabs"].as_bool() {
-            self.settings.sleep_tabs = sleep;
         }
         self.settings.save();
         self.save();

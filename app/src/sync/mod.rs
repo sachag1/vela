@@ -641,7 +641,7 @@ impl Worker {
         self.set_status(Status::Live);
         self.emit(Event::Shared(String::new()));
         // Les documents et l'historique aussi : ce qui a changé hors ligne.
-        for kind in ["open", "bookmarks", "extensions"] {
+        for kind in ["open", "bookmarks", "extensions", "settings"] {
             self.emit(Event::DocChanged(kind.to_string()));
         }
         self.emit(Event::HistoryChanged);

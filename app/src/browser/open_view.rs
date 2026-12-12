@@ -10,7 +10,7 @@ use std::{
 };
 
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, SharedString};
-use serde_json::Value;
+use serde_json::{json, Value};
 use vela_shell::trace::mark;
 
 use super::{history_view::HistState, Browser, Tab};
@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// Les trois documents, dans l'ordre des indices utilisés partout ici.
-const KINDS: [&str; 3] = ["open", "bookmarks", "extensions"];
+const KINDS: [&str; 4] = ["open", "bookmarks", "extensions", "settings"];
 /// Un changement local attend ce calme avant de partir, et jamais plus que
 /// `LONGEST` après le premier.
 const QUIET: Duration = Duration::from_secs(1);
@@ -94,7 +94,7 @@ impl Flow {
 #[derive(Default)]
 pub(super) struct DocsState {
     pub(super) state: Option<SyncState>,
-    flows: [Flow; 3],
+    flows: [Flow; 4],
     /// Les identités des onglets ordinaires au dernier tour : ce qui a disparu
     /// depuis est fermé.
     prev: HashSet<String>,
@@ -149,7 +149,8 @@ fn wanted(kinds: &Kinds, index: usize) -> bool {
     match index {
         0 => kinds.tabs,
         1 => kinds.bookmarks,
-        _ => kinds.extensions,
+        2 => kinds.extensions,
+        _ => kinds.settings,
     }
 }
 
@@ -277,7 +278,7 @@ impl Browser {
         if self.ticks.is_multiple_of(600) {
             self.docs_expire();
         }
-        for index in 0..3 {
+        for index in 0..4 {
             if !self.docs_on(index) {
                 self.docs.flows[index].off();
                 if index == 0 {
@@ -305,7 +306,7 @@ impl Browser {
             }
         }
         let gate = !self.sync_busy();
-        for index in 0..3 {
+        for index in 0..4 {
             let flow = &mut self.docs.flows[index];
             if !flow.active {
                 continue;
@@ -393,6 +394,64 @@ impl Browser {
                 signature.extend(state.extensions.closed.iter().map(|id| format!("x|{id}")));
             }
             Self::touch(&mut self.docs.flows[2], signature, now);
+        }
+        if self.docs.flows[3].active {
+            let signature = vec![self.settings_local().to_string()];
+            Self::touch(&mut self.docs.flows[3], signature, now);
+        }
+    }
+
+    /// Les réglages d'ici qui voyagent dans le document `settings` ; la
+    /// langue seulement si elle a été choisie (jamais « automatique »).
+    fn settings_local(&self) -> Value {
+        json!({
+            "language": self.settings.language.clone().filter(|language| !language.is_empty()),
+            "strict_tracking": self.settings.strict_tracking,
+            "sleep_tabs": self.settings.sleep_tabs,
+        })
+    }
+
+    /// Fusionne les réglages du compte avec ceux d'ici, champ par champ.
+    fn settings_process(&mut self, remote: Remote, cx: &mut Context<Self>) {
+        let local = self.settings_local();
+        let base = self.docs.state.as_ref().and_then(|state| state.settings.base.as_ref()).and_then(|base| base.first().cloned());
+        let theirs = match remote.data {
+            Some(data) if data.is_object() => data,
+            None => Value::Null,
+            // (illisible : rien ne change)
+            Some(_) => return,
+        };
+        let (merged, publish) = model::merge_settings(base.as_ref(), &local, &theirs);
+        let mut changed = false;
+        if let Some(language) = merged["language"].as_str().filter(|language| !language.is_empty())
+            && self.settings.language.as_deref() != Some(language)
+        {
+            self.settings.language = Some(language.to_string());
+            changed = true;
+        }
+        if let Some(strict) = merged["strict_tracking"].as_bool().filter(|strict| *strict != self.settings.strict_tracking) {
+            self.settings.strict_tracking = strict;
+            changed = true;
+        }
+        if let Some(sleep) = merged["sleep_tabs"].as_bool().filter(|sleep| *sleep != self.settings.sleep_tabs) {
+            self.settings.sleep_tabs = sleep;
+            changed = true;
+        }
+        if changed {
+            self.settings.save();
+            cx.notify();
+        }
+        let flow = &mut self.docs.flows[3];
+        if publish {
+            flow.pending = Some(Pending { base: merged.clone(), sent: merged.clone(), closed: Vec::new() });
+            flow.inflight = true;
+            mark("documents : settings envoyé");
+            self.live.live.put_doc("settings", merged, remote.at);
+        } else if let Some(state) = self.docs.state.as_mut() {
+            // (rien à envoyer : ce qui est convenu devient la base)
+            state.settings.base = Some(vec![merged]);
+            state.settings.at = remote.at;
+            state.save();
         }
     }
 
@@ -490,7 +549,7 @@ impl Browser {
                     return;
                 };
                 if !std::mem::replace(&mut self.docs.flows[index].refused, true) {
-                    let what = [t("les onglets", "the tabs"), t("les favoris", "the bookmarks"), t("les extensions", "the extensions")][index.min(2)];
+                    let what = [t("les onglets", "the tabs"), t("les favoris", "the bookmarks"), t("les extensions", "the extensions"), t("les réglages", "the settings")][index.min(3)];
                     self.say(format!("{} {what}", t("Le compte refuse", "The account refuses")));
                 }
             }
@@ -513,6 +572,10 @@ impl Browser {
                 state.bookmarks.closed.retain(|key| !pending.closed.contains(key));
                 state.bookmarks.at = at;
             }
+            3 => {
+                state.settings.base = Some(vec![pending.base]);
+                state.settings.at = at;
+            }
             _ => {
                 state.extensions.base = serde_json::from_value(pending.base).ok();
                 state.extensions.closed.retain(|key| !pending.closed.contains(key));
@@ -529,6 +592,8 @@ impl Browser {
             // sinon le compte, qui l'a encore, le rendrait)
             self.open_watch(Instant::now());
             self.open_process(remote, cx);
+        } else if index == 3 {
+            self.settings_process(remote, cx);
         } else {
             self.list_process(index, remote, cx);
         }

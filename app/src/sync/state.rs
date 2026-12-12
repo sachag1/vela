@@ -43,6 +43,8 @@ pub struct SyncState {
     pub shown: HashMap<String, (String, String)>,
     pub bookmarks: Doc<Value>,
     pub extensions: Doc<Value>,
+    /// Les réglages du document `settings` : la base est un seul objet.
+    pub settings: Doc<Value>,
     /// La date de la dernière ligne d'historique reçue.
     pub history_cursor: String,
     /// Les 5000 dernières pages sont parties vers ce compte.

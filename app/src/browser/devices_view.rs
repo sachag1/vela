@@ -549,8 +549,8 @@ impl Browser {
             Self::setting(
                 t("Ce qui est partagé", "What is shared"),
                 t(
-                    "Un type éteint n'est ni envoyé ni reçu sur cet appareil. Un onglet ouvert : son adresse et son titre ; l'historique : adresses, titres et nombre de visites. Jamais les mots de passe, les cookies ni le contenu des pages, ni rien d'une fenêtre privée. Les données sont chiffrées en transit, pas de bout en bout.",
-                    "A type turned off is neither sent nor received on this device. An open tab: its address and title; history: addresses, titles and visit counts. Never passwords, cookies or page content, and nothing from a private window. Data is encrypted in transit, not end-to-end.",
+                    "Un type éteint n'est ni envoyé ni reçu sur cet appareil ; ce que le compte contient déjà y reste jusqu'à ce que vous l'effaciez (effacer l'historique l'efface partout). Un onglet ouvert : son adresse et son titre ; l'historique : adresses, titres et nombre de visites. Jamais les mots de passe, les cookies ni le contenu des pages, ni rien d'une fenêtre privée. Les données sont chiffrées en transit, pas de bout en bout.",
+                    "A type turned off is neither sent nor received on this device; what the account already holds stays there until you clear it (clearing history clears it everywhere). An open tab: its address and title; history: addresses, titles and visit counts. Never passwords, cookies or page content, and nothing from a private window. Data is encrypted in transit, not end-to-end.",
                 ),
                 vec![privacy],
             ),

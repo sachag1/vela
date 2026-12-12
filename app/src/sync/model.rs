@@ -553,6 +553,38 @@ pub fn seconds(date: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second - offset).ok()
 }
 
+/// Les réglages du document `settings` (ceux ajoutés en 0.8 : le document
+/// `sync` de la 0.7 est réécrit en entier, ils n'y survivraient pas).
+pub const SETTING_FIELDS: [&str; 3] = ["language", "strict_tracking", "sleep_tabs"];
+
+/// Fusionne les réglages champ par champ. `base` : ce qui a été convenu la
+/// dernière fois ; un champ changé ici depuis gagne, sinon celui du compte ;
+/// sans base, le compte gagne et ce qu'il n'a pas part. Un champ à `null` est
+/// « non choisi » (la langue en automatique) : il n'est jamais envoyé, mais
+/// un choix explicite retiré ici est retiré du compte. Ce que le compte
+/// contient d'autre (une version plus récente) est gardé tel quel.
+/// Rend le document fusionné et s'il doit partir.
+pub fn merge_settings(base: Option<&Value>, local: &Value, remote: &Value) -> (Value, bool) {
+    let mut merged = remote.as_object().cloned().unwrap_or_default();
+    for field in SETTING_FIELDS {
+        let (mine, theirs) = (&local[field], &remote[field]);
+        let chosen = match base {
+            Some(base) if base[field] != *mine => mine.clone(),
+            Some(_) => theirs.clone(),
+            None if theirs.is_null() => mine.clone(),
+            None => theirs.clone(),
+        };
+        if chosen.is_null() {
+            merged.remove(field);
+        } else {
+            merged.insert(field.to_string(), chosen);
+        }
+    }
+    let merged = Value::Object(merged);
+    let publish = merged != *remote && !(remote.is_null() && merged.as_object().is_some_and(|object| object.is_empty()));
+    (merged, publish)
+}
+
 /// L'adresse sans requête ni fragment : l'origine et le chemin.
 pub fn page_key(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
@@ -893,6 +925,35 @@ mod tests {
         assert_eq!(counted, 2, "4 s of rewrites give two rows");
         assert!(visit_counts(&mut last, "https://a.example/other", 5_100), "another path counts at once");
         assert!(visit_counts(&mut last, "https://b.example/other", 5_200));
+    }
+
+    #[test]
+    fn settings_merge_field_by_field() {
+        let base = json!({ "language": "fr", "strict_tracking": false, "sleep_tabs": false });
+        // changé ici : gagne ; changé ailleurs : adopté ; l'autre champ n'est pas touché
+        let local = json!({ "language": "fr", "strict_tracking": true, "sleep_tabs": false });
+        let remote = json!({ "language": "en", "strict_tracking": false, "sleep_tabs": false, "future": 7 });
+        let (merged, publish) = merge_settings(Some(&base), &local, &remote);
+        assert_eq!(merged, json!({ "language": "en", "strict_tracking": true, "sleep_tabs": false, "future": 7 }));
+        assert!(publish);
+        // rien de changé nulle part : rien ne part
+        let (merged, publish) = merge_settings(Some(&base), &base, &base);
+        assert_eq!(merged, base);
+        assert!(!publish);
+        // sans base : le compte gagne, ce qu'il n'a pas part
+        let local = json!({ "language": null, "strict_tracking": true, "sleep_tabs": true });
+        let remote = json!({ "language": "en" });
+        let (merged, publish) = merge_settings(None, &local, &remote);
+        assert_eq!(merged, json!({ "language": "en", "strict_tracking": true, "sleep_tabs": true }));
+        assert!(publish);
+        // la langue en automatique n'est jamais envoyée
+        let local = json!({ "language": null, "strict_tracking": false, "sleep_tabs": false });
+        let (merged, _) = merge_settings(None, &local, &Value::Null);
+        assert!(merged.get("language").is_none());
+        // un choix explicite retiré ici (automatique) est retiré du compte
+        let base = json!({ "language": "fr" });
+        let (merged, publish) = merge_settings(Some(&base), &local, &json!({ "language": "fr" }));
+        assert!(merged.get("language").is_none() && publish);
     }
 
     #[test]

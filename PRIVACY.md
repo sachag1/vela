@@ -87,7 +87,9 @@ you change them. You never have to: Vela works the same without it.
 Settings › Devices decides what this computer sends and receives: live sync
 as a whole, and open tabs, pinned tabs, spaces, history, bookmarks,
 extensions and settings separately. Everything is on by default. A type turned
-off is neither sent nor received. The same screen lists your devices and lets
+off stops sending and receiving on this computer only: what the account
+already holds stays there until you clear it, and clearing the history
+clears it on the account and on every computer. The same screen lists your devices and lets
 you remove one: its open tabs are erased from the service, its session is
 closed, and it is signed out.
 
