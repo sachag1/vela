@@ -39,6 +39,8 @@ import base64
 import hashlib
 import json
 import os
+import queue
+import random
 import struct
 import sys
 import threading
@@ -69,6 +71,11 @@ writes = {}  # the successful writes of each kind of document
 requests = 0  # every request that is not a /mock/ control (the realtime link included)
 hop = False  # /mock/hop: /hop pages redirect to a sign-in page
 log = []
+recent = []  # the last requests to /rest/ (method, path, kind, answer, time), for a failure dump
+latency = {"max": 0.0, "rng": random.Random(0)}  # /mock/latency: each answer and each signal arrive late
+orders = {}  # how often a write of one document followed a write of the other within 3 s ("open>sync", "sync>open")
+last_write = {"name": None, "at": 0.0}
+signals = queue.Queue()  # (ready time, frame): signals leave in order, each one late
 
 
 def stamp():
@@ -117,6 +124,14 @@ def announce(change):
                           "payload": {"event": "change", "type": "broadcast", "payload": change}})
     with LOCK:
         log.append(change)
+        if latency["max"] > 0:
+            signals.put((time.time() + latency["rng"].uniform(0, latency["max"]), message))
+            return
+        deliver(message)
+
+
+def deliver(message):
+    with LOCK:
         for connection, lock, session in list(sockets):
             # (a removed device still listening hears this too: the right to
             # listen is checked when the channel is joined)
@@ -127,6 +142,14 @@ def announce(change):
                 pass
 
 
+def late_signals():
+    """Sends the delayed signals, in order, each at its time."""
+    while True:
+        ready, message = signals.get()
+        time.sleep(max(0.0, ready - time.time()))
+        deliver(message)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -135,11 +158,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, code, body=None):
         data = b"" if body is None else json.dumps(body).encode()
+        self.last_code = code
+        self.emit(lambda: self.write_json(code, data))
+
+    def write_json(self, code, data):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def emit(self, write):
+        """Writes the answer now, or after the lock is released and a random
+        delay when /mock/latency is on (the change is already made by then)."""
+        if getattr(self, "later", None) is not None:
+            self.later.append(write)
+        else:
+            write()
 
     def raw(self, code, kind, data, headers=None):
         self.send_response(code)
@@ -183,8 +218,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/realtime/v1/websocket":
             return self.websocket()
         body = self.body() if method in ("POST", "PATCH") else {}
+        slow = latency["max"] > 0 and path.startswith("/rest/")
+        self.later = [] if slow else None
+        if slow:
+            time.sleep(latency["rng"].uniform(0, latency["max"]))  # the request on its way
         with LOCK:
             self.answer(method, path, query, body)
+            if path.startswith("/rest/"):
+                kind = body.get("kind") if isinstance(body, dict) else None
+                recent.append({"at": round(time.time() % 1000, 2), "method": method, "path": path,
+                               "kind": kind or query.get("kind"), "code": getattr(self, "last_code", None)})
+                del recent[:-60]
+                name = "sync" if path == "/rest/v1/sync" else ("open" if str(kind or query.get("kind")).removeprefix("eq.") == "open" else None)
+                if name and method != "GET" and getattr(self, "last_code", 0) in (200, 201):
+                    before = last_write["name"]
+                    if before and before != name and time.time() - last_write["at"] < 3:
+                        orders[before + ">" + name] = orders.get(before + ">" + name, 0) + 1
+                    last_write.update(name=name, at=time.time())
+        if slow:
+            time.sleep(latency["rng"].uniform(0, latency["max"]))  # the answer on its way
+            for write in self.later:
+                write()
+            self.later = None
 
     def answer(self, method, path, query, body):
         global shared, down_until, history_cleared, refused_kind
@@ -193,7 +248,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"sync": shared, "devices": list(devices.values()), "tabs": list(tabs.values()),
                                     "sessions": len(sessions), "listeners": len(sockets), "log": log[-40:],
                                     "documents": documents, "history": sorted(history.values(), key=lambda row: -row["last"]),
-                                    "history_cleared": history_cleared, "requests": requests, "writes": writes})
+                                    "history_cleared": history_cleared, "requests": requests, "writes": writes,
+                                    "recent": recent[-30:], "orders": orders})
+        if path == "/mock/latency":
+            latency["max"] = float(body.get("max", 0))
+            latency["rng"] = random.Random(body.get("seed", 0))
+            return self.reply(200, {})
         if path == "/mock/reset":
             shared = None
             documents.clear()
@@ -554,5 +614,6 @@ if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
+    threading.Thread(target=late_signals, daemon=True).start()
     print(f"sync mock on http://127.0.0.1:{port}", flush=True)
     server.serve_forever()
