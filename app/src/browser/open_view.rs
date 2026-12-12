@@ -30,6 +30,8 @@ use crate::{
 };
 
 /// Les trois documents, dans l'ordre des indices utilisés partout ici.
+/// Un document vide efface sans question jusqu'à ce nombre d'onglets connus.
+const MAX_QUIET_REMOVAL: usize = 20;
 const KINDS: [&str; 4] = ["open", "bookmarks", "extensions", "settings"];
 /// Un changement local attend ce calme avant de partir, et jamais plus que
 /// `LONGEST` après le premier.
@@ -635,8 +637,9 @@ impl Browser {
         let closed: HashSet<String> = state.open.closed.iter().cloned().collect();
         let base = if remote.data.is_none() { None } else { state.open.base.clone() };
         let mut mint = state::new_uid;
-        // Un document vide ou tronqué n'est jamais une demande de retrait.
-        let suspect = skipped > 0 || (entries.is_empty() && base.as_ref().is_some_and(|base| !base.is_empty()));
+        // Un document vide ou tronqué n'est jamais une demande de retrait en
+        // masse (fermer ses derniers onglets, au plus vingt, reste permis).
+        let suspect = skipped > 0 || (entries.is_empty() && base.as_ref().is_some_and(|base| base.len() > MAX_QUIET_REMOVAL));
         let outcome = open::merge(
             &open::Input {
                 base: base.as_deref(),

@@ -64,6 +64,8 @@ tabs = {}  # device id -> {"device_id","data","rev","updated_at"}
 sockets = []  # (connection, lock, session id)
 down_until = 0.0
 visits = 0
+requests = 0  # every request that is not a /mock/ control (the realtime link included)
+hop = False  # /mock/hop: /hop pages redirect to a sign-in page
 log = []
 
 
@@ -170,6 +172,9 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
         path = url.path
+        global requests
+        if not path.startswith("/mock/"):
+            requests += 1
         if time.time() < down_until and not path.startswith("/mock/"):
             self.body()
             return self.reply(503, {"message": "service unavailable"})
@@ -186,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"sync": shared, "devices": list(devices.values()), "tabs": list(tabs.values()),
                                     "sessions": len(sessions), "listeners": len(sockets), "log": log[-40:],
                                     "documents": documents, "history": sorted(history.values(), key=lambda row: -row["last"]),
-                                    "history_cleared": history_cleared})
+                                    "history_cleared": history_cleared, "requests": requests})
         if path == "/mock/reset":
             shared = None
             documents.clear()
@@ -194,6 +199,25 @@ class Handler(BaseHTTPRequestHandler):
             history_cleared = None
             refused_kind = None
             tabs.clear()
+            return self.reply(200, {})
+        if path == "/mock/hop":
+            global hop
+            hop = bool(body.get("on"))
+            return self.reply(200, {})
+        if path == "/mock/fill":
+            # a full account: N open tabs, M bookmarks, K history rows
+            space = str(body.get("space", ""))
+            documents["open"] = {"kind": "open", "device": "fill", "updated_at": stamp(),
+                                 "data": [{"uid": f"fill{n:05d}", "space": space, "url": f"http://127.0.0.1:{self.server.server_address[1]}/page?fill-tab-{n}", "title": f"Tab {n}"}
+                                          for n in range(int(body.get("tabs", 0)))]}
+            documents["bookmarks"] = {"kind": "bookmarks", "device": "fill", "updated_at": stamp(),
+                                      "data": [{"url": f"https://example.com/fill-bookmark-{n}", "title": f"Bookmark {n}"} for n in range(int(body.get("bookmarks", 0)))]}
+            for n in range(int(body.get("history", 0))):
+                url = f"https://example.com/fill-history-{n}"
+                history[url] = {"url": url, "title": f"Row {n}", "visits": 1 + n % 5, "last": int(time.time()) - n, "device": "fill", "updated_at": stamp()}
+            for kind in ("open", "bookmarks"):
+                announce({"what": "doc", "kind": kind, "at": documents[kind]["updated_at"], "device": "fill"})
+            announce({"what": "history", "device": "fill"})
             return self.reply(200, {})
         if path == "/mock/refuse":
             refused_kind = body.get("kind")
@@ -224,7 +248,13 @@ class Handler(BaseHTTPRequestHandler):
         # ---- a long page with a two-minute silent sound, to test "continue
         # here": its first visitor scrolls down and moves the sound forward by
         # script, the next ones get the page untouched ----
-        if path == "/page":
+        if path == "/hop" and hop:
+            self.send_response(302)
+            self.send_header("Location", "/page?signin")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        if path in ("/page", "/hop"):
             global visits
             visits += 1
             move = "" if visits > 1 else (
