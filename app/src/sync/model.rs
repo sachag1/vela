@@ -495,6 +495,31 @@ pub fn shareable(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://")) && !sensitive(url)
 }
 
+/// Ce qu'on fait, ici, d'un onglet épinglé que le document des réglages ne
+/// contient plus.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Leftover {
+    /// Il reste tel quel (ce PC ne le partage pas).
+    Keep,
+    /// Il devient un onglet ordinaire : il a peut-être seulement été désépinglé
+    /// ailleurs, et le retirer serait une fermeture pour les autres.
+    Demote,
+    /// Il disparaît.
+    Drop,
+}
+
+/// `shared` : ce PC partage cet onglet épinglé. `closed_elsewhere` : le
+/// document des onglets ouverts l'a déjà retiré pendant qu'il était épinglé ici.
+pub fn leftover(shared: bool, loaded: bool, has_uid: bool, closed_elsewhere: bool) -> Leftover {
+    if !shared {
+        Leftover::Keep
+    } else if closed_elsewhere || (!loaded && !has_uid) {
+        Leftover::Drop
+    } else {
+        Leftover::Demote
+    }
+}
+
 /// Les noms de paramètres (casse ignorée) qui portent un secret : l'adresse
 /// qui les contient ne quitte jamais cet ordinateur.
 const SECRET_NAMES: [&str; 20] = [
@@ -690,6 +715,24 @@ pub fn device_id(random: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{leftover, Leftover};
+
+    #[test]
+    fn a_pinned_tab_closed_elsewhere_before_the_unpinning_arrives_is_dropped() {
+        // le retrait arrive par le document des onglets ouverts, avant que le
+        // document des réglages ne retire l'épingle : l'onglet ne doit pas
+        // rester comme un onglet ordinaire que plus personne ne connaît
+        assert_eq!(leftover(true, true, true, true), Leftover::Drop);
+        assert_eq!(leftover(true, false, true, true), Leftover::Drop);
+        // désépinglé seulement : il reste
+        assert_eq!(leftover(true, true, true, false), Leftover::Demote);
+        assert_eq!(leftover(true, false, true, false), Leftover::Demote);
+        // sans page ni identité : il disparaît comme avant
+        assert_eq!(leftover(true, false, false, false), Leftover::Drop);
+        // pas partagé ici : jamais touché
+        assert_eq!(leftover(false, true, true, true), Leftover::Keep);
+    }
+
     #[test]
     fn pace_slows_down_a_page_that_keeps_rewriting_its_address() {
         let mut pace = super::Pace::new("https://a.test/");

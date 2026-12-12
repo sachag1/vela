@@ -147,6 +147,12 @@ impl Browser {
             self.current_space = self.spaces.iter().position(|space| space.id == current).unwrap_or(0);
         }
         let first = self.spaces[0].id.clone();
+        // (un onglet épinglé qui est dans le document n'est plus à retirer)
+        for entry in document["tabs"].as_array().into_iter().flatten() {
+            if let Some(uid) = entry["uid"].as_str() {
+                self.docs.closed_pinned.remove(uid);
+            }
+        }
         let known = |spaces: &[SavedSpace], id: &str| spaces.iter().any(|space| space.id == id);
 
         let mut old = std::mem::take(&mut self.tabs);
@@ -226,8 +232,14 @@ impl Browser {
             if tab.kind != Kind::Normal {
                 // (sans page chargée il disparaît, sauf s'il a une identité : il
                 // est peut-être seulement désépinglé ailleurs, et le retirer
-                // d'ici serait une fermeture pour les autres ordinateurs)
-                if !tab.loaded && tab.uid.is_empty() {
+                // d'ici serait une fermeture pour les autres ordinateurs ; mais
+                // si le compte l'a déjà retiré des onglets ouverts, il est fermé)
+                // (jamais celui qu'on regarde)
+                let gone = self.docs.closed_pinned.remove(&tab.uid) && self.active != Some(tab.id);
+                if model::leftover(true, tab.loaded, !tab.uid.is_empty(), gone) == model::Leftover::Drop {
+                    if tab.loaded {
+                        self.engine.send(crate::engine::Cmd::Close { id: tab.id });
+                    }
                     continue;
                 }
                 tab.kind = Kind::Normal;

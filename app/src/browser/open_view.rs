@@ -107,6 +107,10 @@ pub(super) struct DocsState {
     protected: HashSet<String>,
     /// Les pages gardées en arrière-plan au dernier tour.
     kept: HashSet<String>,
+    /// Les onglets que le compte a retirés pendant qu'ils étaient épinglés
+    /// ici : l'épingle ne part qu'avec le document des réglages, et l'onglet
+    /// ne doit pas rester ensuite sans que personne ne le connaisse.
+    pub(super) closed_pinned: HashSet<String>,
     /// Extensions à installer, celles déjà essayées depuis le lancement.
     to_install: Vec<String>,
     tried: HashSet<String>,
@@ -979,6 +983,9 @@ impl Browser {
     /// Retiré ailleurs : on le retire ici, sans le compter comme une
     /// fermeture de l'utilisateur.
     fn open_remove(&mut self, uid: &str) {
+        if self.tabs.iter().any(|tab| tab.uid == uid && tab.kind != Kind::Normal) {
+            self.docs.closed_pinned.insert(uid.to_string());
+        }
         let Some(index) = self.tabs.iter().position(|tab| tab.uid == uid && tab.kind == Kind::Normal) else { return };
         let id = self.tabs[index].id;
         // Jamais celui qu'on regarde : la fusion l'a déjà écarté, par prudence.
@@ -1212,6 +1219,16 @@ impl Browser {
                 let space = value.parse::<usize>().ok().and_then(|rank| self.spaces.get(rank)).map(|space| space.id.clone());
                 if let (Some(space), Some(id)) = (space, self.active) {
                     self.move_to_space(id, space, window, cx);
+                }
+            }
+            // Se place sur l'onglet d'identité `value` (son espace, puis lui).
+            "select-uid" => {
+                let found = self.tabs.iter().find(|tab| tab.uid == value).map(|tab| (tab.id, tab.space.clone()));
+                if let Some((id, space)) = found {
+                    if let Some(rank) = self.spaces.iter().position(|item| item.id == space) {
+                        self.current_space = rank;
+                    }
+                    self.select(id, window, cx);
                 }
             }
             "language" => {
