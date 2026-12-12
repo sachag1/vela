@@ -195,6 +195,12 @@ impl Browser {
                         tab.kind = kind;
                         tab.home = url.to_string();
                         tab.title = title;
+                        // (l'espace du document : l'ordinateur qui a épinglé l'avait déjà
+                        // changé ; en garder un autre ferait renvoyer l'épingle au compte
+                        // comme un ajout d'ici, et elle reviendrait après un désépinglage)
+                        if kind == Kind::Pinned {
+                            tab.space = space.clone();
+                        }
                         if tab.uid.is_empty() {
                             tab.uid = uid;
                         }

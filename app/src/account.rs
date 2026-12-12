@@ -582,6 +582,19 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_tab_kept_in_another_space_comes_back_after_it_is_unpinned_elsewhere() {
+        // Pourquoi un onglet qui devient épinglé doit prendre l'espace du document :
+        // ailleurs on l'a désépinglé, mais celui d'ici, resté dans un autre espace,
+        // n'est pas dans la base et reste donc dans le document fusionné.
+        let base = document(&["vela", "s2"], &[("pinned", "vela", "a")], "graphite");
+        let remote = document(&["vela", "s2"], &[], "graphite");
+        let same_space = document(&["vela", "s2"], &[("pinned", "vela", "a")], "graphite");
+        assert_eq!(merge(Some(&base), &same_space, &remote)["tabs"], json!([]));
+        let other_space = document(&["vela", "s2"], &[("pinned", "s2", "a")], "graphite");
+        assert_eq!(merge(Some(&base), &other_space, &remote)["tabs"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
     fn changes_on_both_sides_are_kept() {
         let base = document(&["s"], &[("pinned", "s", "a"), ("pinned", "s", "b")], "graphite");
         // Ici : « b » retiré, « c » ajouté. Ailleurs : « d » ajouté, thème changé.
