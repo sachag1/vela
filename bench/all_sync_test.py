@@ -266,6 +266,14 @@ try:
     # (back to the first space so that the next steps look at the same list)
     a.act("space:0")
     b.act("space:0")
+    time.sleep(3)
+    # (since 0.7.1 an empty space shows an empty page, not the page of the space we left)
+    session = json.loads((a.data / "session.json").read_text(encoding="utf-8"))
+    check("the empty space stays on screen, with no tab of the other space",
+          session["current_space"] == 0 and session["active"] is None,
+          {"current_space": session["current_space"], "active": session["active"]})
+    a.act("space:1")
+    time.sleep(1.5)
 
     # ---- pinned ----
     a.act("docs:move=0")
