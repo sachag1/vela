@@ -1018,16 +1018,19 @@ impl Browser {
                 .copied();
             match next {
                 Some(next) => self.select(next, window, cx),
-                None => {
-                    self.active = None;
-                    self.shown = None;
-                    self.engine.send(Cmd::Show { id: None });
-                    self.update_title(window);
-                }
+                None => self.show_nothing(window),
             }
         }
         self.save();
         cx.notify();
+    }
+
+    /// Plus aucune page à l'écran, par exemple dans un espace vide.
+    fn show_nothing(&mut self, window: &mut Window) {
+        self.active = None;
+        self.shown = None;
+        self.engine.send(Cmd::Show { id: None });
+        self.update_title(window);
     }
 
     fn reload_tab(&mut self, id: TabId, hard: bool) {
@@ -1354,17 +1357,30 @@ impl Browser {
         }
         self.current_space = index;
         let space = self.space_id();
-        // On revient où on en était dans cet espace, si la page est éveillée.
-        let back = self
-            .last_active
-            .get(&space)
-            .copied()
-            .filter(|id| self.tab(*id).is_some_and(|tab| tab.loaded));
-        if let Some(id) = back {
-            self.select(id, window, cx);
+        match self.landing_tab(&space) {
+            Some(id) => self.select(id, window, cx),
+            None => {
+                self.leave_page_fullscreen(window);
+                self.show_nothing(window);
+            }
         }
         self.save();
         cx.notify();
+    }
+
+    /// L'onglet à montrer en arrivant dans un espace : celui où on en était,
+    /// sinon un onglet éveillé, sinon le dernier onglet ordinaire. Un onglet
+    /// épinglé sans page attend qu'on l'ouvre.
+    fn landing_tab(&self, space: &str) -> Option<TabId> {
+        // L'onglet retenu a pu être fermé, ou déplacé dans un autre espace :
+        // le choisir ramènerait dans celui-là.
+        let remembered = self.last_active.get(space).copied().filter(|id| {
+            self.tab(*id).is_some_and(|tab| tab.loaded && (tab.kind == Kind::Essential || tab.space == space))
+        });
+        let here = || self.tabs.iter().rev().filter(move |tab| tab.kind != Kind::Essential && tab.space == space);
+        remembered
+            .or_else(|| here().find(|tab| tab.loaded).map(|tab| tab.id))
+            .or_else(|| here().find(|tab| tab.kind == Kind::Normal).map(|tab| tab.id))
     }
 
     // ---------- espaces ----------
@@ -2949,8 +2965,9 @@ impl Browser {
         // déborder du panneau.
         let count = self.spaces.len() + 1;
         let gap = 2.0;
-        let room = SIDEBAR_WIDTH - 2. * 10. - 2. * 28. - 2. * 4.;
-        let tile = ((room - gap * (count as f32 - 1.)) / count as f32).clamp(16., 26.);
+        // (trois boutons autour : réglages, téléchargements, bloqueur)
+        let room = SIDEBAR_WIDTH - 2. * 10. - 3. * 28. - 4. * 4.;
+        let tile = ((room - gap * (count as f32 - 1.)) / count as f32).clamp(14., 26.);
         let mut switcher = div().flex().flex_shrink().min_w_0().overflow_hidden().items_center().gap(px(gap));
         for (index, item) in self.spaces.iter().enumerate() {
             let current = index == self.current_space;
