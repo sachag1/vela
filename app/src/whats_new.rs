@@ -30,7 +30,36 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 3] = [
+pub static RELEASES: [Release; 4] = [
+    Release {
+        version: "0.8.2",
+        notes: &[
+            Note {
+                lead: ("Les mises à jour vont au bout.", "Updates get there."),
+                text: (
+                    "Sur une connexion lente, le téléchargement était abandonné au bout de 20 secondes. Il prend maintenant le temps qu'il faut.",
+                    "On a slow connection, the download was dropped after 20 seconds. It now takes the time it needs.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Une coupure ne fait plus tout recommencer.", "A cut no longer starts it over."),
+                text: (
+                    "Le téléchargement reprend là où il s'était arrêté.",
+                    "The download picks up where it stopped.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Le bouton dit où il en est.", "The button tells you where it is."),
+                text: (
+                    "Il affiche l'avancement, et le dit clairement si la mise à jour échoue.",
+                    "It shows the progress, and says so clearly if the update fails.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "0.8.1",
         notes: &[
@@ -267,8 +296,8 @@ mod tests {
     fn version_without_notes_only_records() {
         // (une version plus récente que toutes les notes : on ne montre pas les anciennes)
         assert!(matches!(decide(None, "0.9.0", true), Verdict::Record));
-        assert!(matches!(decide(Some("0.8.1"), "0.8.2", true), Verdict::Record));
-        assert_eq!(versions(decide(Some("0.7.0"), "0.8.2", true)), Some(vec!["0.8.1", "0.8.0"]));
+        assert!(matches!(decide(Some("0.8.2"), "0.8.3", true), Verdict::Record));
+        assert_eq!(versions(decide(Some("0.7.0"), "0.8.3", true)), Some(vec!["0.8.2", "0.8.1", "0.8.0"]));
     }
 
     #[test]
