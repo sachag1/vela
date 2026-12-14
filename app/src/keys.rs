@@ -62,6 +62,10 @@ pub enum Command {
     LinkRules,
     /// La vue d'ensemble des onglets.
     Overview,
+    /// La capture de la page : le choix de ce qu'on prend.
+    Capture,
+    /// Sort la vidéo de la page dans une petite fenêtre, ou l'y remet.
+    FloatVideo,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -111,6 +115,8 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, true, false, "l") => Reader,
         (true, true, false, "e") => SplitToggle,
         (true, true, false, "a") => Overview,
+        (true, true, false, "s") => Capture,
+        (true, true, false, "p") => FloatVideo,
         _ => return None,
     })
 }
@@ -197,6 +203,8 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Translate, "Traduire avec Google", "Translate with Google", ""),
     (Command::SplitToggle, "Pages côte à côte", "Side by Side", "Ctrl+Maj+E"),
     (Command::Overview, "Vue d'ensemble des onglets", "Tab Overview", "Ctrl+Maj+A"),
+    (Command::Capture, "Capturer la page", "Capture Page", "Ctrl+Maj+S"),
+    (Command::FloatVideo, "Vidéo flottante", "Floating Video", "Ctrl+Maj+P"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
     (Command::Tour, "Tour de bienvenue", "Welcome Tour", ""),
     (Command::ImportBrowser, "Importer depuis Arc ou un autre navigateur", "Import from Arc or Another Browser", ""),
@@ -213,6 +221,13 @@ mod tests {
         assert_eq!(key_name(0x4A).and_then(|name| command_for(true, false, false, name)), Some(Command::Downloads));
         assert_eq!(command_for(true, false, false, "h"), Some(Command::History));
         assert_eq!(key_name(0x48).and_then(|name| command_for(true, false, false, name)), Some(Command::History));
+    }
+
+    #[test]
+    fn capture_and_floating_video_from_both_paths() {
+        let page = |vk| key_name(vk).and_then(|name| command_for(true, true, false, name));
+        assert_eq!(page(0x53), Some(Command::Capture));
+        assert_eq!(page(0x50), Some(Command::FloatVideo));
     }
 
     #[test]

@@ -201,6 +201,9 @@ impl Browser {
         if self.find.open {
             self.close_find(cx);
         }
+        if self.capture.wants_keyboard() {
+            self.capture_close(cx);
+        }
         self.tweaks.open = true;
         self.tweaks.refused = false;
         self.tweaks.undo.clear();

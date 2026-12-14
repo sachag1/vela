@@ -516,6 +516,12 @@ impl Browser {
             self.close_picker(window, cx);
         }
         self.close_find(cx);
+        if self.tweaks.open {
+            self.close_tweaks(cx);
+        }
+        if self.capture.wants_keyboard() {
+            self.capture_close(cx);
+        }
         self.hover_drop();
         self.bar = None;
         self.panel = None;

@@ -297,6 +297,17 @@ impl Browser {
                             this.settings.save();
                         }),
                     ),
+                    Self::setting(
+                        t("Vidéo flottante", "Floating video"),
+                        t(
+                            "Une vidéo qui joue continue dans une petite fenêtre quand vous quittez son onglet. Désactivée, elle ne sort qu'avec Ctrl+Maj+P ou le bouton du lecteur.",
+                            "A playing video carries on in a small window when you leave its tab. When off, it only pops out with Ctrl+Shift+P or the player button.",
+                        ),
+                        self.on_off("float-video", self.settings.float_video, cx, |this, on| {
+                            this.settings.float_video = on;
+                            this.settings.save();
+                        }),
+                    ),
                     Self::setting(t("Langue", "Language"), t("La langue de l'interface de Vela.", "The language of Vela's interface."), languages),
                 ]
                 .into_iter()

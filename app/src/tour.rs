@@ -90,7 +90,7 @@ pub static TIDY: Feature = Feature {
 /// fonction présente (voir le haut du fichier).
 pub static GEMS: [Feature; 4] = [
     Feature {
-        link: Link::Missing,
+        link: Link::Command(Command::Tweaks),
         art: Art::Retouch,
         name: ("Retouches", "Touch-ups"),
         text: (
@@ -100,7 +100,7 @@ pub static GEMS: [Feature; 4] = [
         keys: &["Ctrl", "Maj", "B"],
     },
     Feature {
-        link: Link::Missing,
+        link: Link::Command(Command::FloatVideo),
         art: Art::FloatingVideo,
         name: ("Vidéo flottante", "Floating video"),
         text: (
@@ -110,7 +110,7 @@ pub static GEMS: [Feature; 4] = [
         keys: &["Ctrl", "Maj", "P"],
     },
     Feature {
-        link: Link::Missing,
+        link: Link::Command(Command::Overview),
         art: Art::Overview,
         name: ("Vue d'ensemble", "Overview"),
         text: (

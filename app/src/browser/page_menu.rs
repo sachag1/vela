@@ -55,6 +55,8 @@ impl Browser {
             item("\u{E790}", "Retouches du site", "Tweak this site", MenuAction::Tweaks),
             MenuRow::Zoom,
             item("\u{E749}", "Imprimer", "Print", MenuAction::Print),
+            item("\u{E722}", "Capturer la page", "Capture Page", MenuAction::Capture),
+            item("\u{E8A7}", "Vidéo flottante", "Floating Video", MenuAction::FloatVideo),
             item("\u{E736}", "Mode lecture", "Reader mode", MenuAction::Reader),
             if translated {
                 item("\u{E774}", "Voir l'original", "Show original", MenuAction::Translate)
