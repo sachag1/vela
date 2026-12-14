@@ -1188,6 +1188,8 @@ impl Browser {
             return;
         }
         self.history.set_bookmark(url, title, on);
+        // Un favori est un geste voulu : écrit tout de suite, sans attendre la minute.
+        self.history.save_if_dirty();
         if let Some(state) = self.docs.state.as_mut() {
             let known = state.bookmarks.closed.iter().any(|closed| closed == url);
             if on && known {

@@ -143,6 +143,13 @@ fn main() {
             let browser =
                 cx.new(|cx| Browser::new(engine, events, urls, session, hwnd, false, window, cx));
             window.focus(&browser.focus_handle(cx));
+            // Ce qui n'est écrit que de temps en temps (historique, favoris)
+            // l'est une dernière fois avant de fermer.
+            let closing = browser.downgrade();
+            window.on_window_should_close(cx, move |_window, cx| {
+                let _ = closing.update(cx, |browser, _cx| browser.save_all());
+                true
+            });
             browser
         })
         .expect("ouverture de la fenêtre");

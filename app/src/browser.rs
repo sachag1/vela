@@ -601,7 +601,10 @@ impl Browser {
         let loading = cx.background_spawn(async move { if private { History::default() } else { History::load() } });
         cx.spawn(async move |this, cx| {
             let history = loading.await;
-            let _ = this.update(cx, |this, _| this.history = history);
+            let _ = this.update(cx, |this, _| {
+                let early = std::mem::replace(&mut this.history, history);
+                this.history.absorb(early);
+            });
         })
         .detach();
         let files: Vec<(TabId, String)> = session
@@ -731,7 +734,7 @@ impl Browser {
             focus: cx.focus_handle(),
             glass,
             settings,
-            history: History::default(),
+            history: History::waiting(),
             private,
             spaces: session.spaces,
             current_space: session.current_space,
@@ -1015,6 +1018,14 @@ impl Browser {
             split_ratio: self.split_ratio,
         }
         .save();
+    }
+
+    /// Écrit tout, tout de suite : la session, l'historique et les favoris.
+    pub fn save_all(&mut self) {
+        self.save();
+        if !self.private {
+            self.history.save_if_dirty();
+        }
     }
 
     fn say(&mut self, text: impl Into<SharedString>) {
@@ -1465,13 +1476,13 @@ impl Browser {
 
         let mut folder = Vec::new();
         if tab.kind != Kind::Essential {
-            folder.push(item("\u{E8F4}", "Nouveau dossier avec cet onglet", "New folder with this tab", MenuAction::NewFolder));
+            folder.push(item("\u{E8F4}", "Nouveau dossier", "New folder", MenuAction::NewFolder));
         }
         if !tab.folder.is_empty() {
             folder.push(item("\u{E7A8}", "Sortir du dossier", "Remove from folder", MenuAction::LeaveFolder));
             folder.push(item("\u{E70F}", "Renommer le dossier", "Rename folder", MenuAction::RenameFolder));
             folder.push(item("\u{E8B7}", "Dissoudre le dossier", "Dissolve folder", MenuAction::DissolveFolder));
-            folder.push(item("\u{E711}", "Fermer le dossier et ses onglets", "Close folder and its tabs", MenuAction::CloseFolder));
+            folder.push(item("\u{E711}", "Fermer tout le dossier", "Close whole folder", MenuAction::CloseFolder));
         }
         groups.push(folder);
 

@@ -283,6 +283,7 @@ impl Browser {
         let typed = self.bookmarks_panel.rename.read(cx).text().to_string();
         if let Some(url) = self.bookmarks_panel.renaming.take() {
             self.history.rename_bookmark(&url, &typed);
+            self.history.save_if_dirty();
         }
         let search = self.bookmarks_panel.search.clone();
         self.focus_field(&search, window, cx);

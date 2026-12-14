@@ -125,6 +125,7 @@ impl Browser {
             .px(px(6.))
             .flex()
             .items_center()
+            .overflow_hidden()
             .rounded(px(7.))
             .bg(rgba(0xffffff1a))
             .border_1()
