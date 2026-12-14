@@ -585,7 +585,10 @@ impl Browser {
         let loading = cx.background_spawn(async move { if private { History::default() } else { History::load() } });
         cx.spawn(async move |this, cx| {
             let history = loading.await;
-            let _ = this.update(cx, |this, _| this.history = history);
+            let _ = this.update(cx, |this, _| {
+                let early = std::mem::replace(&mut this.history, history);
+                this.history.absorb(early);
+            });
         })
         .detach();
         let files: Vec<(TabId, String)> = session
@@ -715,7 +718,7 @@ impl Browser {
             focus: cx.focus_handle(),
             glass,
             settings,
-            history: History::default(),
+            history: History::waiting(),
             private,
             spaces: session.spaces,
             current_space: session.current_space,

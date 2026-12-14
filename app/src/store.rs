@@ -197,6 +197,8 @@ pub struct History {
     /// clic, adresse). Gardées sur le disque tant que le compte ne les a pas reçues.
     forgets: Vec<(u64, String)>,
     forgets_dirty: bool,
+    /// Le fichier n'est pas encore lu : rien ne doit être écrit par-dessus.
+    waiting: bool,
     /// Change à chaque modification de ce qu'on voit (le panneau d'historique
     /// ne recalcule sa liste que si ce nombre a bougé).
     generation: u64,
@@ -261,6 +263,21 @@ impl History {
         }
         history.dirty = false;
         history
+    }
+
+    /// L'historique provisoire du démarrage, le temps de lire le fichier.
+    pub fn waiting() -> Self {
+        History { waiting: true, ..History::default() }
+    }
+
+    /// Reprend ce qui a été visité ou mis en favori pendant la lecture du fichier.
+    pub fn absorb(&mut self, early: History) {
+        for visit in early.visits {
+            self.record(&visit.url, &visit.title, false);
+            if visit.bookmark {
+                self.set_bookmark(&visit.url, &visit.title, true);
+            }
+        }
     }
 
     fn touch(&mut self) {
@@ -632,6 +649,9 @@ impl History {
     }
 
     pub fn save_if_dirty(&mut self) {
+        if self.waiting {
+            return;
+        }
         if self.pending.len() != self.pending_saved {
             // Ce qui reste à envoyer survit à la fermeture : renvoyé au prochain démarrage.
             self.pending_saved = self.pending.len();
@@ -985,6 +1005,31 @@ mod history_sync_tests {
         history.merge_remote("https://a.example/", "", 7, 200);
         assert_eq!(history.recent(10)[0].2, 7);
         assert_eq!(history.recent(10)[0].3, 200);
+    }
+
+    #[test]
+    fn what_happens_while_the_file_is_read_is_neither_lost_nor_written_over_it() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vela-early-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("VELA_DATA_DIR", &dir) };
+        let mut old = History::default();
+        old.record("https://old.example/", "Old", true);
+        old.save_if_dirty();
+        let mut early = History::waiting();
+        early.record("https://new.example/", "New", true);
+        early.set_bookmark("https://new.example/", "New", true);
+        early.save_if_dirty();
+        assert!(fs::read_to_string(dir.join("history.tsv")).unwrap().contains("old.example"));
+        let mut loaded = History::load();
+        loaded.absorb(early);
+        loaded.save_if_dirty();
+        let written = fs::read_to_string(dir.join("history.tsv")).unwrap();
+        assert!(written.contains("old.example") && written.contains("new.example"));
+        assert!(loaded.is_bookmark("https://new.example/") && !loaded.is_bookmark("https://old.example/"));
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
