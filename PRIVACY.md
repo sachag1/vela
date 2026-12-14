@@ -17,7 +17,8 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 | `zoom.tsv` | The zoom you chose, site by site |
 | `history.tsv`, `bookmarks.tsv` | Visited addresses and titles, and your bookmarks, in plain text like any browser history |
 | `recall.db` | The text of the pages you read, to find them again by their content. Encrypted with a key protected by Windows for your user account. Never in a private window, and never for the banking, payment, mail, messaging, health and password manager sites Vela knows (a built-in list, which cannot name every site), nor for sign-in pages. Clearing a page or a period from the history clears it here too. Turn it off, or exclude a site, in Settings |
-| `tweaks.json` | What you hid or changed on each site with Touch-ups |
+| `tweaks.json` | What you hid or changed on each site with Tweaks |
+| `tidy.json` | Which folders tab sorting made, and the names it gave them |
 | `tour.json` | Where you are in the welcome tour |
 | `brain\` | Only if you accepted it: the language model that sorts tabs |
 | `icons\` | Site icons |
