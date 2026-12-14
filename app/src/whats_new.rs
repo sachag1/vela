@@ -35,10 +35,10 @@ pub static RELEASES: [Release; 6] = [
         version: "1.0.0",
         notes: &[
             Note {
-                lead: ("Vos onglets se rangent tout seuls.", "Your tabs tidy themselves."),
+                lead: ("Vos onglets rangés en un clic.", "Your tabs, tidied in one click."),
                 text: (
-                    "Une IA les regroupe par sujet, dans des dossiers déjà nommés. Elle tourne sur votre PC : rien n'en sort.",
-                    "An AI groups them by topic, in folders it names for you. It runs on your PC: nothing leaves it.",
+                    "Une IA les regroupe par sujet, dans des dossiers déjà nommés. Elle tourne sur votre PC, et peut le faire toute seule : voyez les réglages.",
+                    "An AI groups them by topic, in folders it names for you. It runs on your PC, and can do it on its own: see the settings.",
                 ),
                 action: None,
             },
