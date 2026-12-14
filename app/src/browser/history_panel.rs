@@ -212,6 +212,7 @@ impl Browser {
         self.tab_menu = None;
         self.downloads.open = false;
         self.bookmarks_panel.open = false;
+        self.closed_panel.open = false;
         self.whats_new = None;
         let state = &mut self.history_panel;
         state.open = true;

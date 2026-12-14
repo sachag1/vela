@@ -363,7 +363,7 @@ impl Browser {
                         this.engine.send(Cmd::TrackingPrevention { strict });
                     }
                 };
-                vec![
+                let mut rows = vec![
                     Self::setting(t("Bloqueur de publicité", "Ad blocker"), status, blocker_controls),
                     Self::setting(
                         t("Niveau de blocage", "Blocking level"),
@@ -382,30 +382,16 @@ impl Browser {
                         ],
                     ),
                     Self::setting(
-                        t("Historique", "History"),
-                        t("Les adresses visitées, gardées sur cet ordinateur pour compléter ce que vous tapez.", "Visited addresses, kept on this computer to complete what you type."),
-                        vec![self.pill("clear-history", t("Effacer", "Clear"), false, cx, |this, _, _| {
-                            this.clear_history();
-                            this.say(t("Historique effacé", "History cleared"));
-                        })],
-                    ),
-                    Self::setting(
-                        t("Cookies et données des sites", "Cookies and site data"),
-                        t("Vous déconnecte de tous les sites et vide le cache.", "Signs you out of every site and empties the cache."),
-                        vec![self.pill("clear-data", t("Effacer", "Clear"), false, cx, |this, _, _| {
-                            this.engine.send(Cmd::ClearData);
-                            this.say(t("Cookies et cache effacés", "Cookies and cache cleared"));
-                        })],
-                    ),
-                    Self::setting(
                         t("Mots de passe", "Passwords"),
                         t("Vela propose de les enregistrer. Ils sont gardés par le moteur, chiffrés par Windows pour votre compte.", "Vela offers to save them. They are kept by the engine, encrypted by Windows for your account."),
                         Vec::new(),
                     ),
-                ]
+                ];
+                rows.extend(self.clear_rows(cx));
+                rows
             }
             Section::Data => {
-                let mut rows = Vec::new();
+                let mut rows = self.permission_rows(cx);
                 // Un import par navigateur trouvé sur cet ordinateur.
                 for (index, source) in import::detected().into_iter().enumerate() {
                     let what = match source {

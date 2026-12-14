@@ -37,11 +37,13 @@ use webview2_com::{
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
-    CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler, FrameCreatedEventHandler,
+    CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler, FindActiveMatchIndexChangedEventHandler,
+    FindMatchCountChangedEventHandler, FindStartCompletedHandler, ZoomFactorChangedEventHandler, FrameCreatedEventHandler,
     FrameWebMessageReceivedEventHandler, ProcessFailedEventHandler,
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
-    SourceChangedEventHandler,
+    SourceChangedEventHandler, GetNonDefaultPermissionSettingsCompletedHandler, SetPermissionStateCompletedHandler,
+    ExecuteScriptCompletedHandler,
     WindowCloseRequestedEventHandler,
 };
 use windows::{
@@ -91,6 +93,8 @@ const CRASH_LOOP: Duration = Duration::from_secs(20);
 
 /// Le script posé dans chaque page : il dit ce qu'elle joue (voir `media.js`).
 const MEDIA_SCRIPT: &str = include_str!("media.js");
+/// Le mode lecture, lancé à la demande (voir `reader.js`).
+const READER_SCRIPT: &str = include_str!("reader.js");
 /// Et celui qui dit avec quoi l'on vient d'y cliquer (voir `click.js`).
 const CLICK_SCRIPT: &str = include_str!("click.js");
 
@@ -156,8 +160,26 @@ pub enum Cmd {
     /// Règle le bloqueur : son niveau (2 standard, 3 maximal) et des listes
     /// à ajouter aux siennes.
     ConfigureBlocker { level: u8, lists: Vec<String> },
-    /// Efface cookies, cache et données des sites.
-    ClearData,
+    /// Efface ce qu'on a choisi (cookies et données des sites, cache, mots de
+    /// passe), depuis `since` (secondes Unix) ou depuis toujours. La fin revient
+    /// par [`Event::Cleared`].
+    ClearData { cookies: bool, cache: bool, passwords: bool, since: Option<u64> },
+    /// Cherche dans la page : `step` 0 = nouvelle recherche, 1 = suivant,
+    /// -1 = précédent. Le résultat revient par [`Event::Found`].
+    Find { id: TabId, text: String, step: i8 },
+    /// Termine la recherche dans la page (retire la mise en évidence).
+    FindStop { id: TabId },
+    /// Règle le zoom d'une page (1.0 = 100 %).
+    Zoom { id: TabId, factor: f64 },
+    /// Ouvre la fenêtre d'impression du moteur.
+    Print { id: TabId },
+    /// Ouvre (ou ferme) le mode lecture de la page ; `probe` : noter ce que la
+    /// copie propre contient (essais).
+    Reader { id: TabId, dark: bool, french: bool, probe: bool },
+    /// Relit les autorisations de sites qui ne sont pas « demander ».
+    ListPermissions,
+    /// Règle une autorisation (`None` : la remettre à « demander »), puis relit la liste.
+    SetPermission { origin: String, kind: i32, allow: Option<bool> },
     /// Appuie sur un bouton du lecteur de la page (`toggle`, `next`, `previous`).
     Media { id: TabId, action: &'static str },
     /// Remet la page où un autre appareil en était : la part déjà défilée
@@ -244,9 +266,28 @@ pub enum Event {
     Position { id: TabId, scroll: f64, time: Option<f64> },
     /// Quelque chose a été écrit dans la page (un champ de saisie).
     Dirty { id: TabId },
+    /// Le résultat de la recherche dans la page : la correspondance courante
+    /// (à partir de 1, 0 s'il n'y en a pas) et leur nombre ; `total` négatif :
+    /// le moteur ne sait pas chercher.
+    Found { id: TabId, active: i32, total: i32 },
+    /// Le zoom de la page a changé (par nous, ou par la molette).
+    Zoom { id: TabId, factor: f64 },
+    /// L'effacement demandé par `ClearData` est fini (`ok` faux : il a échoué).
+    Cleared { ok: bool },
+    /// Les autorisations de sites changées (réponse à `ListPermissions`).
+    Permissions(Vec<SitePermission>),
     /// Le moteur est mort et redémarre : plus aucune page n'existe, celles
     /// qu'on regarde sont à redemander.
     Lost,
+}
+
+/// Une autorisation donnée ou refusée à un site : son origine, ce qu'elle
+/// couvre (`kind`, une valeur du moteur) et si elle est accordée.
+#[derive(Clone, Debug)]
+pub struct SitePermission {
+    pub origin: String,
+    pub kind: i32,
+    pub allowed: bool,
 }
 
 pub struct Engine {
@@ -327,6 +368,8 @@ struct State {
     /// peint, son cadre natif est vide (noir, ou transparent) et le décor de
     /// la fenêtre reste à sa place.
     painted: RefCell<HashSet<TabId>>,
+    /// Les pages dont la recherche est déjà branchée sur ses événements.
+    finding: RefCell<HashSet<TabId>>,
     /// Les téléchargements en cours, pour les suspendre ou les annuler.
     downloads: RefCell<HashMap<DownloadId, ICoreWebView2DownloadOperation>>,
     /// De quelle page vient chaque téléchargement en cours.
@@ -395,6 +438,7 @@ fn run(
         recovered: RefCell::new(HashMap::new()),
         tabs: RefCell::new(HashMap::new()),
         painted: RefCell::new(HashSet::new()),
+        finding: RefCell::new(HashSet::new()),
         downloads: RefCell::new(HashMap::new()),
         download_tabs: RefCell::new(HashMap::new()),
         lingering: RefCell::new(HashMap::new()),
@@ -882,20 +926,239 @@ impl State {
                 }
                 self.settle_downloads();
             }
-            Cmd::ClearData => {
+            Cmd::Find { id, text, step } => self.find(id, &text, step),
+            Cmd::FindStop { id } => self.with(id, |tab| unsafe {
+                if let Some(find) = tab.webview.cast::<ICoreWebView2_28>().ok().and_then(|view| view.Find().ok()) {
+                    let _ = find.Stop();
+                }
+            }),
+            Cmd::ListPermissions => self.list_permissions(),
+            Cmd::SetPermission { origin, kind, allow } => {
+                let Some(profile) = self.any_profile().and_then(|profile| profile.cast::<ICoreWebView2Profile4>().ok()) else {
+                    self.emit(Event::Permissions(Vec::new()));
+                    return;
+                };
+                let state = self.clone();
+                let handler = SetPermissionStateCompletedHandler::create(Box::new(move |result| {
+                    mark(&format!("autorisation réglée : {result:?}"));
+                    state.list_permissions();
+                    Ok(())
+                }));
+                let started = unsafe {
+                    profile.SetPermissionState(
+                        COREWEBVIEW2_PERMISSION_KIND(kind),
+                        &HSTRING::from(origin.as_str()),
+                        match allow {
+                            None => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                            Some(true) => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                            Some(false) => COREWEBVIEW2_PERMISSION_STATE_DENY,
+                        },
+                        &handler,
+                    )
+                };
+                if started.is_err() {
+                    self.list_permissions();
+                }
+            }
+            Cmd::Reader { id, dark, french, probe } => self.with(id, |tab| unsafe {
+                // (que des booléens dans les options : rien à échapper)
+                let script = format!("window.__velaReaderOptions={{dark:{dark},fr:{french},probe:{probe}}};{READER_SCRIPT}");
+                let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_, result| {
+                    if probe {
+                        mark(&format!("lecture : {result}"));
+                    }
+                    Ok(())
+                }));
+                let _ = tab.webview.ExecuteScript(&HSTRING::from(script), &handler);
+            }),
+            Cmd::Print { id } => self.with(id, |tab| unsafe {
+                match tab.webview.cast::<ICoreWebView2_16>() {
+                    Ok(webview) => {
+                        let result = webview.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
+                        mark(&format!("impression : {result:?}"));
+                    }
+                    Err(error) => mark(&format!("impression indisponible : {error:?}")),
+                }
+            }),
+            Cmd::Zoom { id, factor } => {
+                if let Some(tab) = self.tabs.borrow().get(&id) {
+                    unsafe {
+                        let _ = tab.controller.SetZoomFactor(factor.clamp(0.25, 5.0));
+                    }
+                }
+            }
+            Cmd::ClearData { cookies, cache, passwords, since } => {
+                let mut kinds = 0i32;
+                if cookies {
+                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0;
+                }
+                if cache {
+                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0 | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE.0;
+                }
+                if passwords {
+                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE.0;
+                }
+                let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(kinds);
+                let state = self.clone();
                 let profile = self
                     .extensions
                     .borrow()
                     .as_ref()
-                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>().ok());
-                if let Some(profile) = profile {
-                    let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|result| {
-                        mark(&format!("données de navigation effacées : {result:?}"));
+                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>().ok())
+                    // (pas encore de profil d'extensions : celui de n'importe quelle page)
+                    .or_else(|| {
+                        self.tabs.borrow().values().find_map(|tab| unsafe {
+                            tab.webview
+                                .cast::<ICoreWebView2_13>()
+                                .and_then(|webview| webview.Profile())
+                                .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
+                                .ok()
+                        })
+                    });
+                if profile.is_none() && kinds.0 != 0 {
+                    mark("effacement impossible : aucun profil");
+                }
+                let Some(profile) = profile.filter(|_| kinds.0 != 0) else {
+                    // (rien à effacer côté moteur : l'historique se règle ailleurs)
+                    self.emit(Event::Cleared { ok: kinds.0 == 0 });
+                    return;
+                };
+                let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                    mark(&format!("données de navigation effacées : {result:?}"));
+                    state.emit(Event::Cleared { ok: result.is_ok() });
+                    Ok(())
+                }));
+                let started = unsafe {
+                    match since {
+                        Some(since) => profile.ClearBrowsingDataInTimeRange(kinds, since as f64, f64::from(u32::MAX), &handler),
+                        None => profile.ClearBrowsingData(kinds, &handler),
+                    }
+                };
+                if started.is_err() {
+                    self.emit(Event::Cleared { ok: false });
+                }
+            }
+        }
+    }
+
+    /// Le profil du moteur : celui des extensions, sinon celui d'une page ouverte.
+    fn any_profile(&self) -> Option<ICoreWebView2Profile> {
+        self.tabs.borrow().values().find_map(|tab| unsafe {
+            tab.webview.cast::<ICoreWebView2_13>().and_then(|webview| webview.Profile()).ok()
+        })
+    }
+
+    /// Lit les autorisations qui ne sont pas « demander » et les envoie à l'interface.
+    fn list_permissions(self: &Rc<Self>) {
+        let Some(profile) = self.any_profile().and_then(|profile| profile.cast::<ICoreWebView2Profile4>().ok()) else {
+            self.emit(Event::Permissions(Vec::new()));
+            return;
+        };
+        let state = self.clone();
+        let handler = GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(move |result, list| {
+            let mut found = Vec::new();
+            if let (Ok(()), Some(list)) = (result, list) {
+                let mut count = 0u32;
+                unsafe {
+                    let _ = list.Count(&mut count);
+                }
+                // (borné : une liste démesurée ne doit pas peser sur l'interface)
+                for index in 0..count.min(500) {
+                    let Ok(setting) = (unsafe { list.GetValueAtIndex(index) }) else { continue };
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                    let mut permission = COREWEBVIEW2_PERMISSION_STATE::default();
+                    unsafe {
+                        let _ = setting.PermissionKind(&mut kind);
+                        let _ = setting.PermissionState(&mut permission);
+                    }
+                    let origin = pwstr(|value| unsafe { setting.PermissionOrigin(value) });
+                    if origin.is_empty() || origin.len() > 300 || permission == COREWEBVIEW2_PERMISSION_STATE_DEFAULT {
+                        continue;
+                    }
+                    found.push(SitePermission { origin, kind: kind.0, allowed: permission == COREWEBVIEW2_PERMISSION_STATE_ALLOW });
+                }
+            }
+            state.emit(Event::Permissions(found));
+            Ok(())
+        }));
+        if unsafe { profile.GetNonDefaultPermissionSettings(&handler) }.is_err() {
+            self.emit(Event::Permissions(Vec::new()));
+        }
+    }
+
+    /// La recherche dans la page, par l'interface `Find` du moteur. Sans elle
+    /// (moteur trop ancien), on le dit à l'interface par un total négatif.
+    fn find(self: &Rc<Self>, id: TabId, text: &str, step: i8) {
+        let found = self.tabs.borrow().get(&id).and_then(|tab| {
+            let find = tab.webview.cast::<ICoreWebView2_28>().ok().and_then(|view| unsafe { view.Find().ok() })?;
+            Some(find)
+        });
+        let Some(find) = found else {
+            self.emit(Event::Found { id, active: 0, total: -1 });
+            return;
+        };
+        unsafe {
+            // Les compteurs : branchés une fois par page.
+            if self.finding.borrow_mut().insert(id) {
+                let state = self.clone();
+                let mut token = 0i64;
+                let report = move |find: &ICoreWebView2Find| {
+                    let (mut active, mut total) = (-1i32, 0i32);
+                    unsafe {
+                        let _ = find.ActiveMatchIndex(&mut active);
+                        let _ = find.MatchCount(&mut total);
+                    }
+                    state.emit(Event::Found { id, active: if total > 0 { active.max(1) } else { 0 }, total });
+                };
+                let first = report.clone();
+                let _ = find.add_ActiveMatchIndexChanged(
+                    &FindActiveMatchIndexChangedEventHandler::create(Box::new(move |find, _| {
+                        if let Some(find) = find {
+                            first(&find);
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+                let _ = find.add_MatchCountChanged(
+                    &FindMatchCountChangedEventHandler::create(Box::new(move |find, _| {
+                        if let Some(find) = find {
+                            report(&find);
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+            match step {
+                1 => {
+                    let _ = find.FindNext();
+                }
+                -1 => {
+                    let _ = find.FindPrevious();
+                }
+                _ => {
+                    let options = self
+                        .environment
+                        .borrow()
+                        .as_ref()
+                        .and_then(|environment| environment.cast::<ICoreWebView2Environment15>().ok())
+                        .and_then(|environment| environment.CreateFindOptions().ok());
+                    let Some(options) = options else {
+                        self.emit(Event::Found { id, active: 0, total: -1 });
+                        return;
+                    };
+                    let _ = options.SetFindTerm(&HSTRING::from(text));
+                    let _ = options.SetShouldHighlightAllMatches(true);
+                    let _ = options.SetSuppressDefaultFindDialog(true);
+                    let state = self.clone();
+                    let handler = FindStartCompletedHandler::create(Box::new(move |result| {
+                        if result.is_err() {
+                            state.emit(Event::Found { id, active: 0, total: 0 });
+                        }
                         Ok(())
                     }));
-                    unsafe {
-                        let _ = profile.ClearBrowsingDataAll(&handler);
-                    }
+                    let _ = find.Start(&options, &handler);
                 }
             }
         }
@@ -1803,6 +2066,21 @@ impl State {
                 {
                     unsafe { args.SetHandled(true)? };
                     state.emit(Event::Command(command));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // Le zoom : changé par nous ou par Ctrl+molette dans la page.
+        let state = self.clone();
+        controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                let mut factor = 1.0f64;
+                if let Some(controller) = controller {
+                    if unsafe { controller.ZoomFactor(&mut factor) }.is_ok() {
+                        state.emit(Event::Zoom { id, factor });
+                    }
                 }
                 Ok(())
             })),

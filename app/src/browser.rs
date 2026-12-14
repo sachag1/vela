@@ -14,6 +14,11 @@ mod bookmarks_panel;
 mod closed_panel;
 mod folders;
 mod tab_rename;
+mod find_bar;
+mod zoom_view;
+mod clear_view;
+mod permissions_view;
+mod page_menu;
 mod history_panel;
 mod history_view;
 mod open_view;
@@ -244,6 +249,8 @@ struct Media {
 struct TabMenu {
     tab: TabId,
     at: Point<Pixels>,
+    /// Le menu « … » de la page, et non celui d'un onglet.
+    page: bool,
 }
 
 /// Ce que fait une entrée du menu d'un onglet.
@@ -267,6 +274,10 @@ enum MenuAction {
     Close,
     CloseOthers,
     CloseBelow,
+    Find,
+    Print,
+    Reader,
+    Translate,
 }
 
 /// Une ligne du menu : une entrée (son glyphe, son texte, le même en anglais
@@ -275,6 +286,8 @@ enum MenuRow {
     Item(String, SharedString, String, MenuAction),
     Separator,
     Heading(SharedString),
+    /// La ligne de zoom du menu de la page : « − 100 % + ».
+    Zoom,
 }
 
 const MENU_WIDTH: f32 = 232.0;
@@ -454,6 +467,14 @@ pub struct Browser {
     /// La page Historique (Ctrl+H).
     history_panel: history_panel::HistoryPanel,
     bookmarks_panel: bookmarks_panel::BookmarksPanel,
+    /// La recherche dans la page (Ctrl+F).
+    find: find_bar::FindState,
+    /// Le zoom de chaque site et de chaque page.
+    zoom: crate::zoom::Zoom,
+    /// Ce que le réglage « Effacer les données » va effacer.
+    clearing: clear_view::Clearing,
+    /// Les autorisations de sites lues dans le moteur (`None` : pas encore demandées).
+    permissions: Option<Vec<crate::engine::SitePermission>>,
     /// La synchronisation en direct entre les appareils du compte.
     live: devices_view::LiveState,
     /// Ce qui est partagé avec le compte en dehors des espaces : onglets
@@ -680,6 +701,7 @@ impl Browser {
         let downloads = downloads_view::DownloadsState::new(private, window, cx);
         let history_panel = history_panel::HistoryPanel::new(window, cx);
         let bookmarks_panel = bookmarks_panel::BookmarksPanel::new(window, cx);
+        let find = find_bar::FindState::new(window, cx);
 
         Self {
             engine,
@@ -735,6 +757,10 @@ impl Browser {
             downloads,
             history_panel,
             bookmarks_panel,
+            find,
+            zoom: crate::zoom::Zoom::load(!private),
+            clearing: clear_view::Clearing::default(),
+            permissions: None,
             panel: None,
             whats_new: None,
             whats_new_pending,
@@ -865,6 +891,7 @@ impl Browser {
             || self.bookmarks_panel.open
             || self.closed_panel.open
             || self.renaming()
+            || self.find.open
             || self.picker.is_some()
             || self.tab_menu.is_some()
     }
@@ -980,6 +1007,9 @@ impl Browser {
         }
         if self.page_fullscreen.is_some_and(|other| other != id) {
             self.leave_page_fullscreen(window);
+        }
+        if self.active != Some(id) {
+            self.close_find(cx);
         }
         self.active = Some(id);
         self.last_active.insert(self.space_id(), id);
@@ -1325,7 +1355,7 @@ impl Browser {
         if self.picker.is_some() {
             self.close_picker(window, cx);
         }
-        self.tab_menu = Some(TabMenu { tab, at });
+        self.tab_menu = Some(TabMenu { tab, at, page: false });
         // Le clavier passe de la page à l'interface (pour Échap).
         unsafe {
             let _ = SetFocus(Some(HWND(self.hwnd as *mut _)));
@@ -1348,6 +1378,9 @@ impl Browser {
     /// Les lignes du menu d'un onglet : seulement ce qui a un sens pour lui,
     /// par groupes séparés d'un trait fin.
     fn menu_rows(&self, id: TabId) -> Vec<MenuRow> {
+        if self.tab_menu.as_ref().is_some_and(|menu| menu.page) {
+            return self.page_menu_rows();
+        }
         let Some(tab) = self.tab(id) else { return Vec::new() };
         let item = |glyph: &str, fr: &'static str, en: &'static str, action: MenuAction| {
             MenuRow::Item(glyph.to_string(), t(fr, en).into(), en.to_string(), action)
@@ -1483,8 +1516,12 @@ impl Browser {
             MenuAction::Close => self.close(id, window, cx),
             MenuAction::CloseOthers => self.close_normals(id, |_, _| true, window, cx),
             MenuAction::CloseBelow => self.close_normals(id, |rank, here| rank > here, window, cx),
+            MenuAction::Find => self.open_find(window, cx),
+            MenuAction::Print => self.engine.send(Cmd::Print { id }),
+            MenuAction::Reader => self.run(Command::Reader, window, cx),
+            MenuAction::Translate => self.run(Command::Translate, window, cx),
         }
-        if self.bar.is_none() && self.picker.is_none() {
+        if self.bar.is_none() && self.picker.is_none() && !self.find.open {
             if let Some(active) = self.active {
                 self.engine.send(Cmd::Focus { id: active });
             }
@@ -1498,7 +1535,7 @@ impl Browser {
             + rows
                 .iter()
                 .map(|row| match row {
-                    MenuRow::Item(..) => MENU_ROW,
+                    MenuRow::Item(..) | MenuRow::Zoom => MENU_ROW,
                     MenuRow::Heading(_) => MENU_HEADING,
                     MenuRow::Separator => MENU_SEPARATOR,
                 })
@@ -1792,6 +1829,19 @@ impl Browser {
                     self.toggle_bookmark_tab(id, cx);
                 }
             }
+            Command::Find => self.open_find(window, cx),
+            Command::FindNext => self.find_step(true, window, cx),
+            Command::FindPrevious => self.find_step(false, window, cx),
+            Command::ZoomIn => self.zoom_by(Some(true), cx),
+            Command::ZoomOut => self.zoom_by(Some(false), cx),
+            Command::ZoomReset => self.zoom_by(None, cx),
+            Command::Reader => self.toggle_reader(false),
+            Command::Translate => self.toggle_translate(),
+            Command::Print => {
+                if let Some(id) = self.active {
+                    self.engine.send(Cmd::Print { id });
+                }
+            }
             Command::Settings => {
                 self.bar = None;
                 self.whats_new = None;
@@ -1864,9 +1914,14 @@ impl Browser {
                             self.history.record(&url, "", true);
                         }
                         self.docs_url_changed(id);
+                        if moved && self.active == Some(id) {
+                            self.close_find(cx);
+                        }
                         self.dirty = true;
                     }
                 }
+                // (même une adresse déjà connue : une page qu'on vient d'ouvrir prend le zoom de son site)
+                self.zoom_navigated(id, cx);
             }
             Event::Loading { id, loading } => {
                 if let Some(tab) = self.tab_mut(id) {
@@ -1931,6 +1986,13 @@ impl Browser {
                 self.docs.dirty.insert(id);
             }
             Event::Command(command) => self.run(command, window, cx),
+            Event::Found { id, active, total } => self.find_found(id, active, total, cx),
+            Event::Zoom { id, factor } => self.zoom_reported(id, factor, cx),
+            Event::Cleared { ok } => self.clear_finished(ok, cx),
+            Event::Permissions(list) => {
+                self.permissions = Some(list);
+                cx.notify();
+            }
             Event::PageFocused => {
                 // Un clic dans la page referme la barre de commande.
                 if self.bar.is_some() {
@@ -2275,6 +2337,14 @@ impl Browser {
                 | "download-cancel" | "download-retry" | "download-remove" => {
                     self.downloads_dev_action(name, argument, window, cx)
                 }
+                "print" => self.run(Command::Print, window, cx),
+                "reader" => self.toggle_reader(argument == "probe"),
+                "translate" => self.toggle_translate(),
+                "perm-list" | "perm-set" => self.permissions_dev_action(name, argument, window, cx),
+                "clear-set" | "clear-ask" | "clear-confirm" => self.clear_dev_action(name, argument, window, cx),
+                "zoom-in" | "zoom-out" | "zoom-reset" => self.zoom_dev_action(name, window, cx),
+                "page-menu" => self.open_page_menu(point(px(150.), px(120.)), window, cx),
+                "find" | "find-next" | "find-prev" | "find-close" => self.find_dev_action(name, argument, window, cx),
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
@@ -2485,6 +2555,13 @@ impl Browser {
         let key = keystroke.key.as_str();
         if key == "escape" && self.glance.is_some() && !self.interface_has_keyboard() {
             return self.glance_close(glance::After::Close, window, cx);
+        }
+        if self.find_visible() {
+            match key {
+                "escape" => return self.close_find(cx),
+                "enter" => return self.find_step(!modifiers.shift, window, cx),
+                _ => {}
+            }
         }
         if let Some(bar) = &mut self.bar {
             let count = bar.rows.len();
@@ -3062,6 +3139,7 @@ impl Browser {
                                 .child(if marked { "\u{E735}" } else { "\u{E734}" }),
                         )
                     })
+                    .when(self.active.is_some(), |row| row.child(self.page_menu_button(cx)))
                     // Copier le lien de la page, sans ouvrir la barre : une
                     // coche confirme, puis le bouton revient.
                     .when(self.active.is_some(), |row| {
@@ -3648,6 +3726,7 @@ impl Browser {
                 MenuRow::Separator => list.child(
                     div().h(px(MENU_SEPARATOR)).flex().items_center().child(div().h(px(1.)).w_full().bg(rgba(th().stroke))),
                 ),
+                MenuRow::Zoom => list.child(self.zoom_row(cx)),
                 MenuRow::Heading(text) => list.child(
                     div()
                         .h(px(MENU_HEADING))
@@ -3865,6 +3944,7 @@ impl Render for Browser {
         let history_bounds = self.history_panel.open.then(|| Self::history_bounds(view));
         let bookmarks_bounds = self.bookmarks_panel.open.then(|| Self::bookmarks_bounds(view));
         let closed_bounds = self.closed_panel.open.then(|| Self::closed_bounds(view));
+        let find_bounds = self.find_visible().then(|| Self::find_bounds(view));
         let whats_bounds = self
             .whats_new
             .as_ref()
@@ -3877,7 +3957,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(closed_bounds).or(whats_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(closed_bounds).or(whats_bounds).or(find_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -4120,6 +4200,10 @@ impl Render for Browser {
 
         if let (Some(releases), Some(bounds)) = (&self.whats_new, whats_bounds) {
             root = root.child(self.whats_new_panel(releases, bounds, cx));
+        }
+
+        if let Some(bounds) = find_bounds {
+            root = root.child(self.find_panel(bounds, cx));
         }
 
         if let Some(menu) = &self.tab_menu {

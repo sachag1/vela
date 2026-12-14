@@ -22,9 +22,11 @@ mod private;
 mod settings;
 mod store;
 mod sync;
+mod translate;
 mod text_input;
 mod update;
 mod whats_new;
+mod zoom;
 
 use std::{path::PathBuf, rc::Rc};
 

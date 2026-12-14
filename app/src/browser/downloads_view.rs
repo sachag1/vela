@@ -191,6 +191,7 @@ impl Browser {
         self.tab_menu = None;
         self.history_panel.open = false;
         self.bookmarks_panel.open = false;
+        self.closed_panel.open = false;
         self.downloads.open = true;
         self.downloads.opened = Instant::now();
         self.downloads.search.update(cx, |search, cx| search.set_text("", false, cx));

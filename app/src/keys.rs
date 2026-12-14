@@ -44,6 +44,16 @@ pub enum Command {
     /// La page des favoris.
     Bookmarks,
     ClosedTabs,
+    /// La recherche dans la page : ouvrir la barre, aller au suivant ou au précédent.
+    Find,
+    FindNext,
+    FindPrevious,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Print,
+    Reader,
+    Translate,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -82,6 +92,14 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, false, false, "h") => History,
         (true, true, false, "d") => ToggleBookmark,
         (true, true, false, "o") => Bookmarks,
+        (true, false, false, "f") => Find,
+        (false, false, false, "f3") => FindNext,
+        (false, true, false, "f3") => FindPrevious,
+        (true, _, false, "=" | "+") => ZoomIn,
+        (true, false, false, "-") => ZoomOut,
+        (true, false, false, "0") => ZoomReset,
+        (true, false, false, "p") => Print,
+        (true, true, false, "l") => Reader,
         _ => return None,
     })
 }
@@ -103,19 +121,27 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x45 => "e",
         0x4A => "j",
         0x48 => "h",
+        0x46 => "f",
         0x4B => "k",
         0x4E => "n",
         0x4F => "o",
         0x4C => "l",
+        0x50 => "p",
         0x52 => "r",
         0x53 => "s",
         0x54 => "t",
         0x57 => "w",
+        0x72 => "f3",
+        0x60 => "0",
+        0x6B => "+",
+        0x6D => "-",
         0x73 => "f4",
         0x74 => "f5",
         0x75 => "f6",
         0x7A => "f11",
+        0xBB => "=",
         0xBC => ",",
+        0xBD => "-",
         0xDB => "[",
         0xDD => "]",
         _ => return None,
@@ -148,6 +174,13 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::ToggleBookmark, "Ajouter aux favoris / Retirer des favoris", "Add to Bookmarks / Remove from Bookmarks", "Ctrl+Maj+D"),
     (Command::Bookmarks, "Favoris", "Bookmarks", "Ctrl+Maj+O"),
     (Command::ClosedTabs, "Onglets fermés récemment", "Recently Closed Tabs", ""),
+    (Command::Find, "Rechercher dans la page", "Find in Page", "Ctrl+F"),
+    (Command::ZoomIn, "Zoom avant", "Zoom In", "Ctrl++"),
+    (Command::ZoomOut, "Zoom arrière", "Zoom Out", "Ctrl+-"),
+    (Command::ZoomReset, "Zoom à 100 %", "Actual Size", "Ctrl+0"),
+    (Command::Print, "Imprimer la page", "Print Page", "Ctrl+P"),
+    (Command::Reader, "Mode lecture", "Reader Mode", "Ctrl+Shift+L"),
+    (Command::Translate, "Traduire avec Google", "Translate with Google", ""),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 
@@ -170,6 +203,41 @@ mod tests {
         assert_eq!(command_for(true, true, false, "o"), Some(Command::Bookmarks));
         assert_eq!(key_name(0x4F).and_then(|name| command_for(true, true, false, name)), Some(Command::Bookmarks));
         assert_eq!(key_name(0x44).and_then(|name| command_for(true, true, false, name)), Some(Command::ToggleBookmark));
+    }
+
+    #[test]
+    fn find_shortcuts_from_both_paths() {
+        assert_eq!(command_for(true, false, false, "f"), Some(Command::Find));
+        assert_eq!(key_name(0x46).and_then(|name| command_for(true, false, false, name)), Some(Command::Find));
+        assert_eq!(key_name(0x72).and_then(|name| command_for(false, false, false, name)), Some(Command::FindNext));
+        assert_eq!(key_name(0x72).and_then(|name| command_for(false, true, false, name)), Some(Command::FindPrevious));
+    }
+
+    #[test]
+    fn zoom_shortcuts_from_both_paths() {
+        let page = |vk: u32, shift: bool| key_name(vk).and_then(|name| command_for(true, shift, false, name));
+        assert_eq!(page(0xBB, false), Some(Command::ZoomIn));
+        assert_eq!(page(0xBB, true), Some(Command::ZoomIn));
+        assert_eq!(page(0x6B, false), Some(Command::ZoomIn));
+        assert_eq!(page(0xBD, false), Some(Command::ZoomOut));
+        assert_eq!(page(0x6D, false), Some(Command::ZoomOut));
+        assert_eq!(page(0x30, false), Some(Command::ZoomReset));
+        assert_eq!(page(0x60, false), Some(Command::ZoomReset));
+        assert_eq!(command_for(true, false, false, "+"), Some(Command::ZoomIn));
+    }
+
+    #[test]
+    fn print_shortcut_from_both_paths() {
+        assert_eq!(command_for(true, false, false, "p"), Some(Command::Print));
+        assert_eq!(key_name(0x50).and_then(|name| command_for(true, false, false, name)), Some(Command::Print));
+    }
+
+    #[test]
+    fn reader_shortcut_from_both_paths() {
+        assert_eq!(command_for(true, true, false, "l"), Some(Command::Reader));
+        assert_eq!(key_name(0x4C).and_then(|name| command_for(true, true, false, name)), Some(Command::Reader));
+        // (sans Maj, Ctrl+L reste la barre d'adresse)
+        assert_eq!(command_for(true, false, false, "l"), Some(Command::FocusAddress));
     }
 
     #[test]
