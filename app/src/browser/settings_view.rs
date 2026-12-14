@@ -308,6 +308,8 @@ impl Browser {
                             this.settings.save();
                         }),
                     ),
+                    self.tidy_setting(cx),
+                    self.tidy_model_setting(cx),
                     Self::setting(t("Langue", "Language"), t("La langue de l'interface de Vela.", "The language of Vela's interface."), languages),
                 ]
                 .into_iter()

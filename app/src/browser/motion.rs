@@ -677,6 +677,7 @@ impl Browser {
                 .child(row)
                 .into_any_element();
         }
+        let row = self.tidy_row(tab.id, row);
         match self.motion.shifted(tab.id) {
             Some(offset) => div().relative().top(px(offset)).flex_none().child(row).into_any_element(),
             None => row.into_any_element(),

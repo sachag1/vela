@@ -76,7 +76,7 @@ pub struct Feature {
 /// « Ranger mes onglets », par l'IA locale. À BRANCHER : mettre
 /// `Link::Command(Command::…)` avec la commande de cette fonction.
 pub static TIDY: Feature = Feature {
-    link: Link::Missing,
+    link: Link::Command(Command::Tidy),
     art: Art::Tidy,
     name: ("Ranger mes onglets", "Tidy my tabs"),
     text: (

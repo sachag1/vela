@@ -186,6 +186,8 @@ pub enum Cmd {
     Reader { id: TabId, dark: bool, french: bool, probe: bool },
     /// Le texte affiché, pour l'index local (réponse : `Event::PageText`).
     PageText { id: TabId },
+    /// Demande à la page sa description et le début de son texte (rangement des onglets).
+    Describe { id: TabId },
     /// Relit les autorisations de sites qui ne sont pas « demander ».
     ListPermissions,
     /// Règle une autorisation (`None` : la remettre à « demander »), puis relit la liste.
@@ -250,6 +252,7 @@ pub enum Event {
     /// La page est dans le cadre et montrée : on peut la découvrir.
     Visible { id: TabId },
     Title { id: TabId, title: String },
+    Described { id: TabId, text: String },
     Url { id: TabId, url: String },
     /// Le texte de la page, en JSON (`null` : page à ne pas garder).
     PageText { id: TabId, json: String },
@@ -1050,6 +1053,16 @@ impl State {
                 }));
                 let _ = tab.webview.ExecuteScript(&HSTRING::from(script), &handler);
             }),
+            Cmd::Describe { id } => {
+                let state = self.clone();
+                self.with(id, |tab| unsafe {
+                    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_, text| {
+                        state.emit(Event::Described { id, text });
+                        Ok(())
+                    }));
+                    let _ = tab.webview.ExecuteScript(&HSTRING::from(crate::brain::tidy::DESCRIBE_SCRIPT), &handler);
+                })
+            }
             Cmd::Print { id } => self.with(id, |tab| unsafe {
                 match tab.webview.cast::<ICoreWebView2_16>() {
                     Ok(webview) => {

@@ -226,6 +226,8 @@ pub struct Settings {
     pub tab_preview: bool,
     /// La vidéo d'un onglet qu'on quitte passe d'elle-même dans une petite fenêtre.
     pub float_video: bool,
+    /// Le rangement des onglets par sujet : 0 sur demande, 1 proposer, 2 automatique.
+    pub tidy: u8,
     /// La dernière version dont on a montré les nouveautés (ou notée à la
     /// première installation). Sans elle, on ne sait pas d'où l'on vient.
     pub last_version: Option<String>,
@@ -255,6 +257,7 @@ impl Default for Settings {
             sleep_tabs: true,
             tab_preview: true,
             float_video: true,
+            tidy: 0,
             last_version: None,
             link_rules: Vec::new(),
             recall: true,

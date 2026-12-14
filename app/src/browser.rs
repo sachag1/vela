@@ -34,6 +34,7 @@ mod glance;
 mod spaces;
 mod split;
 mod motion;
+mod tidy;
 mod settings_view;
 mod tour_art;
 mod tour_view;
@@ -576,6 +577,7 @@ pub struct Browser {
     capture: capture_view::CaptureState,
     dirty: bool,
     ticks: u64,
+    tidy: tidy::Tidy,
     dev_actions: Vec<String>,
 }
 
@@ -885,6 +887,7 @@ impl Browser {
             capture: Default::default(),
             dirty: false,
             ticks: 0,
+            tidy: tidy::Tidy::default(),
             dev_actions,
         }
     }
@@ -1937,6 +1940,7 @@ impl Browser {
             Command::Overview => {}
             Command::Capture => self.capture_open(window, cx),
             Command::FloatVideo => self.pip_toggle(cx),
+            Command::Tidy => self.tidy_run(cx),
             Command::Translate => self.toggle_translate(),
             Command::Print => {
                 if let Some(id) = self.active {
@@ -1989,7 +1993,9 @@ impl Browser {
                     }
                 }
             }
+            Event::Described { id, text } => self.tidy_described(id, &text),
             Event::Title { id, title } => {
+                self.tidy_noticed(id);
                 if let Some(tab) = self.tab_mut(id) {
                     if !title.is_empty() && tab.kind == Kind::Normal {
                         tab.title = title.clone();
@@ -2169,6 +2175,7 @@ impl Browser {
         self.split_ready(cx);
         self.pip_tick(window, cx);
         self.capture_tick(window, cx);
+        self.tidy_tick(cx);
         // Le bouton lâché hors de la fenêtre : la poignée est lâchée aussi.
         if self.split_drag {
             if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 == 0 {
@@ -2529,6 +2536,7 @@ impl Browser {
                 "folder-new" | "folder-name" | "folder-toggle" | "folder-dissolve" | "folder-close" | "folder-confirm" | "folder-leave" => {
                     self.folders_dev(&format!("{name}:{argument}"), window, cx)
                 }
+                "tidy" | "tidy-yes" | "tidy-no" | "tidy-undo" | "tidy-mode" => self.tidy_dev(&format!("{name}:{argument}"), cx),
                 "closed" | "closed-reopen" => self.closed_dev(&format!("{name}:{argument}"), window, cx),
                 "star" | "marks" | "marks-search" | "marks-down" | "marks-remove" | "marks-rename" | "marks-validate" | "marks-cancel" => {
                     self.bookmarks_dev(&format!("{name}:{argument}"), window, cx)
@@ -3870,6 +3878,7 @@ impl Browser {
             .child(div().h(px(1.)).mx(px(6.)).flex_none().bg(rgba(th().stroke)))
             .child(new_tab)
             .child(normal)
+            .children(self.tidy_strip(cx))
             .children(default_button)
             .children(update_button)
             .children(player)
@@ -4167,7 +4176,7 @@ impl Render for Browser {
         // Les mouvements : ce qui a changé depuis l'image précédente part
         // maintenant, et les deux panneaux suivent leur ouverture (la
         // découpe de la page avec eux).
-        if self.sync_motion(bar_bounds.map(|bounds| f32::from(bounds.size.height))) {
+        if self.sync_motion(bar_bounds.map(|bounds| f32::from(bounds.size.height))) | self.tidy.flying() {
             window.request_animation_frame();
         }
         let bar_bounds = bar_bounds.map(|rest| self.motion.bar_frame(rest).0);
