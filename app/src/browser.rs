@@ -24,6 +24,7 @@ mod history_view;
 mod open_view;
 mod extensions_view;
 mod glance;
+mod split;
 mod motion;
 mod settings_view;
 mod whats_new_view;
@@ -39,7 +40,7 @@ use std::{
 use futures::{channel::mpsc::UnboundedReceiver, StreamExt};
 use gpui::{
     canvas, deferred, div, img, ClickEvent, point, prelude::*, px, rgb, rgba, size, App, Bounds, ClipboardItem,
-    Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
     RenderImage, SharedString, Size, Window, WindowControlArea,
 };
 use image::{Frame, RgbaImage};
@@ -48,7 +49,7 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, POINT, WPARAM},
     Graphics::Gdi::ScreenToClient,
     UI::{
-        Input::KeyboardAndMouse::{GetFocus, SetFocus},
+        Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, SetFocus, VK_LBUTTON},
         WindowsAndMessaging::{
             GetAncestor, GetCursorPos, IsZoomed, PostMessageW, ShowWindowAsync, WindowFromPoint,
             GA_ROOT, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
@@ -278,6 +279,8 @@ enum MenuAction {
     Print,
     Reader,
     Translate,
+    SplitSide,
+    SplitExit,
 }
 
 /// Une ligne du menu : une entrée (son glyphe, son texte, le même en anglais
@@ -386,6 +389,19 @@ pub struct Browser {
     active: Option<TabId>,
     next_id: TabId,
     last_active: HashMap<String, TabId>,
+    /// L'affichage double : la paire, la part de la page de gauche, et la
+    /// poignée en cours de glissement. Jamais dans l'ordre des onglets.
+    split: Option<split::Pair>,
+    split_ratio: f32,
+    split_drag: bool,
+    /// La zone des pages (gauche et largeur, pixels logiques), pour traduire
+    /// la souris en proportion.
+    split_left: f32,
+    split_width: f32,
+    /// Ce qui a été demandé en dernier au moteur pour la paire.
+    split_framed: Rc<Cell<Option<Option<(TabId, FrameRect, FrameRect)>>>>,
+    /// L'onglet regardé avant l'onglet courant.
+    previous: Option<TabId>,
     closed: Vec<closed_panel::ClosedTab>,
     /// Les dossiers d'onglets (voir `folders.rs`).
     folders: Vec<store::SavedFolder>,
@@ -723,6 +739,13 @@ impl Browser {
             active,
             next_id: session.next_id,
             last_active: HashMap::new(),
+            split: if private { None } else { session.split.map(|[left, right]| split::Pair { left, right }) },
+            split_ratio: if session.split_ratio > 0.0 { split::clamp_ratio(session.split_ratio) } else { 0.5 },
+            split_drag: false,
+            split_left: 0.0,
+            split_width: 0.0,
+            split_framed: Rc::default(),
+            previous: None,
             closed: closed_panel::load(private),
             folders,
             closed_panel: closed_panel::ClosedPanel::new(),
@@ -959,6 +982,8 @@ impl Browser {
     fn save(&mut self) {
         self.dirty = false;
         folders::normalize(&mut self.tabs, &mut self.folders);
+        // Une paire dont un onglet manque ou a changé d'espace se défait.
+        self.split = self.split_pair();
         // Rien n'est gardé : ni session, ni onglets fermés.
         if self.private {
             return;
@@ -986,6 +1011,8 @@ impl Browser {
             next_id: self.next_id,
             sidebar_docked: self.docked,
             folders: self.folders.clone(),
+            split: self.split_pair().map(|pair| [pair.left, pair.right]),
+            split_ratio: self.split_ratio,
         }
         .save();
     }
@@ -1010,6 +1037,7 @@ impl Browser {
         }
         if self.active != Some(id) {
             self.close_find(cx);
+            self.previous = self.active;
         }
         self.active = Some(id);
         self.last_active.insert(self.space_id(), id);
@@ -1018,6 +1046,7 @@ impl Browser {
             self.engine.send(Cmd::Create { id, url });
         }
         self.engine.send(Cmd::Show { id: Some(id) });
+        self.split_ready(cx);
         // Une page déjà montrée revient tout de suite : pas d'image vide.
         self.shown = self.ready.contains(&id).then_some(id);
         if self.bar.is_none() && self.whats_new.is_none() {
@@ -1111,6 +1140,12 @@ impl Browser {
         if self.page_fullscreen == Some(id) {
             self.leave_page_fullscreen(window);
         }
+        // Fermer l'une des deux pages défait la paire : l'autre prend la place.
+        let companion = self.split_pair().and_then(|pair| pair.other(id));
+        if companion.is_some() {
+            self.split = None;
+            self.split_drag = false;
+        }
         self.engine.send(Cmd::Close { id });
         self.ready.remove(&id);
         // Plus de page, plus de lecteur : le son coupé ne la suit pas non plus
@@ -1137,11 +1172,10 @@ impl Browser {
             let awake = |candidate: &&TabId| {
                 **candidate != id && self.tab(**candidate).is_some_and(|tab| tab.loaded)
             };
-            let next = order[position..]
-                .iter()
-                .find(awake)
-                .or_else(|| order[..position].iter().rev().find(awake))
-                .copied();
+            let next = companion
+                .filter(|other| awake(&other))
+                .or_else(|| order[position..].iter().find(awake).copied())
+                .or_else(|| order[..position].iter().rev().find(awake).copied());
             match next {
                 Some(next) => self.select(next, window, cx),
                 None => self.show_nothing(window),
@@ -1408,6 +1442,9 @@ impl Browser {
                 page.push(item("\u{E734}", "Ajouter aux favoris", "Add to bookmarks", MenuAction::ToggleBookmark));
             }
         }
+        for (glyph, fr, en, action) in self.split_menu_actions(id) {
+            page.push(item(glyph, fr, en, action));
+        }
         groups.push(page);
 
         let mut place = Vec::new();
@@ -1520,6 +1557,10 @@ impl Browser {
             MenuAction::Print => self.engine.send(Cmd::Print { id }),
             MenuAction::Reader => self.run(Command::Reader, window, cx),
             MenuAction::Translate => self.run(Command::Translate, window, cx),
+            MenuAction::SplitSide => {
+                self.split_with(id, window, cx);
+            }
+            MenuAction::SplitExit => self.split_exit(cx),
         }
         if self.bar.is_none() && self.picker.is_none() && !self.find.open {
             if let Some(active) = self.active {
@@ -1836,6 +1877,7 @@ impl Browser {
             Command::ZoomOut => self.zoom_by(Some(false), cx),
             Command::ZoomReset => self.zoom_by(None, cx),
             Command::Reader => self.toggle_reader(false),
+            Command::SplitToggle => self.split_toggle(window, cx),
             Command::Translate => self.toggle_translate(),
             Command::Print => {
                 if let Some(id) = self.active {
@@ -1993,7 +2035,9 @@ impl Browser {
                 self.permissions = Some(list);
                 cx.notify();
             }
-            Event::PageFocused => {
+            Event::PageFocused { id } => {
+                // Un clic dans la page compagne la rend active.
+                self.split_focus(id, window, cx);
                 // Un clic dans la page referme la barre de commande.
                 if self.bar.is_some() {
                     self.bar = None;
@@ -2013,6 +2057,9 @@ impl Browser {
                 self.download_progress(id, received, total, phase, cx)
             }
             Event::Fullscreen { id, on } => {
+                if on && self.split_companion() == Some(id) {
+                    self.split_focus(id, window, cx);
+                }
                 if on && self.active == Some(id) {
                     self.page_fullscreen = Some(id);
                     self.set_fullscreen(true, window);
@@ -2053,6 +2100,16 @@ impl Browser {
         self.ticks += 1;
         self.glance_tick(window, cx);
         self.arrivals_tick(cx);
+        self.split_ready(cx);
+        // Le bouton lâché hors de la fenêtre : la poignée est lâchée aussi.
+        if self.split_drag {
+            if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 == 0 {
+                self.split_drag = false;
+                self.dirty = true;
+            } else if let Some((x, _)) = self.pointer(window.scale_factor()) {
+                self.split_drag_to(x, cx);
+            }
+        }
 
         let pointer = if self.fullscreen { None } else { self.pointer(window.scale_factor()) };
 
@@ -2344,6 +2401,9 @@ impl Browser {
                 "clear-set" | "clear-ask" | "clear-confirm" => self.clear_dev_action(name, argument, window, cx),
                 "zoom-in" | "zoom-out" | "zoom-reset" => self.zoom_dev_action(name, window, cx),
                 "page-menu" => self.open_page_menu(point(px(150.), px(120.)), window, cx),
+                "split" | "split-with" | "split-exit" | "split-focus" | "split-ratio" | "split-reset" => {
+                    self.split_dev_action(name, argument, window, cx)
+                }
                 "find" | "find-next" | "find-prev" | "find-close" => self.find_dev_action(name, argument, window, cx),
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
@@ -2672,13 +2732,15 @@ impl Browser {
         let active = self.active;
         // La page du lecteur ne dort jamais : on veut pouvoir la commander.
         let source = self.media.as_ref().map(|media| media.tab);
+        // La compagne est regardée autant que la page courante.
+        let companion = self.split_companion();
         let loaded: Vec<TabId> = self.tabs.iter().filter(|tab| tab.loaded).map(|tab| tab.id).collect();
         self.unseen.retain(|id, _| loaded.contains(id) && Some(*id) != active);
         if !self.settings.sleep_tabs {
             return;
         }
         for id in loaded {
-            if Some(id) == active || Some(id) == source {
+            if Some(id) == active || Some(id) == source || Some(id) == companion {
                 continue;
             }
             let since = self.unseen.entry(id).or_insert_with(Instant::now);
@@ -3929,6 +3991,10 @@ impl Render for Browser {
                 size(px(width - hole_left), px(height - hole_top)),
             )
         });
+        // Deux pages côte à côte : l'écart entre elles laisse voir le décor.
+        let split = if page_visible { self.split_layout(width - page_left, height) } else { None };
+        self.split_measure(page_left, width - page_left);
+        let split_frames = split.and_then(|layout| self.split_frames(layout, scale));
 
         let bar_bounds = self.bar.as_ref().map(|bar| Self::bar_bounds(view, bar.rows.len()));
         let panel_bounds = self.panel.map(|_| Self::panel_bounds(view));
@@ -3944,7 +4010,8 @@ impl Render for Browser {
         let history_bounds = self.history_panel.open.then(|| Self::history_bounds(view));
         let bookmarks_bounds = self.bookmarks_panel.open.then(|| Self::bookmarks_bounds(view));
         let closed_bounds = self.closed_panel.open.then(|| Self::closed_bounds(view));
-        let find_bounds = self.find_visible().then(|| Self::find_bounds(view));
+        let find_span = self.split_active_span(page_left, split);
+        let find_bounds = self.find_visible().then(|| Self::find_bounds(view, find_span));
         let whats_bounds = self
             .whats_new
             .as_ref()
@@ -3954,6 +4021,7 @@ impl Render for Browser {
         // découpe de la barre de commande.
         let placement = {
             let framed = self.framed.clone();
+            let split_framed = self.split_framed.clone();
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
@@ -3974,6 +4042,9 @@ impl Render for Browser {
                         width: (f32::from(page.size.width) * scale).round() as i32,
                         height: (f32::from(page.size.height) * scale).round() as i32,
                     };
+                    if split_framed.replace(Some(split_frames)) != Some(split_frames) {
+                        engine.send(Cmd::Split { pages: split_frames });
+                    }
                     let wanted = (rect, clip_left, clip_top, cutout, page_visible);
                     let previous = framed.replace(Some(wanted));
                     if previous == Some(wanted) {
@@ -4002,6 +4073,8 @@ impl Render for Browser {
         // Le décor, sous l'interface : peint seulement là où la page ne se voit pas.
         let backdrop = {
             let layer = self.glass.clone();
+            // (deux pages : tout le décor, l'écart entre elles s'y voit)
+            let hole = if split.is_some() { None } else { hole };
             let needed = hole.is_none() || hole_left > 0.0 || hole_top > 0.0;
             canvas(
                 |_bounds, _window, _cx| {},
@@ -4022,6 +4095,20 @@ impl Render for Browser {
             .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                if this.split_drag {
+                    this.split_drag_to(f32::from(event.position.x), cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _window, cx| {
+                    if std::mem::take(&mut this.split_drag) {
+                        this.dirty = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .text_color(rgb(th().text))
             .text_size(px(13.))
             .font_family("Geist")
@@ -4031,6 +4118,11 @@ impl Render for Browser {
         // L'aperçu flottant : sur la page, sous le reste de l'interface.
         if let Some(layer) = self.glance_layer(page, hole, scale, window, cx) {
             root = root.child(layer);
+        }
+        if let Some(layout) = split {
+            for element in self.split_chrome(layout, page_left, cx) {
+                root = root.child(element);
+            }
         }
 
         if chrome {

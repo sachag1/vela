@@ -196,6 +196,10 @@ pub enum Cmd {
     /// arrondi du cadre (pixels du cadre, puis le rayon), à la place de la
     /// page courante. `None` : retour à la page de [`Cmd::Show`].
     Overlay { page: Option<(TabId, FrameRect, i32)> },
+    /// Deux pages côte à côte : la page de [`Cmd::Show`] dans le premier
+    /// rectangle, la compagne (son identifiant, puis son rectangle) dans le
+    /// second, en pixels du cadre. `None` : une seule page.
+    Split { pages: Option<(TabId, FrameRect, FrameRect)> },
     /// Suspend, reprend ou abandonne un téléchargement en cours.
     DownloadPause { id: DownloadId },
     DownloadResume { id: DownloadId },
@@ -247,7 +251,7 @@ pub enum Event {
     /// Un raccourci de Vela tapé alors que le focus était dans la page.
     Command(Command),
     /// La page a pris le focus (un clic dedans).
-    PageFocused,
+    PageFocused { id: TabId },
     /// Une page entre en plein écran (vidéo, visionneuse) ou en sort.
     Fullscreen { id: TabId, on: bool },
     /// Les extensions du profil et leur état, après chaque changement.
@@ -404,6 +408,9 @@ struct State {
     /// L'aperçu flottant, quand il y en a un : sa page, son rectangle dans le
     /// cadre et son rayon. Il est alors seul montré.
     overlay: Cell<Option<(TabId, FrameRect, i32)>>,
+    /// L'affichage double : la page compagne, puis les rectangles de la page
+    /// montrée et de la compagne dans le cadre.
+    split: Cell<Option<(TabId, FrameRect, FrameRect)>>,
     /// Navigation privée : pages InPrivate, bloqueur de publicité seul, pas de mots de passe.
     private: bool,
     /// La protection stricte contre le pistage, demandée dans les réglages.
@@ -463,6 +470,7 @@ fn run(
         size: Cell::new((0, 0)),
         shown: Cell::new(None),
         overlay: Cell::new(None),
+        split: Cell::new(None),
         private,
         strict_tracking: Cell::new(false),
     });
@@ -673,7 +681,15 @@ impl State {
     /// Recharge la page montrée si son processus est mort. Les pages cachées
     /// attendent qu'on les regarde.
     fn recover(&self) {
+        let companion = self.pair().map(|(id, ..)| id);
+        if let Some(id) = companion {
+            self.recover_page(id);
+        }
         let Some(id) = self.overlay.get().map(|(page, ..)| page).or(self.shown.get()) else { return };
+        self.recover_page(id);
+    }
+
+    fn recover_page(&self, id: TabId) {
         if !self.crashed.borrow().contains(&id) {
             return;
         }
@@ -759,7 +775,7 @@ impl State {
                 self.recover();
             }
             Cmd::Sleep { id } => {
-                if self.shown.get() != Some(id) {
+                if self.shown.get() != Some(id) && self.pair().map(|(other, ..)| other) != Some(id) {
                     self.with(id, |tab| unsafe {
                         let mut playing = BOOL(0);
                         if let Ok(webview) = tab.webview.cast::<ICoreWebView2_8>() {
@@ -782,6 +798,12 @@ impl State {
                 self.frame.set_only(page.map(|(_, rect, radius)| [rect.x, rect.y, rect.width, rect.height, radius]));
                 self.apply();
                 self.set_memory_levels();
+            }
+            Cmd::Split { pages } => {
+                self.split.set(pages);
+                self.apply();
+                self.set_memory_levels();
+                self.recover();
             }
             Cmd::Snapshot { id } => self.snapshot(id),
             Cmd::Close { id } => {
@@ -1378,8 +1400,9 @@ impl State {
     fn set_memory_levels(&self) {
         let shown = self.shown.get();
         let floating = self.overlay.get().map(|(page, ..)| page);
+        let companion = self.pair().map(|(id, ..)| id);
         for (id, tab) in self.tabs.borrow().iter() {
-            let level = if shown == Some(*id) || floating == Some(*id) {
+            let level = if shown == Some(*id) || floating == Some(*id) || companion == Some(*id) {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
             } else {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
@@ -1400,20 +1423,38 @@ impl State {
         }
     }
 
+    /// La page compagne et les rectangles de la paire, si deux pages sont
+    /// montrées ensemble (la page montrée doit exister et différer d'elle).
+    fn pair(&self) -> Option<(TabId, FrameRect, FrameRect)> {
+        let pair = self.split.get()?;
+        let shown = self.shown.get()?;
+        (shown != pair.0).then_some(pair)
+    }
+
     /// Met chaque page à la bonne taille, montre la bonne, cache les autres.
     fn apply(&self) {
         let (width, height) = self.size.get();
         let attached = self.attached.get();
         let shown = self.shown.get();
         let overlay = self.overlay.get();
+        let pair = self.pair();
+        let rect_of = |rect: FrameRect| RECT { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height };
+        self.frame.set_shapes(pair.map(|(_, a, b)| {
+            [[a.x, a.y, a.width, a.height], [b.x, b.y, b.width, b.height]]
+        }));
         for (id, tab) in self.tabs.borrow().iter() {
+            // La page compagne reste montrée, même sous un aperçu flottant.
             // Avec un aperçu flottant, lui seul est montré, dans son rectangle.
             let (visible, bounds) = match overlay {
+                _ if pair.is_some_and(|(other, ..)| other == *id) => (attached, rect_of(pair.unwrap().2)),
                 Some((page, rect, _)) => (
                     attached && page == *id,
                     RECT { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height },
                 ),
-                None => (attached && shown == Some(*id), RECT { left: 0, top: 0, right: width, bottom: height }),
+                None => match pair {
+                    Some((_, rect, _)) => (attached && shown == Some(*id), rect_of(rect)),
+                    None => (attached && shown == Some(*id), RECT { left: 0, top: 0, right: width, bottom: height }),
+                },
             };
             unsafe {
                 if visible {
@@ -2090,7 +2131,7 @@ impl State {
         let state = self.clone();
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                state.emit(Event::PageFocused);
+                state.emit(Event::PageFocused { id });
                 Ok(())
             })),
             &mut token,

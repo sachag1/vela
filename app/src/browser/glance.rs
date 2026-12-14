@@ -317,7 +317,8 @@ impl Browser {
 
     fn glance_open(&mut self, source: TabId, url: String, at: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) {
         // Seulement depuis la page qu'on regarde, et quand elle se voit.
-        let usable = self.active == Some(source) && self.shown == Some(source) && self.page_fullscreen.is_none();
+        // (pas à côté d'une autre page : le lien s'ouvre alors derrière)
+        let usable = self.active == Some(source) && self.shown == Some(source) && self.page_fullscreen.is_none() && self.split_companion().is_none();
         let Some(space) = self.tab(source).filter(|_| usable).map(|tab| tab.space.clone()) else {
             return self.open_background(url, cx);
         };

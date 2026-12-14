@@ -97,6 +97,12 @@ pub struct Session {
     pub sidebar_docked: bool,
     #[serde(default)]
     pub folders: Vec<SavedFolder>,
+    /// Les deux onglets affichés côte à côte, et la part de celui de gauche
+    /// (0 : la moitié). Gardés ici seulement : ni synchronisés, ni en privé.
+    #[serde(default)]
+    pub split: Option<[u64; 2]>,
+    #[serde(default)]
+    pub split_ratio: f32,
 }
 
 impl Session {

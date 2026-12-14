@@ -13,7 +13,7 @@ use windows::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
         Graphics::Gdi::{
             CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
-            SetWindowRgn, RGN_AND, RGN_DIFF,
+            SetWindowRgn, RGN_AND, RGN_DIFF, RGN_OR,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
@@ -58,6 +58,10 @@ pub struct PageFrame {
     ///
     /// [`set_only`]: PageFrame::set_only
     only: Cell<Option<Cutout>>,
+    /// Les rectangles `[x, y, largeur, hauteur]` des pages montrées côte à
+    /// côte : le cadre ne montre qu'eux, l'écart entre les deux laisse voir
+    /// l'interface.
+    shapes: Cell<Option<[[i32; 4]; 2]>>,
     visible: Cell<bool>,
 }
 
@@ -116,6 +120,7 @@ impl PageFrame {
             last: Cell::new(None),
             clip: Cell::new(None),
             only: Cell::new(None),
+            shapes: Cell::new(None),
             visible: Cell::new(false),
         }
     }
@@ -226,12 +231,27 @@ impl PageFrame {
         }
     }
 
+    /// Ne montre du cadre que ces deux rectangles (deux pages côte à côte).
+    /// `None` revient au cadre entier.
+    pub fn set_shapes(&self, shapes: Option<[[i32; 4]; 2]>) {
+        if self.shapes.replace(shapes) != shapes {
+            self.apply_region();
+        }
+    }
+
     fn apply_region(&self) {
         let (left, top, cutout) = self.clip.get().unwrap_or((0, 0, None));
         let (width, height) = self.size();
         unsafe {
             if let Some([x, y, w, h, radius]) = self.only.get() {
                 let region = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, radius * 2, radius * 2);
+                // L'autre page d'une paire reste visible sous l'aperçu.
+                if let Some([_, side]) = self.shapes.get() {
+                    let [sx, sy, sw, sh] = side;
+                    let other = CreateRectRgn(sx, sy, sx + sw, sy + sh);
+                    CombineRgn(Some(region), Some(region), Some(other), RGN_OR);
+                    let _ = DeleteObject(other.into());
+                }
                 // La barre latérale et le bandeau du haut passent toujours devant.
                 if left > 0 || top > 0 {
                     let rest = CreateRectRgn(left.max(0), top.max(0), width, height);
@@ -241,11 +261,21 @@ impl PageFrame {
                 SetWindowRgn(self.hwnd, Some(region), true);
                 return;
             }
-            if left <= 0 && top <= 0 && cutout.is_none() {
+            if left <= 0 && top <= 0 && cutout.is_none() && self.shapes.get().is_none() {
                 SetWindowRgn(self.hwnd, None, true);
                 return;
             }
             let region = CreateRectRgn(left.max(0), top.max(0), width, height);
+            if let Some(shapes) = self.shapes.get() {
+                // Seulement les deux pages : l'écart entre elles est découpé.
+                let [[ax, ay, aw, ah], [bx, by, bw, bh]] = shapes;
+                let pages = CreateRectRgn(ax, ay, ax + aw, ay + ah);
+                let second = CreateRectRgn(bx, by, bx + bw, by + bh);
+                CombineRgn(Some(pages), Some(pages), Some(second), RGN_OR);
+                CombineRgn(Some(region), Some(region), Some(pages), RGN_AND);
+                let _ = DeleteObject(pages.into());
+                let _ = DeleteObject(second.into());
+            }
             if let Some([x, y, w, h, radius]) = cutout {
                 let hole = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, radius * 2, radius * 2);
                 CombineRgn(Some(region), Some(region), Some(hole), RGN_DIFF);

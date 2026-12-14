@@ -48,10 +48,13 @@ pub(super) fn counter_text(active: i32, total: i32, typed: bool) -> String {
 }
 
 impl Browser {
-    pub(super) fn find_bounds(view: Size<Pixels>) -> Bounds<Pixels> {
-        let width = BAR_WIDTH.min(f32::from(view.width) - 24.0);
+    /// `span` : les bords gauche et droit de la page active, quand deux pages
+    /// sont côte à côte (sinon, toute la fenêtre).
+    pub(super) fn find_bounds(view: Size<Pixels>, span: Option<(f32, f32)>) -> Bounds<Pixels> {
+        let (from, to) = span.unwrap_or((0.0, f32::from(view.width)));
+        let width = BAR_WIDTH.min(to - from - 24.0);
         Bounds::new(
-            point(px((f32::from(view.width) - width - 18.0).round()), px(TOP_HEIGHT + 8.0)),
+            point(px((to - width - 18.0).round()), px(TOP_HEIGHT + 8.0)),
             size(px(width), px(BAR_HEIGHT)),
         )
     }
