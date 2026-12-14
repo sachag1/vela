@@ -11,6 +11,7 @@ mod account_view;
 mod downloads_view;
 mod devices_view;
 mod find_bar;
+mod zoom_view;
 mod history_panel;
 mod history_view;
 mod open_view;
@@ -437,6 +438,8 @@ pub struct Browser {
     history_panel: history_panel::HistoryPanel,
     /// La recherche dans la page (Ctrl+F).
     find: find_bar::FindState,
+    /// Le zoom de chaque site et de chaque page.
+    zoom: crate::zoom::Zoom,
     /// La synchronisation en direct entre les appareils du compte.
     live: devices_view::LiveState,
     /// Ce qui est partagé avec le compte en dehors des espaces : onglets
@@ -710,6 +713,7 @@ impl Browser {
             downloads,
             history_panel,
             find,
+            zoom: crate::zoom::Zoom::load(!private),
             panel: None,
             whats_new: None,
             whats_new_pending,
@@ -1707,6 +1711,9 @@ impl Browser {
             Command::Find => self.open_find(window, cx),
             Command::FindNext => self.find_step(true, window, cx),
             Command::FindPrevious => self.find_step(false, window, cx),
+            Command::ZoomIn => self.zoom_by(Some(true), cx),
+            Command::ZoomOut => self.zoom_by(Some(false), cx),
+            Command::ZoomReset => self.zoom_by(None, cx),
             Command::Settings => {
                 self.bar = None;
                 self.whats_new = None;
@@ -1783,6 +1790,8 @@ impl Browser {
                         self.dirty = true;
                     }
                 }
+                // (même une adresse déjà connue : une page qu'on vient d'ouvrir prend le zoom de son site)
+                self.zoom_navigated(id, cx);
             }
             Event::Loading { id, loading } => {
                 if let Some(tab) = self.tab_mut(id) {
@@ -1848,6 +1857,7 @@ impl Browser {
             }
             Event::Command(command) => self.run(command, window, cx),
             Event::Found { id, active, total } => self.find_found(id, active, total, cx),
+            Event::Zoom { id, factor } => self.zoom_reported(id, factor, cx),
             Event::PageFocused => {
                 // Un clic dans la page referme la barre de commande.
                 if self.bar.is_some() {
@@ -2190,6 +2200,7 @@ impl Browser {
                 | "download-cancel" | "download-retry" | "download-remove" => {
                     self.downloads_dev_action(name, argument, window, cx)
                 }
+                "zoom-in" | "zoom-out" | "zoom-reset" => self.zoom_dev_action(name, window, cx),
                 "find" | "find-next" | "find-prev" | "find-close" => self.find_dev_action(name, argument, window, cx),
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)

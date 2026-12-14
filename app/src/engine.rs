@@ -38,7 +38,7 @@ use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
     CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler, FindActiveMatchIndexChangedEventHandler,
-    FindMatchCountChangedEventHandler, FindStartCompletedHandler, FrameCreatedEventHandler,
+    FindMatchCountChangedEventHandler, FindStartCompletedHandler, ZoomFactorChangedEventHandler, FrameCreatedEventHandler,
     FrameWebMessageReceivedEventHandler, ProcessFailedEventHandler,
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
@@ -164,6 +164,8 @@ pub enum Cmd {
     Find { id: TabId, text: String, step: i8 },
     /// Termine la recherche dans la page (retire la mise en évidence).
     FindStop { id: TabId },
+    /// Règle le zoom d'une page (1.0 = 100 %).
+    Zoom { id: TabId, factor: f64 },
     /// Appuie sur un bouton du lecteur de la page (`toggle`, `next`, `previous`).
     Media { id: TabId, action: &'static str },
     /// Remet la page où un autre appareil en était : la part déjà défilée
@@ -254,6 +256,8 @@ pub enum Event {
     /// (à partir de 1, 0 s'il n'y en a pas) et leur nombre ; `total` négatif :
     /// le moteur ne sait pas chercher.
     Found { id: TabId, active: i32, total: i32 },
+    /// Le zoom de la page a changé (par nous, ou par la molette).
+    Zoom { id: TabId, factor: f64 },
     /// Le moteur est mort et redémarre : plus aucune page n'existe, celles
     /// qu'on regarde sont à redemander.
     Lost,
@@ -901,6 +905,13 @@ impl State {
                     let _ = find.Stop();
                 }
             }),
+            Cmd::Zoom { id, factor } => {
+                if let Some(tab) = self.tabs.borrow().get(&id) {
+                    unsafe {
+                        let _ = tab.controller.SetZoomFactor(factor.clamp(0.25, 5.0));
+                    }
+                }
+            }
             Cmd::ClearData => {
                 let profile = self
                     .extensions
@@ -1900,6 +1911,21 @@ impl State {
                 {
                     unsafe { args.SetHandled(true)? };
                     state.emit(Event::Command(command));
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // Le zoom : changé par nous ou par Ctrl+molette dans la page.
+        let state = self.clone();
+        controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                let mut factor = 1.0f64;
+                if let Some(controller) = controller {
+                    if unsafe { controller.ZoomFactor(&mut factor) }.is_ok() {
+                        state.emit(Event::Zoom { id, factor });
+                    }
                 }
                 Ok(())
             })),

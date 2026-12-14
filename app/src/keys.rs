@@ -43,6 +43,9 @@ pub enum Command {
     Find,
     FindNext,
     FindPrevious,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -82,6 +85,9 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, false, false, "f") => Find,
         (false, false, false, "f3") => FindNext,
         (false, true, false, "f3") => FindPrevious,
+        (true, _, false, "=" | "+") => ZoomIn,
+        (true, false, false, "-") => ZoomOut,
+        (true, false, false, "0") => ZoomReset,
         _ => return None,
     })
 }
@@ -112,11 +118,16 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x54 => "t",
         0x57 => "w",
         0x72 => "f3",
+        0x60 => "0",
+        0x6B => "+",
+        0x6D => "-",
         0x73 => "f4",
         0x74 => "f5",
         0x75 => "f6",
         0x7A => "f11",
+        0xBB => "=",
         0xBC => ",",
+        0xBD => "-",
         0xDB => "[",
         0xDD => "]",
         _ => return None,
@@ -147,6 +158,9 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Downloads, "Téléchargements", "Downloads", "Ctrl+J"),
     (Command::History, "Historique", "History", "Ctrl+H"),
     (Command::Find, "Rechercher dans la page", "Find in Page", "Ctrl+F"),
+    (Command::ZoomIn, "Zoom avant", "Zoom In", "Ctrl++"),
+    (Command::ZoomOut, "Zoom arrière", "Zoom Out", "Ctrl+-"),
+    (Command::ZoomReset, "Zoom à 100 %", "Actual Size", "Ctrl+0"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 
@@ -168,6 +182,19 @@ mod tests {
         assert_eq!(key_name(0x46).and_then(|name| command_for(true, false, false, name)), Some(Command::Find));
         assert_eq!(key_name(0x72).and_then(|name| command_for(false, false, false, name)), Some(Command::FindNext));
         assert_eq!(key_name(0x72).and_then(|name| command_for(false, true, false, name)), Some(Command::FindPrevious));
+    }
+
+    #[test]
+    fn zoom_shortcuts_from_both_paths() {
+        let page = |vk: u32, shift: bool| key_name(vk).and_then(|name| command_for(true, shift, false, name));
+        assert_eq!(page(0xBB, false), Some(Command::ZoomIn));
+        assert_eq!(page(0xBB, true), Some(Command::ZoomIn));
+        assert_eq!(page(0x6B, false), Some(Command::ZoomIn));
+        assert_eq!(page(0xBD, false), Some(Command::ZoomOut));
+        assert_eq!(page(0x6D, false), Some(Command::ZoomOut));
+        assert_eq!(page(0x30, false), Some(Command::ZoomReset));
+        assert_eq!(page(0x60, false), Some(Command::ZoomReset));
+        assert_eq!(command_for(true, false, false, "+"), Some(Command::ZoomIn));
     }
 
     #[test]

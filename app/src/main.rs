@@ -25,6 +25,7 @@ mod sync;
 mod text_input;
 mod update;
 mod whats_new;
+mod zoom;
 
 use std::{path::PathBuf, rc::Rc};
 
