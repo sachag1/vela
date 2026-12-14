@@ -11,6 +11,7 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 | File or folder | What it is |
 |---|---|
 | `session.json` | Your spaces, tabs, folders and the names you gave them |
+| `favorites.json` | The folders of your bookmarks, and which bookmark is in which |
 | `closed-tabs.json` | Tabs you closed recently, so that you can reopen them |
 | `downloads.json` | Your downloads list |
 | `zoom.tsv` | The zoom you chose, site by site |
@@ -84,7 +85,8 @@ you change them. You never have to: Vela works the same without it.
 - your history: the address, title, number of visits and date of last visit of
   the 5000 most recent pages, sent every 30 seconds or so. "Clear history"
   clears it on the service too;
-- your bookmarks (address and title);
+- your bookmarks (address and title) and their folders (name, colour, icon,
+  space and order);
 - the Chrome Web Store extensions you installed (their identifier and name),
   never their files or their data;
 - for each computer signed in to the account: the name you see in Settings ›

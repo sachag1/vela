@@ -14,6 +14,7 @@
 //! - `service` : les demandes au service ;
 //! - `realtime` : le canal des signaux.
 
+pub mod folders;
 pub mod lists;
 pub mod model;
 pub mod open;
@@ -692,7 +693,7 @@ impl Worker {
         self.set_status(Status::Live);
         self.emit(Event::Shared(String::new()));
         // Les documents et l'historique aussi : ce qui a changé hors ligne.
-        for kind in ["open", "bookmarks", "extensions", "settings"] {
+        for kind in ["open", "bookmarks", "extensions", "settings", "folders"] {
             self.emit(Event::DocChanged(kind.to_string()));
         }
         self.emit(Event::HistoryChanged);

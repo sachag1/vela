@@ -139,30 +139,7 @@ impl Browser {
 
     /// La page de cet onglet est-elle un favori ?
     pub(super) fn tab_is_bookmark(&self, id: super::TabId) -> bool {
-        self.tab(id).is_some_and(|tab| self.history.is_bookmark(&tab.url))
-    }
-
-    /// Met ou retire la page de cet onglet des favoris. Seules les pages du
-    /// web (http, https) en sont : rien pour une page interne.
-    pub(super) fn toggle_bookmark_tab(&mut self, id: super::TabId, cx: &mut Context<Self>) {
-        if self.private {
-            self.say(t("Favoris indisponibles en navigation privée", "Bookmarks are not available in a private window"));
-            return;
-        }
-        let Some((url, title)) = self.tab(id).map(|tab| (tab.url.clone(), tab.title.clone())) else { return };
-        if !store::is_web_address(&url, false) {
-            self.say(t("Cette page ne peut pas être mise en favori", "This page can't be bookmarked"));
-            return;
-        }
-        let name = if title.trim().is_empty() { store::display_host(&url).to_string() } else { title };
-        if self.history.is_bookmark(&url) {
-            self.bookmark_set(&url, "", false);
-            self.say(t("Retiré des favoris", "Removed from bookmarks"));
-        } else {
-            self.bookmark_set(&url, &name, true);
-            self.say(t("Ajouté aux favoris", "Added to bookmarks"));
-        }
-        cx.notify();
+        self.tab(id).is_some_and(|tab| tab.is_mark() || self.history.is_bookmark(&tab.url))
     }
 
     // ---------- la liste ----------
@@ -257,13 +234,20 @@ impl Browser {
             self.open_background(url, cx);
         } else {
             self.close_bookmarks_panel(cx);
-            self.open(url, window, cx);
+            // Un favori est un onglet de la barre : c'est lui qui s'ouvre.
+            match self.tabs.iter().find(|tab| tab.is_mark() && tab.home == url).map(|tab| tab.id) {
+                Some(id) => self.select(id, window, cx),
+                None => {
+                    self.open(url, window, cx);
+                }
+            }
         }
         cx.notify();
     }
 
     fn bookmarks_remove(&mut self, url: &str, cx: &mut Context<Self>) {
         self.bookmark_set(url, "", false);
+        self.favorites_reconcile(cx);
         self.bookmarks_panel.clicked = Some(Instant::now());
         cx.notify();
     }
@@ -284,6 +268,12 @@ impl Browser {
         if let Some(url) = self.bookmarks_panel.renaming.take() {
             self.history.rename_bookmark(&url, &typed);
             self.history.save_if_dirty();
+            if !typed.trim().is_empty() {
+                for tab in self.tabs.iter_mut().filter(|tab| tab.is_mark() && tab.home == url) {
+                    tab.name = typed.trim().to_string();
+                }
+                self.save();
+            }
         }
         let search = self.bookmarks_panel.search.clone();
         self.focus_field(&search, window, cx);

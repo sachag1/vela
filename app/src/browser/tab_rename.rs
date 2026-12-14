@@ -68,6 +68,10 @@ impl Browser {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             // (un nom identique au titre de la page ne sert à rien : on le laisse suivre la page)
             tab.name = if name == tab.title { String::new() } else { name };
+            if tab.is_mark() {
+                self.history.rename_bookmark(&tab.home, tab.label());
+                self.history.save_if_dirty();
+            }
         }
         self.save();
         self.keyboard_to_page();

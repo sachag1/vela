@@ -213,7 +213,7 @@ def stored_urls():
 def select_url(instance, url):
     """Select the tab showing `url` (the sidebar lists pinned tabs, then the others)."""
     tabs = instance.snap()["tabs"]
-    shown = [tab for tab in tabs if tab["pinned"]] + [tab for tab in tabs if not tab["pinned"]]
+    shown = [tab for tab in tabs if tab["pinned"] and tab["uid"]] + [tab for tab in tabs if not tab["pinned"]]
     instance.act(f"select:{[tab['url'] for tab in shown].index(url)}")
 
 
@@ -410,7 +410,7 @@ try:
 
     def drag(instance, url, to):
         s = instance.snap()
-        visible = [tab["url"] for tab in s["tabs"] if tab["pinned"]] + order(s)
+        visible = [tab["url"] for tab in s["tabs"] if tab["pinned"] and tab["uid"]] + order(s)
         instance.act(f"drag:{visible.index(url)}:{to}")
 
     last_one = order(a.snap())[-1]

@@ -43,7 +43,7 @@ pub fn open(cx: &mut App) {
         let hwnd = prepare_window(window);
         engine.send(Cmd::Attach { parent: hwnd });
         let engine = Rc::new(engine);
-        let browser = cx.new(|cx| Browser::new(engine, events, urls, session, hwnd, true, window, cx));
+        let browser = cx.new(|cx| Browser::new(engine, events, urls, session, Default::default(), hwnd, true, window, cx));
         window.focus(&browser.focus_handle(cx));
         browser.update(cx, |browser, cx| browser.run(Command::NewTab, window, cx));
         browser

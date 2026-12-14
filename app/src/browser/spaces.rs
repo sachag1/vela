@@ -6,11 +6,15 @@ use std::time::{Duration, Instant};
 
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, ClickEvent, Context, SharedString, Window};
 
-use super::{Browser, Cmd, Kind, Tab, TabId, Tip, ICONS, SIDEBAR_WIDTH};
+use super::{
+    folders::{glyph, label},
+    Browser, Cmd, Kind, Tab, TabId, Tip, ICONS, SIDEBAR_WIDTH,
+};
 use crate::{
     dev::t,
     settings::{space_color, th, tint, SPACE_COLORS},
     store::{self, SavedSpace},
+    sync::folders::OTHERS,
 };
 
 /// Les glyphes qu'on peut donner à un espace (Segoe Fluent Icons). Les
@@ -67,9 +71,10 @@ pub(super) fn neighbour(index: usize, count: usize) -> Option<usize> {
     }
 }
 
-/// Les onglets qui appartiennent à un espace (les Essentials sont à tous).
+/// Les onglets qui appartiennent à un espace (les Essentials sont à tous, et
+/// les favoris survivent à leur espace).
 fn members(tabs: &[Tab], space: &str) -> Vec<TabId> {
-    tabs.iter().filter(|tab| tab.kind != Kind::Essential && tab.space == space).map(|tab| tab.id).collect()
+    tabs.iter().filter(|tab| tab.kind != Kind::Essential && !tab.is_mark() && tab.space == space).map(|tab| tab.id).collect()
 }
 
 impl Browser {
@@ -101,14 +106,18 @@ impl Browser {
         cx.notify();
     }
 
+    /// Donne une icône à un espace ou à un dossier : le sélecteur sert aux deux.
     pub(super) fn set_space_icon(&mut self, id: &str, glyph: String) {
+        self.set_folder_look(id, None, Some(&glyph));
         if let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) {
             space.icon = glyph;
             self.save();
         }
     }
 
+    /// Pareil pour la couleur.
     pub(super) fn set_space_color(&mut self, id: &str, color: &str) {
+        self.set_folder_look(id, Some(color), None);
         if let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) {
             space.color = color.to_string();
             self.save();
@@ -193,7 +202,14 @@ impl Browser {
                     }
                     self.close(tab, window, cx);
                 }
-                self.folders.retain(|folder| folder.space != id);
+                // Les favoris ne se ferment pas : leurs dossiers passent à côté.
+                self.folders.retain(|folder| folder.space != id || folder.kind == Kind::Pinned);
+                for folder in self.folders.iter_mut().filter(|folder| folder.space == id) {
+                    folder.space = target.clone();
+                }
+                for tab in self.tabs.iter_mut().filter(|tab| tab.is_mark() && tab.space == id) {
+                    tab.space = target.clone();
+                }
             }
         }
         let current = if shown { target } else { self.space_id() };
@@ -222,9 +238,8 @@ impl Browser {
     }
 
     pub(super) fn open_picker(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.spaces.iter().find(|space| space.id == id).map(|space| space.name.clone()) else {
-            return;
-        };
+        let space = self.spaces.iter().find(|space| space.id == id).map(|space| space.name.clone());
+        let Some(name) = space.or_else(|| self.folder(&id).map(label)) else { return };
         self.bar = None;
         self.picker = Some(id);
         self.picker_confirm = false;
@@ -252,6 +267,8 @@ impl Browser {
             if self.spaces[index].name.trim().is_empty() {
                 self.spaces[index].name = format!("{} {}", t("Espace", "Space"), index + 1);
             }
+        } else if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id && folder.name.trim().is_empty()) {
+            folder.name = if folder.id == OTHERS { String::new() } else { t("Nouveau dossier", "New folder").to_string() };
         }
         self.save();
         if self.bar.is_none() {
@@ -263,12 +280,15 @@ impl Browser {
         cx.notify();
     }
 
-    /// Le sélecteur de l'espace choisi : son nom, sa couleur, son icône, son
+    /// Le sélecteur de l'espace (ou du dossier) choisi : son nom, sa couleur, son icône, son
     /// rang, et de quoi le supprimer.
     pub(super) fn picker_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.picker.clone()?;
-        let index = self.spaces.iter().position(|space| space.id == id)?;
-        let space = &self.spaces[index];
+        let index = self.spaces.iter().position(|space| space.id == id);
+        let (current, chosen) = match index {
+            Some(index) => (self.spaces[index].color.clone(), self.space_icon(index).to_string()),
+            None => self.folder(&id).map(|folder| (folder.color.clone(), glyph(folder)))?,
+        };
         let panel = div()
             .id("space-picker")
             .flex_none()
@@ -288,7 +308,7 @@ impl Browser {
                     this.close_picker(window, cx);
                 }
             }));
-        if self.picker_confirm {
+        if let Some(index) = index.filter(|_| self.picker_confirm) {
             return Some(self.delete_question(panel, &id, index, cx).into_any_element());
         }
 
@@ -296,9 +316,9 @@ impl Browser {
         let mut colors = div().flex().items_center().justify_between();
         let choices = std::iter::once(("", "Sans couleur", "No color", th().hover))
             .chain(SPACE_COLORS.iter().map(|color| (color.id, color.french, color.english, color.rgb << 8 | 0xff)));
-        let plain = space_color(&space.color).is_none();
+        let plain = space_color(&current).is_none();
         for (rank, (color, french, english, fill)) in choices.enumerate() {
-            let selected = if color.is_empty() { plain } else { space.color == color };
+            let selected = if color.is_empty() { plain } else { current == color };
             let tip = SharedString::from(t(french, english));
             let id = id.clone();
             colors = colors.child(
@@ -329,10 +349,11 @@ impl Browser {
             );
         }
 
-        let chosen = self.space_icon(index).to_string();
+        // Un dossier peut garder l'icône d'un dossier.
+        let folder = index.is_none().then_some("\u{E8B7}");
         let mut grid = div().flex().flex_wrap().gap(px(3.));
-        for (rank, glyph) in SPACE_ICONS.iter().enumerate() {
-            let selected = chosen == *glyph;
+        for (rank, glyph) in folder.into_iter().chain(SPACE_ICONS.iter().copied()).enumerate() {
+            let selected = chosen == glyph;
             let id = id.clone();
             grid = grid.child(
                 div()
@@ -352,13 +373,13 @@ impl Browser {
                         this.set_space_icon(&id, glyph.to_string());
                         cx.notify();
                     }))
-                    .child(*glyph),
+                    .child(glyph),
             );
         }
 
         // Seul, un espace ne se range pas et ne se supprime pas.
         let count = self.spaces.len();
-        let actions = (count > 1).then(|| {
+        let actions = index.filter(|_| count > 1).map(|index| {
             let back = self.picker_arrow(&id, -1, index > 0, cx);
             let forward = self.picker_arrow(&id, 1, index + 1 < count, cx);
             let id = id.clone();

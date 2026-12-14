@@ -4,7 +4,7 @@
 
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, MouseButton, Point, Pixels, Window};
 
-use super::{Browser, MenuAction, MenuRow, ICONS, MENU_ROW};
+use super::{Browser, MenuAction, MenuMode, MenuRow, ICONS, MENU_ROW};
 use crate::{dev::t, engine::Cmd, zoom};
 
 impl Browser {
@@ -13,7 +13,7 @@ impl Browser {
         let Some(tab) = self.active else { return };
         self.open_tab_menu(tab, at, window, cx);
         if let Some(menu) = &mut self.tab_menu {
-            menu.page = true;
+            menu.mode = MenuMode::Page;
         }
     }
 

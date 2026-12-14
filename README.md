@@ -60,8 +60,10 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
 - **Downloads** (`Ctrl+J`): Vela's own panel instead of the engine's flyout,
   with progress, speed, pause, cancel, retry and search; a ring in the sidebar
   while a file is coming in.
-- **History** (`Ctrl+H`) and **bookmarks** (`Ctrl+Shift+O`): searchable panels
-  over the page, and a star next to the address to keep it.
+- **Bookmarks in the sidebar**: the star next to the address puts a page in a
+  folder of the sidebar, with the name, colour and icon you give it.
+  `Ctrl+Shift+O` searches through all of them.
+- **History** (`Ctrl+H`): a searchable panel over the page.
 - **Side by side** (`Ctrl+Shift+E`): two tabs in one window, with a divider you
   can drag. The pair survives a restart.
 - **Folders and tab names**: right-click a tab to put it in a folder,
@@ -73,7 +75,8 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   ad blocking level, clearing history and site data.
 - **Keyboard first**: Orbit's shortcuts, with `Cmd` becoming `Ctrl`.
 - **Import from your current browser**, from Settings: history and bookmarks
-  from Chrome, Edge, Brave and Vivaldi; tabs too from Firefox; and spaces,
+  from Chrome, Edge, Brave and Vivaldi, bookmark folders included; tabs too
+  from Firefox; and spaces,
   Essentials, pinned tabs and icons from Zen. Passwords are never read.
 - **Sleeping tabs**: a tab you have not looked at for ten minutes pauses and
   gives its memory back, and resumes when you return. Tabs playing sound stay
@@ -83,7 +86,8 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   page where you confirm. Links from other apps then open in the Vela window
   you already have.
 - **An optional account** that keeps your computers in step as you go: spaces,
-  pinned tabs, open tabs, history, bookmarks, extensions and settings are the
+  pinned tabs, open tabs, history, bookmarks and their folders, extensions and
+  settings are the
   same everywhere within a second or two. The tabs open on your other devices
   also show in Settings › Devices and in the command bar, and reopening one
   brings you back to the same place in the page, and in the video when the
@@ -197,7 +201,8 @@ also need CMake and Ninja, and download CEF (about 600 MB).
   [PRIVACY.md](PRIVACY.md)).
 - No extension toolbar: extensions are managed from Settings › Extensions, and
   their window opens in a tab ("Open"). Manifest V2 extensions do not load.
-- Folders and tab names stay on the computer where you made them.
+- Bookmark folders sync; folders of ordinary tabs and the names you give tabs
+  stay on the computer where you made them.
 - Saved passwords cannot be listed or imported (a WebView2 limit).
 - The glass refracts Vela's own backdrop, not the web page behind it.
 - gpui takes about half a second to start; going lower means patching gpui.

@@ -1,22 +1,42 @@
 //! Dossiers d'onglets : un seul niveau, dans un espace, pour des onglets
 //! épinglés ou ordinaires. L'appartenance est portée par l'onglet (`folder`),
-//! les dossiers eux-mêmes par `Browser::folders`. Tout reste local : la synchro
-//! des onglets n'en sait rien, un onglet reçu ou déplacé par elle arrive hors
+//! les dossiers eux-mêmes par `Browser::folders`. Un onglet épinglé dans un
+//! dossier est un favori (voir `favorites.rs`, qui range et synchronise ces
+//! dossiers-là). Ceux des onglets ordinaires restent locaux : la synchro des
+//! onglets n'en sait rien, un onglet reçu ou déplacé par elle arrive hors
 //! dossier. Rien ici ne retire un onglet sans qu'on l'ait demandé : `normalize`
 //! ne fait que défaire des appartenances devenues fausses.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, SharedString, Window};
 
-use super::{Browser, DraggedTab, DropTarget, Kind, Tab, TabId, ICONS};
-use crate::{dev::t, settings::th, store::SavedFolder};
+use super::{favorites, Browser, DraggedTab, DropTarget, Kind, Tab, TabId, ICONS};
+use crate::{dev::t, settings::{space_color, th}, store::SavedFolder, sync::folders::OTHERS};
 
 /// Un dossier qu'on fait glisser.
 #[derive(Clone)]
 pub(super) struct DraggedFolder {
     pub(super) id: String,
     pub(super) name: SharedString,
+    icon: SharedString,
+    color: Option<u32>,
+}
+
+/// Le nom à montrer : « Autres favoris » n'en a pas tant qu'on ne lui en donne pas.
+pub(super) fn label(folder: &SavedFolder) -> String {
+    if folder.name.is_empty() && folder.id == OTHERS {
+        return t("Autres favoris", "Other bookmarks").to_string();
+    }
+    folder.name.clone()
+}
+
+pub(super) fn glyph(folder: &SavedFolder) -> String {
+    match folder.icon.as_str() {
+        "" if folder.id == OTHERS => "\u{E734}".to_string(),
+        "" => "\u{E8B7}".to_string(),
+        icon => icon.to_string(),
+    }
 }
 
 impl gpui::Render for DraggedFolder {
@@ -35,58 +55,69 @@ impl gpui::Render for DraggedFolder {
             .opacity(0.9)
             .text_size(px(13.))
             .text_color(rgb(th().text))
-            .child(div().font_family(ICONS).text_size(px(12.)).child("\u{E8B7}"))
+            .child(div().font_family(ICONS).text_size(px(12.)).text_color(rgb(self.color.unwrap_or(th().text))).child(self.icon.clone()))
             .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(self.name.clone()))
     }
 }
 
 /// Remet les dossiers d'aplomb sans jamais retirer un onglet : une appartenance
 /// à un dossier absent, d'un autre espace ou d'un autre type est défaite ; un
-/// dossier vide disparaît. L'ordre des onglets n'est pas touché : il est partagé
+/// dossier vide disparaît, sauf s'il range des favoris. L'ordre des onglets n'est pas touché : il est partagé
 /// avec le compte, et deux ordinateurs aux dossiers différents se le
 /// renverraient sans fin.
 pub(super) fn normalize(tabs: &mut [Tab], folders: &mut Vec<SavedFolder>) {
     let mut seen = HashSet::new();
     folders.retain(|folder| !folder.id.is_empty() && folder.kind != Kind::Essential && seen.insert(folder.id.clone()));
-    for tab in tabs.iter_mut() {
-        if tab.folder.is_empty() {
-            continue;
-        }
-        let fits = tab.kind != Kind::Essential
-            && folders.iter().any(|folder| folder.id == tab.folder && folder.space == tab.space && folder.kind == tab.kind);
-        if !fits {
-            tab.folder.clear();
+    for tab in tabs.iter_mut().filter(|tab| !tab.folder.is_empty()) {
+        match folders.iter().find(|folder| folder.id == tab.folder && folder.kind == tab.kind) {
+            // Un favori suit son dossier, même dans un autre espace.
+            Some(folder) if folder.kind == Kind::Pinned => {
+                if tab.space != folder.space {
+                    tab.space.clone_from(&folder.space);
+                }
+            }
+            Some(folder) if folder.space == tab.space => {}
+            _ => tab.folder.clear(),
         }
     }
-    folders.retain(|folder| tabs.iter().any(|tab| tab.folder == folder.id));
+    let used: HashSet<String> = tabs.iter().filter(|tab| !tab.folder.is_empty()).map(|tab| tab.folder.clone()).collect();
+    folders.retain(|folder| {
+        let empty = !used.contains(&folder.id);
+        if folder.kind == Kind::Pinned { !favorites::needless(folder, empty) } else { !empty }
+    });
 }
 
 /// Les rangs des onglets dans l'ordre où la barre les montre : les membres d'un
-/// dossier côte à côte, à la place du premier. Chaque rang y est une fois.
-pub(super) fn display_order(tabs: &[Tab]) -> Vec<usize> {
+/// dossier côte à côte, à la place du premier ; les favoris à la fin, dans
+/// l'ordre de leurs dossiers. Chaque rang y est une fois.
+pub(super) fn display_order(tabs: &[Tab], folders: &[SavedFolder]) -> Vec<usize> {
     let mut order = Vec::with_capacity(tabs.len());
     let mut placed = vec![false; tabs.len()];
     for first in 0..tabs.len() {
-        if placed[first] {
+        if placed[first] || tabs[first].is_mark() {
             continue;
         }
         placed[first] = true;
         order.push(first);
         if !tabs[first].folder.is_empty() {
             for other in first + 1..tabs.len() {
-                if !placed[other] && tabs[other].folder == tabs[first].folder {
+                if !placed[other] && !tabs[other].is_mark() && tabs[other].folder == tabs[first].folder {
                     placed[other] = true;
                     order.push(other);
                 }
             }
         }
     }
+    let ranks: HashMap<&str, usize> = folders.iter().enumerate().map(|(rank, folder)| (folder.id.as_str(), rank)).collect();
+    let mut marks: Vec<usize> = (0..tabs.len()).filter(|index| tabs[*index].is_mark()).collect();
+    marks.sort_by_key(|index| ranks.get(tabs[*index].folder.as_str()).copied().unwrap_or(usize::MAX));
+    order.extend(marks);
     order
 }
 
 /// Aligne l'ordre réel sur l'ordre affiché, avant un déplacement fait à la main.
-pub(super) fn regroup(tabs: &mut Vec<Tab>) {
-    let order = display_order(tabs);
+pub(super) fn regroup(tabs: &mut Vec<Tab>, folders: &[SavedFolder]) {
+    let order = display_order(tabs, folders);
     debug_assert_eq!(order.len(), tabs.len());
     if order.iter().enumerate().any(|(rank, index)| rank != *index) {
         let mut slots: Vec<Option<Tab>> = tabs.drain(..).map(Some).collect();
@@ -98,8 +129,23 @@ pub(super) fn regroup(tabs: &mut Vec<Tab>) {
     }
 }
 
+/// `folder` prend la place d'`other`, dans le même espace (rien : la première).
+fn place_folder(folders: &mut Vec<SavedFolder>, folder: &str, other: Option<&str>) -> bool {
+    let Some(from) = folders.iter().position(|item| item.id == folder) else { return false };
+    let space = folders[from].space.clone();
+    let fits = |item: &SavedFolder| item.kind == Kind::Pinned && item.space == space;
+    let to = match other {
+        Some(other) => folders.iter().position(|item| item.id == other && fits(item)),
+        None => folders.iter().position(fits),
+    };
+    let Some(to) = to.filter(|to| *to != from) else { return false };
+    let item = folders.remove(from);
+    folders.insert(to, item);
+    true
+}
+
 impl Browser {
-    fn folder(&self, id: &str) -> Option<&SavedFolder> {
+    pub(super) fn folder(&self, id: &str) -> Option<&SavedFolder> {
         self.folders.iter().find(|folder| folder.id == id)
     }
 
@@ -119,26 +165,51 @@ impl Browser {
             return;
         }
         let (space, kind) = (tab.space.clone(), tab.kind);
+        let folder = self.create_folder(space, kind);
+        if let Some(tab) = self.tab_mut(id) {
+            tab.folder = folder.clone();
+        }
+        self.save();
+        self.start_folder_rename(&folder, window, cx);
+    }
+
+    /// Ajoute un dossier vide (rien n'est enregistré ici).
+    pub(super) fn create_folder(&mut self, space: String, kind: Kind) -> String {
         let mut number = crate::store::now();
-        let folder_id = loop {
-            let candidate = format!("{number:x}{id:x}");
+        let id = loop {
+            let candidate = format!("{number:x}{:x}", self.next_id);
             if self.folder(&candidate).is_none() {
                 break candidate;
             }
             number += 1;
         };
         self.folders.push(SavedFolder {
-            id: folder_id.clone(),
+            id: id.clone(),
             space,
             kind,
             name: t("Nouveau dossier", "New folder").to_string(),
+            color: String::new(),
+            icon: String::new(),
             collapsed: false,
         });
-        if let Some(tab) = self.tab_mut(id) {
-            tab.folder = folder_id.clone();
+        id
+    }
+
+    /// Range un onglet à la fin d'un dossier, même vide.
+    pub(super) fn put_in_folder(&mut self, id: TabId, folder: &str) -> bool {
+        let Some((kind, space)) = self.folder(folder).map(|item| (item.kind, item.space.clone())) else { return false };
+        let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else { return false };
+        let mut tab = self.tabs.remove(from);
+        if tab.kind != kind && (tab.kind == Kind::Normal || kind == Kind::Normal) {
+            tab.home = tab.url.clone();
         }
+        tab.kind = kind;
+        tab.space = space;
+        tab.folder = folder.to_string();
+        let at = self.tabs.iter().rposition(|tab| tab.folder == folder).map_or(self.tabs.len(), |last| last + 1);
+        self.tabs.insert(at, tab);
         self.save();
-        self.start_folder_rename(&folder_id, window, cx);
+        true
     }
 
     /// L'onglet sort de son dossier et se range juste derrière lui.
@@ -160,14 +231,38 @@ impl Browser {
         self.save();
     }
 
-    /// Défait le dossier ; ses onglets restent, à la même place.
+    /// Défait le dossier ; ses onglets restent, à la même place. Ses favoris
+    /// rejoignent « Autres favoris ».
     pub(super) fn dissolve_folder(&mut self, folder: &str) {
+        let Some((kind, space)) = self.folder(folder).map(|item| (item.kind, item.space.clone())) else { return };
+        let mut target = String::new();
+        if kind == Kind::Pinned {
+            if folder == OTHERS {
+                return;
+            }
+            target = OTHERS.to_string();
+            if self.folder(OTHERS).is_none() && self.tabs.iter().any(|tab| tab.folder == folder) {
+                self.folders.push(favorites::others(&space));
+            }
+        }
         for tab in self.tabs.iter_mut().filter(|tab| tab.folder == folder) {
-            tab.folder.clear();
+            tab.folder.clone_from(&target);
         }
         self.folders.retain(|item| item.id != folder);
         self.tab_rename.confirm = None;
         self.save();
+    }
+
+    pub(super) fn set_folder_look(&mut self, folder: &str, color: Option<&str>, icon: Option<&str>) {
+        if let Some(item) = self.folders.iter_mut().find(|item| item.id == folder) {
+            if let Some(color) = color {
+                item.color = color.to_string();
+            }
+            if let Some(icon) = icon {
+                item.icon = icon.to_string();
+            }
+            self.save();
+        }
     }
 
     pub(super) fn toggle_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
@@ -180,12 +275,35 @@ impl Browser {
 
     /// Demande confirmation avant de fermer le dossier et ses onglets.
     pub(super) fn ask_close_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if self.folder_members(folder).is_empty() {
+            self.folders.retain(|item| item.id != folder);
+            self.save();
+            cx.notify();
+            return;
+        }
         self.tab_rename.confirm = Some(folder.to_string());
         cx.notify();
     }
 
     pub(super) fn close_folder(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_rename.confirm = None;
+        if self.folder(folder).is_some_and(|item| item.kind == Kind::Pinned) {
+            // Un dossier de favoris : ils sont supprimés avec lui. Une page
+            // ouverte, elle, reste, en onglet ordinaire.
+            let active = self.active;
+            self.tabs.retain_mut(|tab| {
+                if tab.folder != folder {
+                    return true;
+                }
+                tab.folder.clear();
+                tab.kind = Kind::Normal;
+                tab.loaded || active == Some(tab.id)
+            });
+            self.folders.retain(|item| item.id != folder);
+            self.save();
+            cx.notify();
+            return;
+        }
         for id in self.folder_members(folder) {
             self.close(id, window, cx);
         }
@@ -196,7 +314,7 @@ impl Browser {
 
     /// Un onglet lâché sur l'en-tête d'un dossier y entre (en haut).
     pub(super) fn join_folder(&mut self, id: TabId, folder: &str) -> bool {
-        let Some(first) = self.folder_members(folder).first().copied() else { return false };
+        let Some(first) = self.folder_members(folder).first().copied() else { return self.put_in_folder(id, folder) };
         self.move_tab(id, DropTarget::OnTab(first))
     }
 
@@ -204,7 +322,21 @@ impl Browser {
     /// change ni d'espace ni de type : ailleurs, il ne bouge pas.
     pub(super) fn move_folder(&mut self, folder: &str, target: DropTarget) -> bool {
         let Some(item) = self.folder(folder).cloned() else { return false };
-        regroup(&mut self.tabs);
+        if item.kind == Kind::Pinned {
+            return match target {
+                DropTarget::OnTab(other) => match self.tab(other) {
+                    Some(tab) if tab.is_mark() => {
+                        let other = tab.folder.clone();
+                        self.reorder_folder(folder, Some(&other))
+                    }
+                    Some(tab) if tab.kind == Kind::Pinned => self.reorder_folder(folder, None),
+                    _ => false,
+                },
+                DropTarget::PinnedTop => self.reorder_folder(folder, None),
+                _ => false,
+            };
+        }
+        regroup(&mut self.tabs, &self.folders);
         let members = self.folder_members(folder);
         let before = match target {
             DropTarget::OnTab(other) => {
@@ -248,10 +380,31 @@ impl Browser {
         true
     }
 
+    /// Un dossier lâché sur l'en-tête d'un autre.
+    pub(super) fn move_folder_to(&mut self, folder: &str, other: &str) -> bool {
+        match self.folder(folder).map(|item| item.kind) {
+            Some(Kind::Pinned) => self.reorder_folder(folder, Some(other)),
+            Some(_) => match self.folder_members(other).first().copied() {
+                Some(first) => self.move_folder(folder, DropTarget::OnTab(first)),
+                None => false,
+            },
+            None => false,
+        }
+    }
+
+    /// Un dossier de favoris prend la place d'un autre (rien : la première).
+    fn reorder_folder(&mut self, folder: &str, other: Option<&str>) -> bool {
+        let moved = place_folder(&mut self.folders, folder, other);
+        if moved {
+            self.save();
+        }
+        moved
+    }
+
     // ---------- renommer ----------
 
     pub(super) fn start_folder_rename(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.folder(folder).map(|item| item.name.clone()) else { return };
+        let Some(name) = self.folder(folder).map(label) else { return };
         self.tab_menu = None;
         self.tab_rename.id = None;
         self.tab_rename.folder = Some(folder.to_string());
@@ -265,7 +418,7 @@ impl Browser {
         let Some(folder) = self.tab_rename.folder.take() else { return };
         let name = super::tab_rename::clean_name(self.tab_rename.input.read(cx).text());
         // (un nom vide garde l'ancien)
-        if !name.is_empty() && let Some(item) = self.folders.iter_mut().find(|item| item.id == folder) {
+        if !name.is_empty() && let Some(item) = self.folders.iter_mut().find(|item| item.id == folder && label(item) != name) {
             item.name = name;
         }
         self.save();
@@ -289,36 +442,70 @@ impl Browser {
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let mut headed: HashSet<&str> = HashSet::new();
-        let order = display_order(&self.tabs);
-        for tab in order.iter().map(|index| &self.tabs[*index]).filter(|tab| tab.kind == kind && tab.space == space) {
+        let order = display_order(&self.tabs, &self.folders);
+        let tabs = || order.iter().map(|index| &self.tabs[*index]).filter(|tab| tab.kind == kind && tab.space == space);
+        // Les membres de chaque dossier, en un seul passage.
+        let mut members: HashMap<&str, Vec<&Tab>> = HashMap::new();
+        for tab in tabs().filter(|tab| !tab.folder.is_empty()) {
+            members.entry(tab.folder.as_str()).or_default().push(tab);
+        }
+        let ghosts = |rows: &mut Vec<AnyElement>, tab: &Tab| {
+            rows.extend(self.motion.ghosts_after(group, Some(tab.id)).map(|ghost| Self::ghost_row(ghost).into_any_element()));
+        };
+        for tab in tabs().filter(|tab| !tab.is_mark()) {
             if hide_inactive && self.active != Some(tab.id) {
                 continue;
             }
-            let folder = if tab.folder.is_empty() { None } else { self.folder(&tab.folder) };
-            match folder {
+            match if tab.folder.is_empty() { None } else { self.folder(&tab.folder) } {
                 Some(folder) => {
-                    if !hide_inactive && headed.insert(folder.id.as_str()) {
-                        rows.push(self.folder_header(folder, cx));
+                    if headed.insert(folder.id.as_str()) {
+                        let members = members.get(folder.id.as_str()).map(Vec::as_slice).unwrap_or_default();
+                        rows.push(self.folder_block(folder, members, slide, group, cx));
                     }
-                    if folder.collapsed && self.active != Some(tab.id) {
-                        continue;
-                    }
-                    rows.push(div().ml(px(14.)).child(self.moving_row(tab, slide, cx)).into_any_element());
                 }
-                None => rows.push(self.moving_row(tab, slide, cx)),
+                None => {
+                    rows.push(self.moving_row(tab, slide, cx));
+                    ghosts(&mut rows, tab);
+                }
             }
-            rows.extend(self.motion.ghosts_after(group, Some(tab.id)).map(|ghost| Self::ghost_row(ghost).into_any_element()));
+        }
+        if kind == Kind::Pinned {
+            for folder in self.folders.iter().filter(|folder| folder.kind == kind && folder.space == space) {
+                let members = members.get(folder.id.as_str()).map(Vec::as_slice).unwrap_or_default();
+                if !hide_inactive {
+                    rows.push(self.folder_block(folder, members, slide, group, cx));
+                } else if let Some(tab) = members.iter().find(|tab| self.active == Some(tab.id)) {
+                    rows.push(self.moving_row(tab, slide, cx));
+                    ghosts(&mut rows, tab);
+                }
+            }
         }
         rows
     }
 
-    fn folder_header(&self, folder: &SavedFolder, cx: &mut Context<Self>) -> AnyElement {
-        let members = self.folder_members(&folder.id);
-        let first = members.first().copied().unwrap_or_default();
+    /// Un dossier : son en-tête et ses onglets en retrait, sur un fond à sa couleur.
+    fn folder_block(&self, folder: &SavedFolder, members: &[&Tab], slide: f32, group: usize, cx: &mut Context<Self>) -> AnyElement {
+        let mut block = div().flex().flex_col().flex_none().gap(px(2.)).rounded(px(14.)).child(self.folder_header(folder, members, cx));
+        if let Some(color) = space_color(&folder.color) {
+            block = block.bg(rgba(color << 8 | 0x1e));
+        }
+        for tab in members {
+            if folder.collapsed && self.active != Some(tab.id) {
+                continue;
+            }
+            block = block
+                .child(div().ml(px(14.)).child(self.moving_row(tab, slide, cx)))
+                .children(self.motion.ghosts_after(group, Some(tab.id)).map(Self::ghost_row));
+        }
+        block.into_any_element()
+    }
+
+    fn folder_header(&self, folder: &SavedFolder, members: &[&Tab], cx: &mut Context<Self>) -> AnyElement {
         let count = members.len();
         let renaming = self.tab_rename.folder.as_deref() == Some(folder.id.as_str());
         let confirming = self.tab_rename.confirm.as_deref() == Some(folder.id.as_str());
-        let (toggle, menu, join, fid, name) = (folder.id.clone(), first, folder.id.clone(), folder.id.clone(), folder.name.clone());
+        let (toggle, menu, join, place, fid) = (folder.id.clone(), folder.id.clone(), folder.id.clone(), folder.id.clone(), folder.id.clone());
+        let (name, icon, color) = (label(folder), SharedString::from(glyph(folder)), space_color(&folder.color));
         let mut row = div()
             .id(SharedString::from(format!("folder-{}", folder.id)))
             .h(px(28.))
@@ -328,7 +515,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(14.))
             .cursor_pointer()
             .text_size(px(12.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -337,9 +524,9 @@ impl Browser {
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_folder(&toggle, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.open_tab_menu(menu, event.position, window, cx)),
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.open_folder_menu(menu.clone(), event.position, window, cx)),
             )
-            .on_drag(DraggedFolder { id: fid, name: name.clone().into() }, |dragged, _offset, _window, cx| {
+            .on_drag(DraggedFolder { id: fid, name: name.clone().into(), icon: icon.clone(), color }, |dragged, _offset, _window, cx| {
                 cx.new(|_| dragged.clone())
             })
             .drag_over::<DraggedTab>(|style, _, _, _| style.bg(rgba(0xffffff2e)))
@@ -349,7 +536,7 @@ impl Browser {
                 cx.notify();
             }))
             .on_drop(cx.listener(move |this, dragged: &DraggedFolder, _window, cx| {
-                this.move_folder(&dragged.id, DropTarget::OnTab(menu));
+                this.move_folder_to(&dragged.id, &place);
                 cx.notify();
             }))
             .child(
@@ -359,12 +546,19 @@ impl Browser {
                     .text_size(px(9.))
                     .child(if folder.collapsed { "\u{E76C}" } else { "\u{E70D}" }),
             )
-            .child(div().font_family(ICONS).text_size(px(12.)).child("\u{E8B7}"));
+            .child(
+                div()
+                    .font_family(ICONS)
+                    .text_size(px(12.))
+                    .when_some(color, |icon, color| icon.text_color(rgb(color)))
+                    .child(icon),
+            );
         if renaming {
             row = row.child(self.tab_rename_field());
         } else if confirming {
             let yes = folder.id.clone();
-            let label = format!("{} {count} ?", t("Fermer", "Close"));
+            let verb = if folder.kind == Kind::Pinned { t("Supprimer", "Delete") } else { t("Fermer", "Close") };
+            let label = format!("{verb} {count} ?");
             let button = |id: &'static str, text: &'static str| {
                 div()
                     .id(id)
@@ -455,7 +649,7 @@ mod tests {
     }
 
     fn folder(id: &str, space: &str, kind: Kind) -> SavedFolder {
-        SavedFolder { id: id.to_string(), space: space.to_string(), kind, name: id.to_string(), collapsed: false }
+        SavedFolder { id: id.to_string(), space: space.to_string(), kind, name: id.to_string(), color: String::new(), icon: String::new(), collapsed: false }
     }
 
     fn ids(tabs: &[Tab]) -> Vec<TabId> {
@@ -474,11 +668,40 @@ mod tests {
         normalize(&mut tabs, &mut folders);
         assert_eq!(ids(&tabs), vec![1, 2, 3, 4], "the order sent to the account stays");
         assert_eq!(folders.len(), 1);
-        assert_eq!(display_order(&tabs), vec![0, 2, 1, 3]);
-        regroup(&mut tabs);
+        assert_eq!(display_order(&tabs, &folders), vec![0, 2, 1, 3]);
+        regroup(&mut tabs, &folders);
         assert_eq!(ids(&tabs), vec![1, 3, 2, 4]);
-        regroup(&mut tabs);
+        regroup(&mut tabs, &folders);
         assert_eq!(ids(&tabs), vec![1, 3, 2, 4], "idempotent");
+    }
+
+    #[test]
+    fn bookmarks_come_last_in_the_order_of_their_folders_and_follow_them() {
+        let mut tabs = vec![
+            tab(1, "a", Kind::Pinned, "g"),
+            tab(2, "a", Kind::Normal, ""),
+            tab(3, "b", Kind::Pinned, "f"),
+            tab(4, "a", Kind::Pinned, ""),
+            tab(5, "a", Kind::Pinned, "g"),
+        ];
+        let mut folders = vec![folder("f", "a", Kind::Pinned), folder("g", "a", Kind::Pinned), folder("empty", "a", Kind::Pinned)];
+        normalize(&mut tabs, &mut folders);
+        assert_eq!(tabs[2].space, "a", "a bookmark follows its folder");
+        assert_eq!(folders.len(), 3, "an empty bookmark folder stays");
+        assert_eq!(display_order(&tabs, &folders), vec![1, 3, 2, 0, 4]);
+    }
+
+    #[test]
+    fn a_dropped_folder_takes_the_place_of_the_other() {
+        let mut folders = vec![folder("a", "s", Kind::Pinned), folder("x", "t", Kind::Pinned), folder("b", "s", Kind::Pinned), folder("c", "s", Kind::Pinned)];
+        let order = |folders: &[SavedFolder]| folders.iter().filter(|item| item.space == "s").map(|item| item.id.clone()).collect::<String>();
+        assert!(place_folder(&mut folders, "a", Some("b")));
+        assert_eq!(order(&folders), "bac");
+        assert!(place_folder(&mut folders, "c", None));
+        assert_eq!(order(&folders), "cba");
+        assert!(!place_folder(&mut folders, "c", None));
+        assert!(!place_folder(&mut folders, "c", Some("x")), "not in another space");
+        assert_eq!(folders.len(), 4);
     }
 
     #[test]

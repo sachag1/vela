@@ -548,10 +548,12 @@ impl Browser {
         let space = self.space_id();
         let folded = self.spaces.get(self.current_space).is_some_and(|item| item.folded);
         let active = self.active;
+        let order = super::folders::display_order(&self.tabs, &self.folders);
         let list = |kind: Kind| -> Vec<u64> {
-            self.tabs
+            order
                 .iter()
-                .filter(|tab| tab.kind == kind && tab.space == space)
+                .map(|index| &self.tabs[*index])
+                .filter(|tab| tab.kind == kind && tab.space == space && !self.hidden_by_folder(tab))
                 .filter(|tab| kind != Kind::Pinned || !folded || active == Some(tab.id))
                 .map(|tab| tab.id)
                 .collect()

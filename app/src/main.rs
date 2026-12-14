@@ -100,7 +100,8 @@ fn main() {
     let settings = settings::Settings::load();
     dev::set_language(settings.language.as_deref());
     settings::set_theme(&settings.theme);
-    let session = Session::load();
+    let mut session = Session::load();
+    let favorites = browser::Favorites::attach(&mut session);
 
     // Les restes d'une fenêtre privée d'un Vela fermé de force.
     engine::purge_private_profiles();
@@ -141,7 +142,7 @@ fn main() {
             engine.send(Cmd::Attach { parent: hwnd });
             let engine = Rc::new(engine);
             let browser =
-                cx.new(|cx| Browser::new(engine, events, urls, session, hwnd, false, window, cx));
+                cx.new(|cx| Browser::new(engine, events, urls, session, favorites, hwnd, false, window, cx));
             window.focus(&browser.focus_handle(cx));
             // Ce qui n'est écrit que de temps en temps (historique, favoris)
             // l'est une dernière fois avant de fermer.

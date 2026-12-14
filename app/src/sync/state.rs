@@ -45,6 +45,8 @@ pub struct SyncState {
     pub extensions: Doc<Value>,
     /// Les réglages du document `settings` : la base est un seul objet.
     pub settings: Doc<Value>,
+    /// Le rangement des favoris (document `folders`) : un seul objet aussi.
+    pub folders: Doc<Value>,
     /// La date de la dernière ligne d'historique reçue.
     pub history_cursor: String,
     /// Les 5000 dernières pages sont parties vers ce compte.

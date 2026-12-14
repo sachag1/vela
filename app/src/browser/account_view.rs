@@ -95,7 +95,7 @@ impl Browser {
             .tabs
             .iter()
             // (une adresse qui donne accès, ou un fichier d'ici, ne part pas)
-            .filter(|tab| tab.kind != Kind::Normal && model::shareable(&tab.home) && tab.home.len() < 2000)
+            .filter(|tab| tab.kind != Kind::Normal && !tab.is_mark() && model::shareable(&tab.home) && tab.home.len() < 2000)
             .map(|tab| {
                 json!({
                     "space": tab.space,
@@ -157,7 +157,8 @@ impl Browser {
         }
         let known = |spaces: &[SavedSpace], id: &str| spaces.iter().any(|space| space.id == id);
 
-        let mut old = std::mem::take(&mut self.tabs);
+        // (les favoris ont leurs propres documents : ceux-ci n'y touchent pas)
+        let (marks, mut old): (Vec<_>, Vec<_>) = std::mem::take(&mut self.tabs).into_iter().partition(|tab| tab.is_mark());
         let mut tabs = Vec::new();
         for entry in document["tabs"].as_array().into_iter().flatten() {
             // (du web seulement : un document reçu ne fait ouvrir ni fichier
@@ -259,7 +260,9 @@ impl Browser {
             }
             tabs.push(tab);
         }
+        tabs.extend(marks);
         self.tabs = tabs;
+        self.favorites_resolve();
 
         let values = &document["settings"];
         if let Some(theme) = values["theme"].as_str().filter(|theme| *theme != self.settings.theme) {

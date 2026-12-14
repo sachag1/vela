@@ -21,7 +21,7 @@ use crate::{
     settings::th,
     store::{self, Kind},
     sync::{
-        self, lists,
+        self, folders, lists,
         model::{self, Kinds, Pace},
         open::{self, Entry, Mass, Op},
         state::{self, SyncState},
@@ -29,10 +29,10 @@ use crate::{
     },
 };
 
-/// Les trois documents, dans l'ordre des indices utilisés partout ici.
 /// Un document vide efface sans question jusqu'à ce nombre d'onglets connus.
 const MAX_QUIET_REMOVAL: usize = 20;
-const KINDS: [&str; 4] = ["open", "bookmarks", "extensions", "settings"];
+/// Les documents, dans l'ordre des indices utilisés partout ici.
+const KINDS: [&str; 5] = ["open", "bookmarks", "extensions", "settings", "folders"];
 /// Un changement local attend ce calme avant de partir, et jamais plus que
 /// `LONGEST` après le premier.
 const QUIET: Duration = Duration::from_secs(1);
@@ -96,7 +96,7 @@ impl Flow {
 #[derive(Default)]
 pub(super) struct DocsState {
     pub(super) state: Option<SyncState>,
-    flows: [Flow; 4],
+    flows: [Flow; 5],
     /// Les identités des onglets ordinaires au dernier tour : ce qui a disparu
     /// depuis est fermé.
     prev: HashSet<String>,
@@ -159,7 +159,8 @@ fn index_of(kind: &str) -> Option<usize> {
 fn wanted(kinds: &Kinds, index: usize) -> bool {
     match index {
         0 => kinds.tabs,
-        1 => kinds.bookmarks,
+        // (les dossiers sont le rangement des favoris : ils vont ensemble)
+        1 | 4 => kinds.bookmarks,
         2 => kinds.extensions,
         _ => kinds.settings,
     }
@@ -169,7 +170,8 @@ impl Browser {
     /// Ce genre est-il partagé en ce moment ?
     fn docs_on(&self, index: usize) -> bool {
         let prefs = &self.live.live.prefs;
-        !self.private && self.account.account.is_some() && prefs.enabled && wanted(&self.live.live.kinds(), index)
+        // (le rangement attend que les favoris du disque soient lus)
+        !self.private && self.account.account.is_some() && prefs.enabled && wanted(&self.live.live.kinds(), index) && (index != 4 || self.favorites.ready)
     }
 
     /// L'état gardé pour le compte connecté ; faux s'il n'y en a pas.
@@ -303,7 +305,7 @@ impl Browser {
         if self.ticks.is_multiple_of(600) {
             self.docs_expire();
         }
-        for index in 0..4 {
+        for index in 0..KINDS.len() {
             if !self.docs_on(index) {
                 self.docs.flows[index].off();
                 if index == 0 {
@@ -335,7 +337,7 @@ impl Browser {
             }
         }
         let gate = !self.sync_busy();
-        for index in 0..4 {
+        for index in 0..KINDS.len() {
             let flow = &mut self.docs.flows[index];
             if !flow.active {
                 continue;
@@ -421,6 +423,42 @@ impl Browser {
         if self.docs.flows[3].active {
             let signature = vec![self.settings_local().to_string()];
             Self::touch(&mut self.docs.flows[3], signature, now);
+        }
+        if self.docs.flows[4].active {
+            let signature = vec![self.favorites_document().to_string()];
+            Self::touch(&mut self.docs.flows[4], signature, now);
+        }
+    }
+
+    /// Fusionne le rangement des favoris du compte avec celui d'ici.
+    fn folders_process(&mut self, remote: Remote, cx: &mut Context<Self>) {
+        let theirs = match remote.data {
+            Some(data) if data.is_object() => data,
+            None => Value::Null,
+            // (illisible : rien ne change)
+            Some(_) => return,
+        };
+        let local = self.favorites_document();
+        if std::mem::take(&mut self.favorites.at.remade) && let Some(state) = self.docs.state.as_mut() {
+            state.folders.base = None;
+        }
+        // Un document absent n'a pas été vidé : rien n'est convenu.
+        let base = if theirs.is_null() { None } else { self.docs.state.as_ref().and_then(|state| state.folders.base.as_ref()).and_then(|base| base.first()) };
+        let (merged, publish) = folders::merge(base, &local, &theirs);
+        if merged != local {
+            mark("documents : folders appliqué");
+            self.favorites_apply(&merged, cx);
+        }
+        if publish {
+            let flow = &mut self.docs.flows[4];
+            flow.pending = Some(Pending { base: merged.clone(), sent: merged.clone(), closed: Vec::new() });
+            flow.inflight = true;
+            mark("documents : folders envoyé");
+            self.live.live.put_doc("folders", merged, remote.at);
+        } else if let Some(state) = self.docs.state.as_mut() {
+            state.folders.base = Some(vec![merged]);
+            state.folders.at = remote.at;
+            state.save();
         }
     }
 
@@ -572,7 +610,7 @@ impl Browser {
                     return;
                 };
                 if !std::mem::replace(&mut self.docs.flows[index].refused, true) {
-                    let what = [t("les onglets", "the tabs"), t("les favoris", "the bookmarks"), t("les extensions", "the extensions"), t("les réglages", "the settings")][index.min(3)];
+                    let what = [t("les onglets", "the tabs"), t("les favoris", "the bookmarks"), t("les extensions", "the extensions"), t("les réglages", "the settings"), t("les dossiers", "the folders")][index.min(4)];
                     self.say(format!("{} {what}", t("Le compte refuse", "The account refuses")));
                 }
             }
@@ -599,6 +637,10 @@ impl Browser {
                 state.settings.base = Some(vec![pending.base]);
                 state.settings.at = at;
             }
+            4 => {
+                state.folders.base = Some(vec![pending.base]);
+                state.folders.at = at;
+            }
             _ => {
                 state.extensions.base = serde_json::from_value(pending.base).ok();
                 state.extensions.closed.retain(|key| !pending.closed.contains(key));
@@ -617,6 +659,8 @@ impl Browser {
             self.open_process(remote, cx);
         } else if index == 3 {
             self.settings_process(remote, cx);
+        } else if index == 4 {
+            self.folders_process(remote, cx);
         } else {
             self.list_process(index, remote, cx);
         }
@@ -1119,6 +1163,9 @@ impl Browser {
             for (url, title) in &titles.adopt {
                 self.history.rename_bookmark(url, title);
             }
+            if !add.is_empty() || !remove.is_empty() || !titles.adopt.is_empty() {
+                self.favorites_reconcile(cx);
+            }
         } else {
             let closed_here: HashSet<String> = self.docs.state.as_ref().map(|state| state.extensions.closed.iter().cloned().collect()).unwrap_or_default();
             for item in &add {
@@ -1231,6 +1278,7 @@ impl Browser {
                 mark(&format!("docs-dump tabs {}", tabs.join(" ")));
                 let bookmarks: Vec<String> = self.bookmark_items().iter().map(key_url).collect();
                 mark(&format!("docs-dump bookmarks {}", bookmarks.join(" ")));
+                mark(&format!("docs-dump folders {}", self.favorites_document()));
                 let extensions: Vec<String> = self.extension_items().iter().map(key_id).collect();
                 mark(&format!("docs-dump extensions {}", extensions.join(" ")));
                 mark(&format!("docs-dump history {}", self.history.recent(5000).iter().map(|(url, _, visits, _)| format!("{url}~{visits}")).collect::<Vec<_>>().join(" ")));
@@ -1247,8 +1295,10 @@ impl Browser {
                     self.settings.sleep_tabs
                 ));
             }
-            "bookmark" => self.bookmark_set(value, "", true),
-            "unbookmark" => self.bookmark_set(value, "", false),
+            "bookmark" | "unbookmark" => {
+                self.bookmark_set(value, "", name == "bookmark");
+                self.favorites_reconcile(cx);
+            }
             // L'onglet visible part dans l'espace de rang N.
             "move" => {
                 let space = value.parse::<usize>().ok().and_then(|rank| self.spaces.get(rank)).map(|space| space.id.clone());

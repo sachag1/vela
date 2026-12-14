@@ -35,10 +35,10 @@ pub static RELEASES: [Release; 5] = [
         version: "0.9.0",
         notes: &[
             Note {
-                lead: ("Historique et favoris.", "History and bookmarks."),
+                lead: ("Vos favoris dans la barre latérale.", "Your bookmarks in the sidebar."),
                 text: (
-                    "Ctrl+H ouvre tout ce que vous avez visité. L'étoile à côté de l'adresse garde une page, Ctrl+Maj+O les montre toutes.",
-                    "Ctrl+H opens everything you have visited. The star next to the address keeps a page, Ctrl+Shift+O shows them all.",
+                    "L'étoile range une page dans un dossier, avec sa couleur et son icône. Ceux de Chrome arrivent avec leurs dossiers, depuis les réglages.",
+                    "The star puts a page in a folder, with its own colour and icon. Import from Chrome in Settings and its folders come along.",
                 ),
                 action: None,
             },
@@ -69,8 +69,8 @@ pub static RELEASES: [Release; 5] = [
             Note {
                 lead: ("Chercher, zoomer, imprimer.", "Find, zoom, print."),
                 text: (
-                    "Ctrl+F a sa propre barre, et Vela retient le zoom de chaque site.",
-                    "Ctrl+F has its own bar, and Vela remembers the zoom of each site.",
+                    "Ctrl+H ouvre tout ce que vous avez visité. Ctrl+F a sa propre barre, et Vela retient le zoom de chaque site.",
+                    "Ctrl+H opens everything you have visited. Ctrl+F has its own bar, and Vela remembers the zoom of each site.",
                 ),
                 action: None,
             },

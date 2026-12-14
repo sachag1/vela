@@ -14,6 +14,9 @@ mod bookmarks_panel;
 mod closed_panel;
 mod folders;
 mod tab_rename;
+mod favorites;
+mod star;
+pub(crate) use favorites::Favorites;
 mod find_bar;
 mod zoom_view;
 mod clear_view;
@@ -210,6 +213,43 @@ pub struct Tab {
     folder: String,
 }
 
+impl Tab {
+    fn from_saved(tab: SavedTab, loaded: bool) -> Self {
+        Self {
+            loaded,
+            id: tab.id,
+            space: tab.space,
+            kind: tab.kind,
+            title: tab.title,
+            home: if tab.home.is_empty() { tab.url.clone() } else { tab.home },
+            url: tab.url,
+            icon: None,
+            icon_file: tab.icon,
+            loading: false,
+            can_back: false,
+            can_forward: false,
+            uid: tab.uid,
+            name: tab.name,
+            folder: tab.folder,
+        }
+    }
+
+    fn saved(&self) -> SavedTab {
+        SavedTab {
+            id: self.id,
+            space: self.space.clone(),
+            kind: self.kind,
+            title: self.title.clone(),
+            url: self.url.clone(),
+            home: self.home.clone(),
+            icon: self.icon_file.clone(),
+            uid: self.uid.clone(),
+            name: self.name.clone(),
+            folder: self.folder.clone(),
+        }
+    }
+}
+
 /// Ce que joue la page source du lecteur de la barre latérale.
 struct Media {
     tab: TabId,
@@ -225,8 +265,19 @@ struct Media {
 struct TabMenu {
     tab: TabId,
     at: Point<Pixels>,
-    /// Le menu « … » de la page, et non celui d'un onglet.
-    page: bool,
+    mode: MenuMode,
+}
+
+/// Ce que montre le menu.
+#[derive(Clone, PartialEq)]
+enum MenuMode {
+    Tab,
+    /// Le menu « … » de la page.
+    Page,
+    /// Dans quel dossier ranger la page (l'étoile).
+    Star,
+    /// Le menu d'un dossier.
+    Folder(String),
 }
 
 /// Ce que fait une entrée du menu d'un onglet.
@@ -235,15 +286,20 @@ enum MenuAction {
     Rename,
     NewFolder,
     LeaveFolder,
-    RenameFolder,
-    DissolveFolder,
-    CloseFolder,
+    RenameFolder(String),
+    CustomizeFolder(String),
+    FolderToSpace(String, String),
+    DissolveFolder(String),
+    CloseFolder(String),
     Reload,
     Duplicate,
     CopyUrl,
     ToggleMute,
     TogglePin,
-    ToggleBookmark,
+    Star,
+    StarIn(String),
+    StarInNew,
+    Unstar,
     ToggleEssential,
     ResetHome,
     MoveToSpace(String),
@@ -380,6 +436,9 @@ pub struct Browser {
     closed: Vec<closed_panel::ClosedTab>,
     /// Les dossiers d'onglets (voir `folders.rs`).
     folders: Vec<store::SavedFolder>,
+    favorites: Favorites,
+    /// Le dernier dossier où une page a été mise en favori.
+    star_folder: String,
     closed_panel: closed_panel::ClosedPanel,
     tab_rename: tab_rename::TabRename,
     /// Les pages déjà montrées une fois dans le cadre.
@@ -512,6 +571,7 @@ impl Browser {
         events: UnboundedReceiver<Event>,
         urls: std::sync::mpsc::Receiver<String>,
         session: Session,
+        favorites: Favorites,
         hwnd: isize,
         private: bool,
         window: &mut Window,
@@ -523,15 +583,21 @@ impl Browser {
         })
         .detach();
 
-        let picker_input = cx.new(|cx| TextInput::new(t("Nom de l'espace", "Space name"), cx));
+        let picker_input = cx.new(|cx| TextInput::new(t("Nom", "Name"), cx));
         cx.subscribe_in(&picker_input, window, |this, _, _: &InputChanged, _window, cx| {
             // Le nom change à chaque frappe, sans attendre qu'on ferme le sélecteur.
             let name = this.picker_input.read(cx).text().to_string();
             if let Some(space) = this.picker.clone().and_then(|id| this.spaces.iter_mut().find(|space| space.id == id)) {
                 space.name = name;
-                this.dirty = true;
-                cx.notify();
+            } else if let Some(folder) = this.picker.clone().and_then(|id| this.folders.iter_mut().find(|folder| folder.id == id)) {
+                if folders::label(folder) != name {
+                    folder.name = name;
+                }
+            } else {
+                return;
             }
+            this.dirty = true;
+            cx.notify();
         })
         .detach();
 
@@ -578,9 +644,10 @@ impl Browser {
         let loading = cx.background_spawn(async move { if private { History::default() } else { History::load() } });
         cx.spawn(async move |this, cx| {
             let history = loading.await;
-            let _ = this.update(cx, |this, _| {
+            let _ = this.update(cx, |this, cx| {
                 let early = std::mem::replace(&mut this.history, history);
                 this.history.absorb(early);
+                this.favorites_ready(cx);
             });
         })
         .detach();
@@ -661,24 +728,8 @@ impl Browser {
         let tabs = session
             .tabs
             .into_iter()
-            .map(|tab: SavedTab| Tab {
-                // La page de l'onglet actif a été demandée dès le démarrage.
-                loaded: Some(tab.id) == active,
-                id: tab.id,
-                space: tab.space,
-                kind: tab.kind,
-                title: tab.title,
-                home: if tab.home.is_empty() { tab.url.clone() } else { tab.home },
-                url: tab.url,
-                icon: None,
-                icon_file: tab.icon,
-                loading: false,
-                can_back: false,
-                can_forward: false,
-                uid: tab.uid,
-                name: tab.name,
-                folder: tab.folder,
-            })
+            // La page de l'onglet actif a été demandée dès le démarrage.
+            .map(|tab| { let loaded = Some(tab.id) == active; Tab::from_saved(tab, loaded) })
             .collect();
         let mut tabs: Vec<Tab> = tabs;
         let mut folders = session.folders;
@@ -728,6 +779,7 @@ impl Browser {
             previous: None,
             closed: closed_panel::load(private),
             folders,
+            favorites,
             closed_panel: closed_panel::ClosedPanel::new(),
             tab_rename: tab_rename::TabRename::new(cx),
             ready: HashSet::new(),
@@ -747,6 +799,7 @@ impl Browser {
             input,
             bar: None,
             picker: None,
+            star_folder: String::new(),
             picker_input,
             picker_closed: None,
             picker_confirm: false,
@@ -865,21 +918,23 @@ impl Browser {
         // L'espace de départ, s'il est resté vide, laisse la place aux vrais.
         if self.spaces.len() > 1 {
             if let Some(index) = self.spaces.iter().position(|space| space.id == "vela") {
-                if !self.tabs.iter().any(|tab| tab.space == "vela") {
+                if !self.tabs.iter().any(|tab| tab.space == "vela") && !self.folders.iter().any(|folder| folder.space == "vela") {
                     self.spaces.remove(index);
                     self.current_space = self.current_space.saturating_sub(usize::from(index <= self.current_space));
                 }
             }
         }
         self.current_space = self.current_space.min(self.spaces.len() - 1);
-        let visits = imported.history.len();
-        self.history.import(imported.history, imported.bookmarks);
+        let (visits, marks) = (imported.history.len(), imported.bookmarks.len());
+        self.history.import(imported.history, imported.bookmarks.iter().map(|mark| (mark.url.clone(), mark.title.clone())).collect());
+        files.extend(self.import_marks(imported.bookmarks));
         self.history.save_if_dirty();
         Self::load_icons(files, cx);
         self.save();
         self.say(format!(
-            "{added} {} · {visits} {}",
+            "{added} {} · {marks} {} · {visits} {}",
             t("onglets importés", "tabs imported"),
+            t("favoris", "bookmarks"),
             t("adresses d'historique", "history entries"),
         ));
     }
@@ -946,7 +1001,7 @@ impl Browser {
     /// essentiels, épinglés, puis les autres.
     fn visible_tabs(&self) -> Vec<TabId> {
         let space = self.space_id();
-        let order = folders::display_order(&self.tabs);
+        let order = folders::display_order(&self.tabs, &self.folders);
         let of = |kind: Kind| {
             order
                 .iter()
@@ -963,6 +1018,10 @@ impl Browser {
     fn save(&mut self) {
         self.dirty = false;
         folders::normalize(&mut self.tabs, &mut self.folders);
+        // Un onglet mis dans un dossier d'épinglés est un favori, et l'inverse.
+        self.favorites_settle();
+        folders::normalize(&mut self.tabs, &mut self.folders);
+        self.favorites_write();
         // Une paire dont un onglet manque ou a changé d'espace se défait.
         self.split = self.split_pair();
         // Rien n'est gardé : ni session, ni onglets fermés.
@@ -975,23 +1034,13 @@ impl Browser {
             tabs: self
                 .tabs
                 .iter()
-                .map(|tab| SavedTab {
-                    id: tab.id,
-                    space: tab.space.clone(),
-                    kind: tab.kind,
-                    title: tab.title.clone(),
-                    url: tab.url.clone(),
-                    home: tab.home.clone(),
-                    icon: tab.icon_file.clone(),
-                    uid: tab.uid.clone(),
-                    name: tab.name.clone(),
-                    folder: tab.folder.clone(),
-                })
+                .filter(|tab| !tab.is_mark())
+                .map(Tab::saved)
                 .collect(),
             active: self.active,
             next_id: self.next_id,
             sidebar_docked: self.docked,
-            folders: self.folders.clone(),
+            folders: self.folders.iter().filter(|folder| folder.kind != Kind::Pinned).cloned().collect(),
             split: self.split_pair().map(|pair| [pair.left, pair.right]),
             split_ratio: self.split_ratio,
         }
@@ -1313,7 +1362,7 @@ impl Browser {
     /// Déplace un onglet glissé : il prend le type (épinglé ou ordinaire) de
     /// l'endroit où on le lâche, et s'y insère. Retourne faux s'il ne bouge pas.
     fn move_tab(&mut self, id: TabId, target: DropTarget) -> bool {
-        folders::regroup(&mut self.tabs);
+        folders::regroup(&mut self.tabs, &self.folders);
         let space = self.space_id();
         let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else { return false };
         // Le type qu'il prend, et l'onglet devant lequel il s'insère (aucun :
@@ -1321,7 +1370,7 @@ impl Browser {
         let first_of = |kind: Kind| {
             self.tabs
                 .iter()
-                .find(|tab| tab.id != id && tab.kind == kind && tab.space == space)
+                .find(|tab| tab.id != id && tab.kind == kind && !tab.is_mark() && tab.space == space)
                 .map(|tab| tab.id)
         };
         let (kind, before) = match target {
@@ -1374,11 +1423,15 @@ impl Browser {
     // ---------- menu d'un onglet ----------
 
     fn open_tab_menu(&mut self, tab: TabId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu(tab, at, MenuMode::Tab, window, cx);
+    }
+
+    fn open_menu(&mut self, tab: TabId, at: Point<Pixels>, mode: MenuMode, window: &mut Window, cx: &mut Context<Self>) {
         self.bar = None;
         if self.picker.is_some() {
             self.close_picker(window, cx);
         }
-        self.tab_menu = Some(TabMenu { tab, at, page: false });
+        self.tab_menu = Some(TabMenu { tab, at, mode });
         // Le clavier passe de la page à l'interface (pour Échap).
         unsafe {
             let _ = SetFocus(Some(HWND(self.hwnd as *mut _)));
@@ -1401,8 +1454,11 @@ impl Browser {
     /// Les lignes du menu d'un onglet : seulement ce qui a un sens pour lui,
     /// par groupes séparés d'un trait fin.
     fn menu_rows(&self, id: TabId) -> Vec<MenuRow> {
-        if self.tab_menu.as_ref().is_some_and(|menu| menu.page) {
-            return self.page_menu_rows();
+        match self.tab_menu.as_ref().map(|menu| &menu.mode) {
+            Some(MenuMode::Page) => return self.page_menu_rows(),
+            Some(MenuMode::Star) => return self.star_menu_rows(id),
+            Some(MenuMode::Folder(folder)) => return self.folder_menu_rows(folder),
+            Some(MenuMode::Tab) | None => {}
         }
         let Some(tab) = self.tab(id) else { return Vec::new() };
         let item = |glyph: &str, fr: &'static str, en: &'static str, action: MenuAction| {
@@ -1424,11 +1480,12 @@ impl Browser {
                 page.push(item("\u{E74F}", "Couper le son", "Mute", MenuAction::ToggleMute));
             }
         }
-        if store::is_web_address(&tab.url, false) {
-            if self.history.is_bookmark(&tab.url) {
-                page.push(item("\u{E735}", "Retirer des favoris", "Remove from bookmarks", MenuAction::ToggleBookmark));
+        if tab.is_mark() || store::is_web_address(&tab.url, false) {
+            if self.tab_is_bookmark(id) {
+                page.push(item("\u{E8F4}", "Changer de dossier", "Change folder", MenuAction::Star));
+                page.push(item("\u{E735}", "Retirer des favoris", "Remove from bookmarks", MenuAction::Unstar));
             } else {
-                page.push(item("\u{E734}", "Ajouter aux favoris", "Add to bookmarks", MenuAction::ToggleBookmark));
+                page.push(item("\u{E734}", "Ajouter aux favoris", "Add to bookmarks", MenuAction::Star));
             }
         }
         for (glyph, fr, en, action) in self.split_menu_actions(id) {
@@ -1439,6 +1496,7 @@ impl Browser {
         let mut place = Vec::new();
         match tab.kind {
             Kind::Normal => place.push(item("\u{E718}", "Épingler", "Pin", MenuAction::TogglePin)),
+            Kind::Pinned if tab.is_mark() => {}
             Kind::Pinned => place.push(item("\u{E77A}", "Désépingler", "Unpin", MenuAction::TogglePin)),
             Kind::Essential => {}
         }
@@ -1453,18 +1511,16 @@ impl Browser {
         groups.push(place);
 
         let mut folder = Vec::new();
-        if tab.kind != Kind::Essential {
+        // (un favori change de dossier ou sort des favoris, plus haut)
+        if tab.kind != Kind::Essential && !tab.is_mark() {
             folder.push(item("\u{E8F4}", "Nouveau dossier", "New folder", MenuAction::NewFolder));
         }
-        if !tab.folder.is_empty() {
+        if !tab.folder.is_empty() && !tab.is_mark() {
             folder.push(item("\u{E7A8}", "Sortir du dossier", "Remove from folder", MenuAction::LeaveFolder));
-            folder.push(item("\u{E70F}", "Renommer le dossier", "Rename folder", MenuAction::RenameFolder));
-            folder.push(item("\u{E8B7}", "Dissoudre le dossier", "Dissolve folder", MenuAction::DissolveFolder));
-            folder.push(item("\u{E711}", "Fermer tout le dossier", "Close whole folder", MenuAction::CloseFolder));
         }
         groups.push(folder);
 
-        if tab.kind != Kind::Essential && self.spaces.len() > 1 {
+        if tab.kind != Kind::Essential && !tab.is_mark() && self.spaces.len() > 1 {
             let mut spaces = vec![MenuRow::Heading(t("Déplacer vers", "Move to").into())];
             for (index, space) in self.spaces.iter().enumerate().filter(|(_, space)| space.id != tab.space) {
                 spaces.push(MenuRow::Item(
@@ -1510,32 +1566,28 @@ impl Browser {
 
     fn run_menu_action(&mut self, id: TabId, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         // Le menu se referme avant l'action : elle peut changer d'onglet.
-        self.tab_menu = None;
+        let at = self.tab_menu.take().map(|menu| menu.at);
         match action {
             MenuAction::Rename => self.start_tab_rename(id, window, cx),
             MenuAction::NewFolder => self.new_folder_with(id, window, cx),
             MenuAction::LeaveFolder => self.leave_folder(id),
-            MenuAction::RenameFolder => {
-                if let Some(folder) = self.tab(id).map(|tab| tab.folder.clone()) {
-                    self.start_folder_rename(&folder, window, cx);
-                }
-            }
-            MenuAction::DissolveFolder => {
-                if let Some(folder) = self.tab(id).map(|tab| tab.folder.clone()) {
-                    self.dissolve_folder(&folder);
-                }
-            }
-            MenuAction::CloseFolder => {
-                if let Some(folder) = self.tab(id).map(|tab| tab.folder.clone()) {
-                    self.ask_close_folder(&folder, cx);
-                }
-            }
+            MenuAction::RenameFolder(folder) => self.start_folder_rename(&folder, window, cx),
+            MenuAction::CustomizeFolder(folder) => self.open_picker(folder, window, cx),
+            MenuAction::FolderToSpace(folder, space) => self.folder_to_space(&folder, &space),
+            MenuAction::DissolveFolder(folder) => self.dissolve_folder(&folder),
+            MenuAction::CloseFolder(folder) => self.ask_close_folder(&folder, cx),
             MenuAction::Reload => self.reload_tab(id, false),
             MenuAction::Duplicate => self.duplicate_tab(id, window, cx),
             MenuAction::CopyUrl => self.copy_tab_url(id, cx),
             MenuAction::ToggleMute => self.toggle_mute_tab(id),
             MenuAction::TogglePin => self.toggle_pin_tab(id),
-            MenuAction::ToggleBookmark => self.toggle_bookmark_tab(id, cx),
+            MenuAction::Star => {
+                // Le choix du dossier s'ouvre à la place du menu, et garde le clavier.
+                return self.open_star_menu(id, at.unwrap_or_default(), window, cx);
+            }
+            MenuAction::StarIn(folder) => self.star_in(id, &folder, cx),
+            MenuAction::StarInNew => self.star_in_new(id, window, cx),
+            MenuAction::Unstar => self.unstar(id, cx),
             MenuAction::ToggleEssential => self.toggle_essential_tab(id),
             MenuAction::ResetHome => self.reset_to_home(id),
             MenuAction::MoveToSpace(space) => self.move_to_space(id, space, window, cx),
@@ -2240,6 +2292,27 @@ impl Browser {
                     if let Some(id) = id {
                         let at = point(px(150.), px(120. + 36. * argument.parse::<f32>().unwrap_or(0.)));
                         self.open_tab_menu(id, at, window, cx);
+                    }
+                }
+                // Le choix du dossier de la page affichée ; le menu du dossier n° N.
+                "star-menu" => {
+                    if let Some(id) = self.active {
+                        self.open_star_menu(id, point(px(150.), px(120.)), window, cx);
+                    }
+                }
+                "folder-menu" => {
+                    if let Some(folder) = self.folders.get(argument.parse().unwrap_or(0)).map(|folder| folder.id.clone()) {
+                        self.open_folder_menu(folder, point(px(60.), px(160.)), window, cx);
+                    }
+                }
+                // `folder-look:N:couleur:E734`
+                "folder-look" => {
+                    let parts: Vec<&str> = argument.split(':').collect();
+                    if let [rank, color, icon] = parts[..] {
+                        let icon = u32::from_str_radix(icon, 16).ok().and_then(char::from_u32).map(String::from);
+                        if let Some(folder) = self.folders.get(rank.parse().unwrap_or(0)).map(|folder| folder.id.clone()) {
+                            self.set_folder_look(&folder, Some(color), icon.as_deref());
+                        }
                     }
                 }
                 "menu-item" => {
@@ -3108,7 +3181,7 @@ impl Browser {
                             .child(command_bar::ICON_SEARCH),
                     )
                     .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(host))
-                    // L'étoile : la page est-elle un favori ? Un clic la met ou la retire.
+                    // L'étoile : la page est-elle un favori ? Un clic propose les dossiers.
                     .when(self.active_tab().is_some_and(|tab| store::is_web_address(&tab.url, false)), |row| {
                         let marked = self.active.is_some_and(|id| self.tab_is_bookmark(id));
                         row.child(
@@ -3128,17 +3201,22 @@ impl Browser {
                                 .tooltip(move |_window, cx| {
                                     cx.new(|_| {
                                         Tip(if marked {
-                                            t("Retirer des favoris (Ctrl+Maj+D)", "Remove from bookmarks (Ctrl+Shift+D)").into()
+                                            t("Changer de dossier ou retirer des favoris", "Change folder or remove bookmark").into()
                                         } else {
                                             t("Ajouter aux favoris (Ctrl+Maj+D)", "Add to bookmarks (Ctrl+Shift+D)").into()
                                         })
                                     })
                                     .into()
                                 })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.run(Command::ToggleBookmark, window, cx);
-                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(id) = this.active {
+                                            this.open_star_menu(id, event.position, window, cx);
+                                        }
+                                    }),
+                                )
                                 .child(if marked { "\u{E735}" } else { "\u{E734}" }),
                         )
                     })
@@ -3307,17 +3385,29 @@ impl Browser {
             );
         // Après un changement d'espace, les deux listes arrivent en glissant.
         let (lane, lane_alpha) = self.motion.space();
-        let mut pinned = div()
+        let pinned = div()
             .relative()
             .left(px(lane))
             .opacity(lane_alpha)
             .flex()
             .flex_col()
             .gap(px(2.))
-            .flex_none()
-            .child(header)
+            .min_h_0()
+            .child(header);
+        // Beaucoup de favoris ouverts : les épinglés défilent, et laissent
+        // toujours de la place aux onglets en dessous.
+        let mut pinned_rows = div()
+            .id("pinned-tabs")
+            .mx(px(-10.))
+            .px(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .min_h_0()
+            .overflow_y_scroll()
             .children(self.motion.ghosts_after(0, None).map(Self::ghost_row));
-        pinned = pinned.children(self.kind_rows(Kind::Pinned, &space, slide + lane, folded, 0, cx));
+        pinned_rows = pinned_rows.children(self.kind_rows(Kind::Pinned, &space, slide + lane, folded, 0, cx));
+        let pinned = pinned.child(pinned_rows);
         // (la liste déborde de 10 px de chaque côté, jusqu'aux bords de la
         // barre : sinon elle coupe net l'ombre du verre de l'onglet actif)
         let mut normal = div()
@@ -3332,7 +3422,7 @@ impl Browser {
             .flex_col()
             .gap(px(2.))
             .flex_1()
-            .min_h_0()
+            .min_h(px(150.))
             .overflow_y_scroll()
             .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
                 this.move_tab(dragged.id, DropTarget::NormalEnd);
@@ -3700,6 +3790,8 @@ impl Browser {
             .p(px(MENU_PAD))
             .flex()
             .flex_col()
+            .max_h(px(window_height - 16.))
+            .overflow_y_scroll()
             .rounded(px(14.))
             .bg(rgb(th().panel))
             .border_1()
@@ -3710,12 +3802,13 @@ impl Browser {
         for (index, row) in rows.into_iter().enumerate() {
             list = match row {
                 MenuRow::Separator => list.child(
-                    div().h(px(MENU_SEPARATOR)).flex().items_center().child(div().h(px(1.)).w_full().bg(rgba(th().stroke))),
+                    div().h(px(MENU_SEPARATOR)).flex_none().flex().items_center().child(div().h(px(1.)).w_full().bg(rgba(th().stroke))),
                 ),
                 MenuRow::Zoom => list.child(self.zoom_row(cx)),
                 MenuRow::Heading(text) => list.child(
                     div()
                         .h(px(MENU_HEADING))
+                        .flex_none()
                         .px(px(10.))
                         .flex()
                         .items_center()
@@ -3730,6 +3823,7 @@ impl Browser {
                             .id(("menu-item", index))
                             .group(group.clone())
                             .h(px(MENU_ROW))
+                            .flex_none()
                             .px(px(10.))
                             .flex()
                             .items_center()

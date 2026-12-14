@@ -377,7 +377,7 @@ create table if not exists public.documents (
   device text not null default '',
   updated_at timestamptz not null default clock_timestamp(),
   primary key (user_id, kind),
-  constraint documents_kind check (kind in ('open', 'bookmarks', 'extensions', 'settings')),
+  constraint documents_kind check (kind in ('open', 'bookmarks', 'extensions', 'settings', 'folders')),
   constraint documents_size check (octet_length(data::text) < 400000),
   constraint documents_device check (char_length(device) < 80)
 );
@@ -385,7 +385,7 @@ create table if not exists public.documents (
 -- A table made by an earlier run keeps the old list: set it again.
 alter table public.documents drop constraint if exists documents_kind;
 alter table public.documents add constraint documents_kind
-  check (kind in ('open', 'bookmarks', 'extensions', 'settings'));
+  check (kind in ('open', 'bookmarks', 'extensions', 'settings', 'folders'));
 
 alter table public.documents enable row level security;
 

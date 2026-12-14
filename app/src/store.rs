@@ -67,6 +67,11 @@ pub struct SavedFolder {
     pub name: String,
     #[serde(default)]
     pub collapsed: bool,
+    /// Sa couleur (`settings::SPACE_COLORS`) et son glyphe, vides : ceux d'un dossier ordinaire.
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
