@@ -13,6 +13,7 @@ mod devices_view;
 mod find_bar;
 mod zoom_view;
 mod clear_view;
+mod permissions_view;
 mod page_menu;
 mod history_panel;
 mod history_view;
@@ -450,6 +451,8 @@ pub struct Browser {
     zoom: crate::zoom::Zoom,
     /// Ce que le réglage « Effacer les données » va effacer.
     clearing: clear_view::Clearing,
+    /// Les autorisations de sites lues dans le moteur (`None` : pas encore demandées).
+    permissions: Option<Vec<crate::engine::SitePermission>>,
     /// La synchronisation en direct entre les appareils du compte.
     live: devices_view::LiveState,
     /// Ce qui est partagé avec le compte en dehors des espaces : onglets
@@ -725,6 +728,7 @@ impl Browser {
             find,
             zoom: crate::zoom::Zoom::load(!private),
             clearing: clear_view::Clearing::default(),
+            permissions: None,
             panel: None,
             whats_new: None,
             whats_new_pending,
@@ -1880,6 +1884,10 @@ impl Browser {
             Event::Found { id, active, total } => self.find_found(id, active, total, cx),
             Event::Zoom { id, factor } => self.zoom_reported(id, factor, cx),
             Event::Cleared { ok } => self.clear_finished(ok, cx),
+            Event::Permissions(list) => {
+                self.permissions = Some(list);
+                cx.notify();
+            }
             Event::PageFocused => {
                 // Un clic dans la page referme la barre de commande.
                 if self.bar.is_some() {
@@ -2223,6 +2231,7 @@ impl Browser {
                     self.downloads_dev_action(name, argument, window, cx)
                 }
                 "print" => self.run(Command::Print, window, cx),
+                "perm-list" | "perm-set" => self.permissions_dev_action(name, argument, window, cx),
                 "clear-set" | "clear-ask" | "clear-confirm" => self.clear_dev_action(name, argument, window, cx),
                 "zoom-in" | "zoom-out" | "zoom-reset" => self.zoom_dev_action(name, window, cx),
                 "page-menu" => self.open_page_menu(point(px(150.), px(120.)), window, cx),

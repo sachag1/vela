@@ -42,7 +42,7 @@ use webview2_com::{
     FrameWebMessageReceivedEventHandler, ProcessFailedEventHandler,
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
-    SourceChangedEventHandler,
+    SourceChangedEventHandler, GetNonDefaultPermissionSettingsCompletedHandler, SetPermissionStateCompletedHandler,
     WindowCloseRequestedEventHandler,
 };
 use windows::{
@@ -170,6 +170,10 @@ pub enum Cmd {
     Zoom { id: TabId, factor: f64 },
     /// Ouvre la fenêtre d'impression du moteur.
     Print { id: TabId },
+    /// Relit les autorisations de sites qui ne sont pas « demander ».
+    ListPermissions,
+    /// Règle une autorisation (`None` : la remettre à « demander »), puis relit la liste.
+    SetPermission { origin: String, kind: i32, allow: Option<bool> },
     /// Appuie sur un bouton du lecteur de la page (`toggle`, `next`, `previous`).
     Media { id: TabId, action: &'static str },
     /// Remet la page où un autre appareil en était : la part déjà défilée
@@ -264,9 +268,20 @@ pub enum Event {
     Zoom { id: TabId, factor: f64 },
     /// L'effacement demandé par `ClearData` est fini (`ok` faux : il a échoué).
     Cleared { ok: bool },
+    /// Les autorisations de sites changées (réponse à `ListPermissions`).
+    Permissions(Vec<SitePermission>),
     /// Le moteur est mort et redémarre : plus aucune page n'existe, celles
     /// qu'on regarde sont à redemander.
     Lost,
+}
+
+/// Une autorisation donnée ou refusée à un site : son origine, ce qu'elle
+/// couvre (`kind`, une valeur du moteur) et si elle est accordée.
+#[derive(Clone, Debug)]
+pub struct SitePermission {
+    pub origin: String,
+    pub kind: i32,
+    pub allowed: bool,
 }
 
 pub struct Engine {
@@ -911,6 +926,34 @@ impl State {
                     let _ = find.Stop();
                 }
             }),
+            Cmd::ListPermissions => self.list_permissions(),
+            Cmd::SetPermission { origin, kind, allow } => {
+                let Some(profile) = self.any_profile().and_then(|profile| profile.cast::<ICoreWebView2Profile4>().ok()) else {
+                    self.emit(Event::Permissions(Vec::new()));
+                    return;
+                };
+                let state = self.clone();
+                let handler = SetPermissionStateCompletedHandler::create(Box::new(move |result| {
+                    mark(&format!("autorisation réglée : {result:?}"));
+                    state.list_permissions();
+                    Ok(())
+                }));
+                let started = unsafe {
+                    profile.SetPermissionState(
+                        COREWEBVIEW2_PERMISSION_KIND(kind),
+                        &HSTRING::from(origin.as_str()),
+                        match allow {
+                            None => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                            Some(true) => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                            Some(false) => COREWEBVIEW2_PERMISSION_STATE_DENY,
+                        },
+                        &handler,
+                    )
+                };
+                if started.is_err() {
+                    self.list_permissions();
+                }
+            }
             Cmd::Print { id } => self.with(id, |tab| unsafe {
                 match tab.webview.cast::<ICoreWebView2_16>() {
                     Ok(webview) => {
@@ -978,6 +1021,51 @@ impl State {
                     self.emit(Event::Cleared { ok: false });
                 }
             }
+        }
+    }
+
+    /// Le profil du moteur : celui des extensions, sinon celui d'une page ouverte.
+    fn any_profile(&self) -> Option<ICoreWebView2Profile> {
+        self.tabs.borrow().values().find_map(|tab| unsafe {
+            tab.webview.cast::<ICoreWebView2_13>().and_then(|webview| webview.Profile()).ok()
+        })
+    }
+
+    /// Lit les autorisations qui ne sont pas « demander » et les envoie à l'interface.
+    fn list_permissions(self: &Rc<Self>) {
+        let Some(profile) = self.any_profile().and_then(|profile| profile.cast::<ICoreWebView2Profile4>().ok()) else {
+            self.emit(Event::Permissions(Vec::new()));
+            return;
+        };
+        let state = self.clone();
+        let handler = GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(move |result, list| {
+            let mut found = Vec::new();
+            if let (Ok(()), Some(list)) = (result, list) {
+                let mut count = 0u32;
+                unsafe {
+                    let _ = list.Count(&mut count);
+                }
+                // (borné : une liste démesurée ne doit pas peser sur l'interface)
+                for index in 0..count.min(500) {
+                    let Ok(setting) = (unsafe { list.GetValueAtIndex(index) }) else { continue };
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                    let mut permission = COREWEBVIEW2_PERMISSION_STATE::default();
+                    unsafe {
+                        let _ = setting.PermissionKind(&mut kind);
+                        let _ = setting.PermissionState(&mut permission);
+                    }
+                    let origin = pwstr(|value| unsafe { setting.PermissionOrigin(value) });
+                    if origin.is_empty() || origin.len() > 300 || permission == COREWEBVIEW2_PERMISSION_STATE_DEFAULT {
+                        continue;
+                    }
+                    found.push(SitePermission { origin, kind: kind.0, allowed: permission == COREWEBVIEW2_PERMISSION_STATE_ALLOW });
+                }
+            }
+            state.emit(Event::Permissions(found));
+            Ok(())
+        }));
+        if unsafe { profile.GetNonDefaultPermissionSettings(&handler) }.is_err() {
+            self.emit(Event::Permissions(Vec::new()));
         }
     }
 

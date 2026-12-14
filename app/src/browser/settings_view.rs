@@ -391,7 +391,7 @@ impl Browser {
                 rows
             }
             Section::Data => {
-                let mut rows = Vec::new();
+                let mut rows = self.permission_rows(cx);
                 // Un import par navigateur trouvé sur cet ordinateur.
                 for (index, source) in import::detected().into_iter().enumerate() {
                     let what = match source {
