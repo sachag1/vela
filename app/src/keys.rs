@@ -39,6 +39,11 @@ pub enum Command {
     /// La vue des téléchargements.
     Downloads,
     History,
+    /// Met ou retire la page des favoris.
+    ToggleBookmark,
+    /// La page des favoris.
+    Bookmarks,
+    ClosedTabs,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -75,6 +80,8 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, false, false, ",") => Settings,
         (true, false, false, "j") => Downloads,
         (true, false, false, "h") => History,
+        (true, true, false, "d") => ToggleBookmark,
+        (true, true, false, "o") => Bookmarks,
         _ => return None,
     })
 }
@@ -98,6 +105,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x48 => "h",
         0x4B => "k",
         0x4E => "n",
+        0x4F => "o",
         0x4C => "l",
         0x52 => "r",
         0x53 => "s",
@@ -137,6 +145,9 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::AdBlocker, "Réglages du bloqueur de publicité", "Ad Blocker Settings", ""),
     (Command::Downloads, "Téléchargements", "Downloads", "Ctrl+J"),
     (Command::History, "Historique", "History", "Ctrl+H"),
+    (Command::ToggleBookmark, "Ajouter aux favoris / Retirer des favoris", "Add to Bookmarks / Remove from Bookmarks", "Ctrl+Maj+D"),
+    (Command::Bookmarks, "Favoris", "Bookmarks", "Ctrl+Maj+O"),
+    (Command::ClosedTabs, "Onglets fermés récemment", "Recently Closed Tabs", ""),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 
@@ -150,6 +161,15 @@ mod tests {
         assert_eq!(key_name(0x4A).and_then(|name| command_for(true, false, false, name)), Some(Command::Downloads));
         assert_eq!(command_for(true, false, false, "h"), Some(Command::History));
         assert_eq!(key_name(0x48).and_then(|name| command_for(true, false, false, name)), Some(Command::History));
+    }
+
+    #[test]
+    fn bookmark_shortcuts_leave_ctrl_d_to_pinning() {
+        assert_eq!(command_for(true, false, false, "d"), Some(Command::TogglePin));
+        assert_eq!(command_for(true, true, false, "d"), Some(Command::ToggleBookmark));
+        assert_eq!(command_for(true, true, false, "o"), Some(Command::Bookmarks));
+        assert_eq!(key_name(0x4F).and_then(|name| command_for(true, true, false, name)), Some(Command::Bookmarks));
+        assert_eq!(key_name(0x44).and_then(|name| command_for(true, true, false, name)), Some(Command::ToggleBookmark));
     }
 
     #[test]

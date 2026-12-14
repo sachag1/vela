@@ -350,6 +350,8 @@ impl Browser {
                 can_back: false,
                 can_forward: false,
                 uid: String::new(),
+                name: String::new(),
+                folder: String::new(),
             }),
             icon_png: None,
             parent: source,
@@ -967,7 +969,7 @@ impl Browser {
                                 .text_color(rgb(th().dim))
                                 .child(t("Ouvert dans un nouvel onglet", "Opened in a new tab")),
                         )
-                        .child(div().truncate().text_size(px(13.)).child(tab.title.clone())),
+                        .child(div().overflow_hidden().line_clamp(1).text_ellipsis().text_size(px(13.)).child(tab.title.clone())),
                 )
                 .into_any_element(),
         )

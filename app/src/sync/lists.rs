@@ -89,9 +89,95 @@ pub fn fit(items: Vec<serde_json::Value>, limit: usize) -> Vec<serde_json::Value
     kept
 }
 
+/// Ce que devient le nom d'un favori présent des deux côtés.
+#[derive(Debug, Default, PartialEq)]
+pub struct Titles {
+    /// Les noms changés ailleurs, à prendre ici : (adresse, nom).
+    pub adopt: Vec<(String, String)>,
+    /// Les adresses dont le nom d'ici est à envoyer au compte.
+    pub push: Vec<String>,
+}
+
+/// Compare les noms des favoris communs à `local` et `remote`, à trois voix
+/// avec ce qui avait été convenu (`base`) : ce qui a changé d'un seul côté
+/// gagne ; si les deux ont changé, le nom d'ici reste et repart au compte. Un
+/// nom vide n'écrase jamais un nom.
+pub fn reconcile_titles(base: Option<&[serde_json::Value]>, local: &[serde_json::Value], remote: &[serde_json::Value]) -> Titles {
+    let title = |item: &serde_json::Value| item["title"].as_str().unwrap_or_default().to_string();
+    let url = |item: &serde_json::Value| item["url"].as_str().unwrap_or_default().to_string();
+    let remote_titles: std::collections::HashMap<String, String> = remote.iter().map(|item| (url(item), title(item))).collect();
+    let base_titles: std::collections::HashMap<String, String> = base.unwrap_or(&[]).iter().map(|item| (url(item), title(item))).collect();
+    let mut out = Titles::default();
+    for item in local {
+        let key = url(item);
+        let (mine, theirs) = (title(item), match remote_titles.get(&key) { Some(theirs) => theirs.clone(), None => continue });
+        if mine == theirs {
+            continue;
+        }
+        if mine.is_empty() {
+            out.adopt.push((key, theirs));
+        } else if theirs.is_empty() {
+            out.push.push(key);
+        } else if base_titles.get(&key) == Some(&mine) {
+            // (je n'ai pas touché au nom, l'autre oui)
+            out.adopt.push((key, theirs));
+        } else {
+            out.push.push(key);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn mark(url: &str, title: &str) -> serde_json::Value {
+        json!({ "url": url, "title": title })
+    }
+
+    #[test]
+    fn a_rename_travels_in_both_directions() {
+        let base = [mark("u", "Old")];
+        // Renommé ici seulement : le nom d'ici part.
+        let out = reconcile_titles(Some(&base), &[mark("u", "Mine")], &[mark("u", "Old")]);
+        assert_eq!(out, Titles { adopt: vec![], push: vec!["u".into()] });
+        // Renommé ailleurs seulement : on le prend.
+        let out = reconcile_titles(Some(&base), &[mark("u", "Old")], &[mark("u", "Theirs")]);
+        assert_eq!(out, Titles { adopt: vec![("u".into(), "Theirs".into())], push: vec![] });
+        // Renommé des deux côtés : le nom d'ici reste.
+        let out = reconcile_titles(Some(&base), &[mark("u", "Mine")], &[mark("u", "Theirs")]);
+        assert_eq!(out.push, vec!["u".to_string()]);
+        // Un nom vide n'efface rien, dans un sens comme dans l'autre.
+        let out = reconcile_titles(Some(&base), &[mark("u", "Old")], &[mark("u", "")]);
+        assert_eq!(out.push, vec!["u".to_string()]);
+        let out = reconcile_titles(Some(&base), &[mark("u", "")], &[mark("u", "Theirs")]);
+        assert_eq!(out.adopt.len(), 1);
+        // Pas de base (première synchro) : le nom d'ici gagne.
+        let out = reconcile_titles(None, &[mark("u", "Mine")], &[mark("u", "Theirs")]);
+        assert_eq!(out.push.len(), 1);
+        // Des noms identiques, ou un favori d'un seul côté : rien.
+        assert_eq!(reconcile_titles(Some(&base), &[mark("u", "Old"), mark("v", "V")], &[mark("u", "Old")]), Titles::default());
+    }
+
+    #[test]
+    fn a_bookmark_removed_here_is_not_brought_back_and_leaves_the_account() {
+        let url = |item: &serde_json::Value| item["url"].as_str().unwrap_or_default().to_string();
+        let (a, b) = (mark("a", "A"), mark("b", "B"));
+        let base = [a.clone(), b.clone()];
+        let closed = set(&["b"]);
+        let out = merge(Some(&base), &[a.clone()], &closed, &[a.clone(), b.clone()], true, url);
+        assert!(out.add_local.is_empty() && out.publish);
+        assert_eq!(out.merged, vec![a.clone()]);
+        // Sans le retrait noté, le favori reviendrait : c'est ce que `closed` évite.
+        let out = merge(Some(&base), &[a.clone()], &set(&[]), &[a.clone(), b.clone()], true, url);
+        assert_eq!(out.add_local, vec![b.clone()]);
+        // Retiré sur l'autre ordinateur : retiré ici, sans rien renvoyer.
+        let out = merge(Some(&base), &[a.clone(), b.clone()], &set(&[]), &[a.clone()], true, url);
+        assert_eq!(out.remove_local, vec!["b".to_string()]);
+        assert!(!out.publish);
+    }
 
     fn key(s: &&str) -> String {
         s.to_string()

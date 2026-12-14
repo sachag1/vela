@@ -47,6 +47,26 @@ pub struct SavedTab {
     /// n'a pas été tirée.
     #[serde(default)]
     pub uid: String,
+    /// Le nom choisi par l'utilisateur (vide : le titre de la page). Local : jamais envoyé au compte.
+    #[serde(default)]
+    pub name: String,
+    /// Le dossier où il range (vide : aucun). Local, comme le nom.
+    #[serde(default)]
+    pub folder: String,
+}
+
+/// Un dossier d'onglets : un seul niveau, dans un espace, pour des onglets
+/// épinglés ou ordinaires (jamais les deux).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedFolder {
+    pub id: String,
+    #[serde(default)]
+    pub space: String,
+    pub kind: Kind,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +95,8 @@ pub struct Session {
     pub next_id: u64,
     #[serde(default)]
     pub sidebar_docked: bool,
+    #[serde(default)]
+    pub folders: Vec<SavedFolder>,
 }
 
 impl Session {
@@ -209,7 +231,11 @@ impl History {
                 let Some(url) = fields.next() else { continue };
                 let title = fields.next().unwrap_or("").to_string();
                 match history.by_url.get(url) {
-                    Some(&index) => history.visits[index].bookmark = true,
+                    Some(&index) => {
+                        history.visits[index].bookmark = true;
+                        // (le nom gardé avec le favori l'emporte sur le titre de la page)
+                        history.rename_bookmark(url, &title);
+                    }
                     None => history.insert(Visit::new(url.to_string(), title, 1, 0, true)),
                 }
             }
@@ -383,6 +409,26 @@ impl History {
         self.visits.iter().filter(|visit| visit.bookmark).map(|visit| (visit.url.clone(), visit.title.clone())).collect()
     }
 
+    /// Cette page est-elle un favori ?
+    pub fn is_bookmark(&self, url: &str) -> bool {
+        self.by_url.get(url).is_some_and(|&index| self.visits[index].bookmark)
+    }
+
+    /// Change le nom d'un favori (jamais celui d'une page qui n'en est pas un).
+    /// Rend vrai si le nom a changé.
+    pub fn rename_bookmark(&mut self, url: &str, title: &str) -> bool {
+        let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+        let Some(&index) = self.by_url.get(url) else { return false };
+        let visit = &mut self.visits[index];
+        if !visit.bookmark || title.is_empty() || visit.title == title {
+            return false;
+        }
+        visit.haystack = format!("{} {}", visit.url.to_lowercase(), title.to_lowercase());
+        visit.title = title;
+        self.touch();
+        true
+    }
+
     /// Met ou retire un favori (la page est créée, sans visite, si besoin).
     pub fn set_bookmark(&mut self, url: &str, title: &str, on: bool) {
         match self.by_url.get(url) {
@@ -534,7 +580,8 @@ impl History {
                     known.visits += 1;
                 }
                 known.last = now();
-                if !title.is_empty() && title != known.title {
+                // (le nom d'un favori reste celui que la personne lui a donné)
+                if !title.is_empty() && title != known.title && (!known.bookmark || known.title.is_empty()) {
                     known.title = title.to_string();
                     known.haystack = format!("{} {}", url.to_lowercase(), title.to_lowercase());
                 }
@@ -1121,5 +1168,73 @@ mod tests {
         assert!(!history.dirty, "nothing changed, nothing to write");
         assert!(!history.merge_remote("https://a.example/", "A", 4, 1_000));
         assert!(history.dirty, "a real change is written");
+    }
+}
+
+#[cfg(test)]
+mod bookmark_tests {
+    use super::*;
+
+    fn marked() -> History {
+        let mut history = History::default();
+        history.record("https://a.example/", "A", true);
+        history.record("https://b.example/", "B", true);
+        history.set_bookmark("https://a.example/", "A", true);
+        history
+    }
+
+    #[test]
+    fn clearing_history_never_removes_a_bookmark() {
+        // (clear() efface des fichiers : un dossier à part, sous le verrou des essais disque)
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vela-marks-clear-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("VELA_DATA_DIR", &dir) };
+        let mut history = marked();
+        history.forget(&["https://a.example/".to_string()]);
+        assert!(history.is_bookmark("https://a.example/"));
+        history.clear_before(u64::MAX);
+        assert!(history.is_bookmark("https://a.example/"));
+        assert!(history.timeline("").is_empty());
+        history.clear();
+        assert_eq!(history.bookmarks(), vec![("https://a.example/".to_string(), "A".to_string())]);
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_renamed_bookmark_keeps_its_name_after_a_visit() {
+        let mut history = marked();
+        assert!(history.rename_bookmark("https://a.example/", "  Mon   site "));
+        assert_eq!(history.bookmarks()[0].1, "Mon site");
+        // La page change de titre : le nom choisi reste.
+        history.record("https://a.example/", "Autre titre", true);
+        assert_eq!(history.bookmarks()[0].1, "Mon site");
+        // Une page qui n'est pas un favori ne se renomme pas, un nom vide non plus.
+        assert!(!history.rename_bookmark("https://b.example/", "B2"));
+        assert!(!history.rename_bookmark("https://a.example/", "   "));
+        // La recherche suit le nouveau nom.
+        assert!(history.search("mon", 5).iter().any(|visit| visit.url == "https://a.example/"));
+    }
+
+    #[test]
+    fn bookmarks_survive_a_restart() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vela-marks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("VELA_DATA_DIR", &dir) };
+        let mut history = marked();
+        history.rename_bookmark("https://a.example/", "Nom");
+        history.save_if_dirty();
+        let again = History::load();
+        assert_eq!(again.bookmarks(), vec![("https://a.example/".to_string(), "Nom".to_string())]);
+        // Retiré : le fichier suit.
+        let mut again = again;
+        again.set_bookmark("https://a.example/", "", false);
+        again.save_if_dirty();
+        assert!(History::load().bookmarks().is_empty());
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
     }
 }

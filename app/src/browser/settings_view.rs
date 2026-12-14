@@ -433,6 +433,14 @@ impl Browser {
                     })],
                 ));
                 rows.push(Self::setting(
+                    t("Favoris", "Bookmarks"),
+                    t("Les pages gardées, à ouvrir, renommer ou retirer.", "Saved pages, to open, rename or remove."),
+                    vec![self.pill("open-bookmarks", t("Ouvrir", "Open"), false, cx, |this, window, cx| {
+                        this.panel = None;
+                        this.toggle_bookmarks_panel(window, cx);
+                    })],
+                ));
+                rows.push(Self::setting(
                     t("Vos données", "Your data"),
                     t("Tout reste sur cet ordinateur, dans un seul dossier.", "Everything stays on this computer, in one folder."),
                     vec![self.pill("open-data", t("Ouvrir le dossier", "Open folder"), false, cx, |_, _, _| {

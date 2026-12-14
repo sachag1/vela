@@ -407,7 +407,8 @@ impl Browser {
     /// Les favoris et les extensions d'ici ont-ils changé ?
     fn lists_watch(&mut self, now: Instant) {
         if self.docs.flows[1].active {
-            let signature: Vec<String> = self.bookmark_items().iter().map(key_url).collect();
+            // (l'adresse et le nom : renommer un favori compte comme un changement)
+            let signature: Vec<String> = self.bookmark_items().iter().map(|item| format!("{}\t{}", key_url(item), item["title"].as_str().unwrap_or_default())).collect();
             Self::touch(&mut self.docs.flows[1], signature, now);
         }
         if self.docs.flows[2].active {
@@ -975,6 +976,8 @@ impl Browser {
                 can_back: false,
                 can_forward: false,
                 uid: entry.uid,
+                name: String::new(),
+                folder: String::new(),
             },
         );
         self.dirty = true;
@@ -1075,11 +1078,18 @@ impl Browser {
             merged.extend(local.iter().filter(|item| spared.contains(&key(item))).cloned());
         }
         let remote_keys: HashSet<String> = items.iter().map(key).collect();
+        // Le nom d'un favori : ce qui a changé d'un seul côté gagne.
+        let titles = if index == 1 { lists::reconcile_titles(base.as_deref(), &local, &items) } else { lists::Titles::default() };
+        for (url, title) in &titles.adopt {
+            for item in merged.iter_mut().filter(|item| key_url(item) == *url) {
+                item["title"] = Value::String(title.chars().take(200).collect());
+            }
+        }
         if index == 1 {
             // Les favoris envoyés tiennent dans la limite du service : le
             // reste demeure ici et n'est pas compté comme retiré.
             merged = lists::fit(merged, BOOKMARKS_BYTES);
-            outcome.publish = merged.iter().map(key).collect::<HashSet<_>>() != remote_keys;
+            outcome.publish = merged.iter().map(key).collect::<HashSet<_>>() != remote_keys || !titles.push.is_empty();
         } else {
             merged.truncate(MAX_EXTENSIONS);
             outcome.publish = merged.iter().map(key).collect::<HashSet<_>>() != remote_keys;
@@ -1105,6 +1115,9 @@ impl Browser {
             }
             for url in &remove {
                 self.history.set_bookmark(url, "", false);
+            }
+            for (url, title) in &titles.adopt {
+                self.history.rename_bookmark(url, title);
             }
         } else {
             let closed_here: HashSet<String> = self.docs.state.as_ref().map(|state| state.extensions.closed.iter().cloned().collect()).unwrap_or_default();
@@ -1167,6 +1180,26 @@ impl Browser {
         .detach();
     }
 
+    /// L'utilisateur met ou retire un favori : le retrait est noté, pour que
+    /// la prochaine synchronisation ne le remette pas (et que le compte le
+    /// sache) ; un ajout défait ce retrait. Jamais en navigation privée.
+    pub(super) fn bookmark_set(&mut self, url: &str, title: &str, on: bool) {
+        if self.private {
+            return;
+        }
+        self.history.set_bookmark(url, title, on);
+        if let Some(state) = self.docs.state.as_mut() {
+            let known = state.bookmarks.closed.iter().any(|closed| closed == url);
+            if on && known {
+                state.bookmarks.closed.retain(|closed| closed != url);
+                state.save();
+            } else if !on && !known {
+                state.bookmarks.closed.push(url.to_string());
+                state.save();
+            }
+        }
+    }
+
     /// L'utilisateur retire une extension : le compte le saura.
     pub(super) fn docs_extension_removed(&mut self, folder: &str) {
         if !extensions::is_store_id(folder) {
@@ -1212,8 +1245,8 @@ impl Browser {
                     self.settings.sleep_tabs
                 ));
             }
-            "bookmark" => self.history.set_bookmark(value, "", true),
-            "unbookmark" => self.history.set_bookmark(value, "", false),
+            "bookmark" => self.bookmark_set(value, "", true),
+            "unbookmark" => self.bookmark_set(value, "", false),
             // L'onglet visible part dans l'espace de rang N.
             "move" => {
                 let space = value.parse::<usize>().ok().and_then(|rank| self.spaces.get(rank)).map(|space| space.id.clone());

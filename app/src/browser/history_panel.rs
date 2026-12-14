@@ -211,6 +211,7 @@ impl Browser {
         self.panel = None;
         self.tab_menu = None;
         self.downloads.open = false;
+        self.bookmarks_panel.open = false;
         self.whats_new = None;
         let state = &mut self.history_panel;
         state.open = true;
@@ -340,6 +341,8 @@ impl Browser {
     /// Retire une page de l'historique (et du compte, au prochain envoi).
     fn history_remove(&mut self, url: &str, cx: &mut Context<Self>) {
         self.history.forget(&[url.to_string()]);
+        self.closed.retain(|tab| tab.url != url);
+        self.closed_save();
         self.history_panel.removed = Some(Instant::now());
         cx.notify();
     }
@@ -349,6 +352,9 @@ impl Browser {
         let urls: Vec<String> = self.history.timeline("").into_iter().filter(|(_, _, last)| *last >= since).map(|(url, _, _)| url).collect();
         let count = urls.len();
         self.history.forget(&urls);
+        // (les onglets fermés de la période partent avec elle)
+        super::closed_panel::forget_since(&mut self.closed, since);
+        self.closed_save();
         self.history_panel.menu = Menu::Closed;
         self.say(if count == 0 {
             t("Rien à effacer sur cette période", "Nothing to clear in that period").to_string()
@@ -495,7 +501,7 @@ impl Browser {
                                     .min_w_0()
                                     .max_w(px(190.))
                                     .flex_none()
-                                    .truncate()
+                                    .overflow_hidden().line_clamp(1).text_ellipsis()
                                     .text_size(px(11.5))
                                     .text_color(rgba(th().faint))
                                     .child(host),
@@ -546,12 +552,17 @@ impl Browser {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden().line_clamp(1).text_ellipsis()
                     .text_size(px(15.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(t("Historique", "History")),
             )
             .when(!private, |header| header.child(self.field("history-search", &self.history_panel.search, 220., cx)))
+            .when(!private, |header| {
+                header.child(self.pill("history-bookmarks", t("Favoris", "Bookmarks"), false, cx, |this, window, cx| {
+                    this.run(Command::Bookmarks, window, cx)
+                }))
+            })
             .when(!private && total > 0, |header| {
                 header.child(self.pill("history-clear-menu", t("Effacer…", "Clear…"), menu != Menu::Closed, cx, |this, _, _| {
                     this.history_panel.menu = if this.history_panel.menu == Menu::Closed { Menu::Choose } else { Menu::Closed };
