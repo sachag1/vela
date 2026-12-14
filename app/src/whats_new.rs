@@ -30,7 +30,60 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 4] = [
+pub static RELEASES: [Release; 5] = [
+    Release {
+        version: "0.9.0",
+        notes: &[
+            Note {
+                lead: ("Historique et favoris.", "History and bookmarks."),
+                text: (
+                    "Ctrl+H ouvre tout ce que vous avez visité. L'étoile à côté de l'adresse garde une page, Ctrl+Maj+O les montre toutes.",
+                    "Ctrl+H opens everything you have visited. The star next to the address keeps a page, Ctrl+Shift+O shows them all.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Deux pages côte à côte.", "Two pages side by side."),
+                text: (
+                    "Ctrl+Maj+E, ou un clic droit sur un onglet. Tirez la séparation pour donner plus de place à l'une.",
+                    "Ctrl+Shift+E, or right-click a tab. Drag the divider to give one of them more room.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Des dossiers et vos propres noms.", "Folders, and your own names."),
+                text: (
+                    "Double-cliquez sur un onglet pour le renommer. Un clic droit le range dans un dossier.",
+                    "Double-click a tab to rename it. Right-click it to put it in a folder.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Lire et traduire.", "Read and translate."),
+                text: (
+                    "Ctrl+Maj+L ne garde que le texte d'un article. Le menu de la page la traduit avec Google, seulement quand vous le demandez.",
+                    "Ctrl+Shift+L keeps only the text of an article. The page menu translates it with Google, only when you ask.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Chercher, zoomer, imprimer.", "Find, zoom, print."),
+                text: (
+                    "Ctrl+F a sa propre barre, et Vela retient le zoom de chaque site.",
+                    "Ctrl+F has its own bar, and Vela remembers the zoom of each site.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Vous décidez de ce qui reste.", "You decide what stays."),
+                text: (
+                    "Le menu de la page règle la caméra, le micro et la position site par site. Dans les réglages, choisissez quoi effacer et sur quelle période.",
+                    "The page menu sets camera, microphone and location site by site. In Settings, choose what to clear and how far back.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "0.8.2",
         notes: &[
@@ -295,9 +348,9 @@ mod tests {
     #[test]
     fn version_without_notes_only_records() {
         // (une version plus récente que toutes les notes : on ne montre pas les anciennes)
-        assert!(matches!(decide(None, "0.9.0", true), Verdict::Record));
-        assert!(matches!(decide(Some("0.8.2"), "0.8.3", true), Verdict::Record));
-        assert_eq!(versions(decide(Some("0.7.0"), "0.8.3", true)), Some(vec!["0.8.2", "0.8.1", "0.8.0"]));
+        assert!(matches!(decide(None, "0.9.1", true), Verdict::Record));
+        assert!(matches!(decide(Some("0.9.0"), "0.9.1", true), Verdict::Record));
+        assert_eq!(versions(decide(Some("0.7.0"), "0.9.1", true)), Some(vec!["0.9.0", "0.8.2", "0.8.1", "0.8.0"]));
     }
 
     #[test]

@@ -57,6 +57,15 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
 - **Downloads** (`Ctrl+J`): Vela's own panel instead of the engine's flyout,
   with progress, speed, pause, cancel, retry and search; a ring in the sidebar
   while a file is coming in.
+- **History** (`Ctrl+H`) and **bookmarks** (`Ctrl+Shift+O`): searchable panels
+  over the page, and a star next to the address to keep it.
+- **Side by side** (`Ctrl+Shift+E`): two tabs in one window, with a divider you
+  can drag. The pair survives a restart.
+- **Folders and tab names**: right-click a tab to put it in a folder,
+  double-click it to rename it, and find recently closed tabs in their own list.
+- **Page tools**: find in page, zoom remembered per site, print, reader mode
+  (`Ctrl+Shift+L`), translation through Google when you ask, and camera,
+  microphone, location and other permissions site by site.
 - **Settings** (`Ctrl+,`): theme, glass, language, search engine, assistant,
   ad blocking level, clearing history and site data.
 - **Keyboard first**: Orbit's shortcuts, with `Cmd` becoming `Ctrl`.
@@ -153,7 +162,12 @@ Releases are built on GitHub Actions from this repository and each signing is ap
 | `Ctrl+,` | Settings |
 | `Ctrl+J` | Downloads |
 | `F11` | Full screen |
-| `Ctrl+F`, `Ctrl+P`, `F12`, zoom | The engine's own: find, print, DevTools |
+| `Ctrl+F`, `Ctrl+P`, `Ctrl` `+` / `-` / `0` | Find in page, print, zoom |
+| `Ctrl+H` | History |
+| `Ctrl+Shift+D` / `Ctrl+Shift+O` | Bookmark the page / show bookmarks |
+| `Ctrl+Shift+E` | Two pages side by side |
+| `Ctrl+Shift+L` | Reader mode |
+| `F12` | DevTools (the engine's own) |
 
 ## Build from source
 
@@ -180,8 +194,7 @@ also need CMake and Ninja, and download CEF (about 600 MB).
   [PRIVACY.md](PRIVACY.md)).
 - No extension toolbar: extensions are managed from Settings › Extensions, and
   their window opens in a tab ("Open"). Manifest V2 extensions do not load.
-- No split view, folders, tab renaming, reader mode, downloads list, private
-  windows or default-browser registration yet.
+- Folders and tab names stay on the computer where you made them.
 - Saved passwords cannot be listed or imported (a WebView2 limit).
 - The glass refracts Vela's own backdrop, not the web page behind it.
 - gpui takes about half a second to start; going lower means patching gpui.

@@ -181,9 +181,9 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::ZoomOut, "Zoom arrière", "Zoom Out", "Ctrl+-"),
     (Command::ZoomReset, "Zoom à 100 %", "Actual Size", "Ctrl+0"),
     (Command::Print, "Imprimer la page", "Print Page", "Ctrl+P"),
-    (Command::Reader, "Mode lecture", "Reader Mode", "Ctrl+Shift+L"),
+    (Command::Reader, "Mode lecture", "Reader Mode", "Ctrl+Maj+L"),
     (Command::Translate, "Traduire avec Google", "Translate with Google", ""),
-    (Command::SplitToggle, "Pages côte à côte", "Side by Side", "Ctrl+Shift+E"),
+    (Command::SplitToggle, "Pages côte à côte", "Side by Side", "Ctrl+Maj+E"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 

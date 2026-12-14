@@ -10,8 +10,11 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 
 | File or folder | What it is |
 |---|---|
-| `session.json` | Your spaces and tabs |
-| `history.tsv`, `bookmarks.tsv` | Visited addresses and titles, and bookmarks imported from another browser, in plain text like any browser history |
+| `session.json` | Your spaces, tabs, folders and the names you gave them |
+| `closed-tabs.json` | Tabs you closed recently, so that you can reopen them |
+| `downloads.json` | Your downloads list |
+| `zoom.tsv` | The zoom you chose, site by site |
+| `history.tsv`, `bookmarks.tsv` | Visited addresses and titles, and your bookmarks, in plain text like any browser history |
 | `icons\` | Site icons |
 | `Profile\` | The engine's profile: cookies, site data, cache, and saved passwords (encrypted by Windows for your user account) |
 | `Extensions\` | Extensions you installed, such as uBlock Origin Lite |
@@ -46,6 +49,10 @@ its official repository on GitHub. When you install an extension from
 Settings › Extensions, Vela downloads it from Google's servers (the Chrome
 Web Store), only when you ask. When you check for updates in Settings, it
 asks GitHub again.
+
+"Translate with Google" reopens the current page through Google Translate, in
+the same tab, only when you choose it: Google then receives the address of the
+page and its content. Vela refuses to do it for local addresses.
 
 "Ask an AI" opens your question in the AI service's own page, in a tab, only
 when you choose that row.
