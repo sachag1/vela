@@ -135,6 +135,8 @@ pub enum Cmd {
     Place { rect: FrameRect },
     /// Ce qu'on en montre : à droite de `left`, sous `top`, moins `cutout`.
     Clip { left: i32, top: i32, cutout: Option<Cutout> },
+    /// Une seconde découpe du cadre, à part (la carte du tour).
+    Extra { cutout: Option<Cutout> },
     FrameVisible { visible: bool },
     Create { id: TabId, url: String },
     Close { id: TabId },
@@ -767,6 +769,7 @@ impl State {
                 }
             }
             Cmd::Clip { left, top, cutout } => self.frame.set_clip(left, top, cutout),
+            Cmd::Extra { cutout } => self.frame.set_extra(cutout),
             Cmd::FrameVisible { visible } => self.frame.set_visible(visible),
             Cmd::Show { id } => {
                 self.shown.set(id);

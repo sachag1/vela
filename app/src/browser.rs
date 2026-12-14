@@ -31,6 +31,8 @@ mod spaces;
 mod split;
 mod motion;
 mod settings_view;
+mod tour_art;
+mod tour_view;
 mod whats_new_view;
 
 use spaces::{Leaving, SPACE_ICONS};
@@ -492,6 +494,8 @@ pub struct Browser {
     whats_new: Option<Vec<&'static Release>>,
     /// Les nouveautés à montrer dès que l'interface est calme.
     whats_new_pending: Option<Vec<&'static Release>>,
+    /// Le tour de bienvenue : voir `tour_view`.
+    tour: tour_view::Host,
     /// Un téléchargement ou un import est en cours.
     working: bool,
     /// Une version plus récente publiée, s'il y en a une.
@@ -712,6 +716,7 @@ impl Browser {
                 whats_new::Verdict::Nothing => None,
             }
         };
+        let tour = tour_view::Host::new(private);
         let glass: Rc<RefCell<GlassLayer>> = Rc::default();
         glass.borrow_mut().set_palette(th().top, th().bottom);
         // Le niveau du bloqueur : appliqué dès que l'extension est chargée.
@@ -821,6 +826,7 @@ impl Browser {
             panel: None,
             whats_new: None,
             whats_new_pending,
+            tour,
             working: false,
             update: None,
             updating: false,
@@ -953,6 +959,7 @@ impl Browser {
             || self.find.open
             || self.picker.is_some()
             || self.tab_menu.is_some()
+            || self.tour_keys()
     }
 
     /// Rend le clavier à la page s'il est resté sur la fenêtre de Vela alors
@@ -1709,6 +1716,7 @@ impl Browser {
         if self.glance_command(command, window, cx) {
             return;
         }
+        self.tour_saw(command, cx);
         let active = self.active;
         match command {
             Command::NewTab => self.open_bar(true, window, cx),
@@ -1845,6 +1853,7 @@ impl Browser {
                     self.engine.send(Cmd::Print { id });
                 }
             }
+            Command::Tour => self.tour_start(None, window, cx),
             Command::Settings => {
                 self.bar = None;
                 self.whats_new = None;
@@ -2192,6 +2201,7 @@ impl Browser {
             self.history.save_if_dirty();
         }
         self.whats_new_tick(window, cx);
+        self.tour_tick(window, cx);
         self.account_tick(cx);
         self.live_tick(cx);
         self.docs_tick(cx);
@@ -2262,6 +2272,7 @@ impl Browser {
                 "close" => self.run(Command::CloseTab, window, cx),
                 "update" => self.start_update(cx),
                 "whatsnew" => self.whats_new_dev_action(argument, window, cx),
+                "tour" => self.tour_dev_action(argument, window, cx),
                 "make-default" => self.make_default(cx),
                 "settings" => {
                     self.panel = Some(match argument {
@@ -2679,6 +2690,9 @@ impl Browser {
         }
         if self.panel == Some(settings_view::Section::Extensions) && key == "enter" {
             return self.extensions_enter(cx);
+        }
+        if !modifiers.control && !modifiers.alt && self.tour_key(key, modifiers.shift, window, cx) {
+            return;
         }
         if let Some(command) = keys::command_for(modifiers.control, modifiers.shift, modifiers.alt, key) {
             if self.bar.is_some() {
@@ -4283,6 +4297,7 @@ impl Render for Browser {
             );
         }
 
+        root = root.children(self.tour_layer(view, page_left, scale, window, cx));
         if let (Some(bar), Some(bounds)) = (&self.bar, bar_bounds) {
             root = root.child(self.command_bar(bar, bounds, cx));
         }

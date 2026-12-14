@@ -449,6 +449,11 @@ impl Browser {
                     vec![self.pill("whats-new", t("Afficher", "Show"), false, cx, |this, window, cx| this.show_current_whats_new(window, cx))],
                 ),
                 Self::setting(
+                    t("Tour de bienvenue", "Welcome tour"),
+                    t("Les gestes de Vela en une minute, à faire dans le navigateur.", "Vela's gestures in one minute, right in the browser."),
+                    vec![self.pill("tour", t("Lancer", "Start"), false, cx, |this, window, cx| this.tour_start(None, window, cx))],
+                ),
+                Self::setting(
                     t("Navigateur par défaut", "Default browser"),
                     if self.is_default {
                         t("Les liens que vous ouvrez dans vos autres applications arrivent dans Vela.", "Links you open in your other apps arrive in Vela.")

@@ -58,6 +58,8 @@ pub struct PageFrame {
     ///
     /// [`set_only`]: PageFrame::set_only
     only: Cell<Option<Cutout>>,
+    /// Une seconde découpe, à part de la première (la carte du tour).
+    extra: Cell<Option<Cutout>>,
     /// Les rectangles `[x, y, largeur, hauteur]` des pages montrées côte à
     /// côte : le cadre ne montre qu'eux, l'écart entre les deux laisse voir
     /// l'interface.
@@ -120,6 +122,7 @@ impl PageFrame {
             last: Cell::new(None),
             clip: Cell::new(None),
             only: Cell::new(None),
+            extra: Cell::new(None),
             shapes: Cell::new(None),
             visible: Cell::new(false),
         }
@@ -239,9 +242,27 @@ impl PageFrame {
         }
     }
 
+    /// Une seconde découpe, qui s'ajoute à celle de [`set_clip`] et survit
+    /// aux déplacements du cadre. `None` la retire.
+    ///
+    /// [`set_clip`]: PageFrame::set_clip
+    pub fn set_extra(&self, extra: Option<Cutout>) {
+        if self.extra.replace(extra) != extra {
+            self.apply_region();
+        }
+    }
+
     fn apply_region(&self) {
         let (left, top, cutout) = self.clip.get().unwrap_or((0, 0, None));
         let (width, height) = self.size();
+        let extra = self.extra.get();
+        let carve = |region| unsafe {
+            if let Some([x, y, w, h, radius]) = extra {
+                let hole = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, radius * 2, radius * 2);
+                CombineRgn(Some(region), Some(region), Some(hole), RGN_DIFF);
+                let _ = DeleteObject(hole.into());
+            }
+        };
         unsafe {
             if let Some([x, y, w, h, radius]) = self.only.get() {
                 let region = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, radius * 2, radius * 2);
@@ -258,10 +279,11 @@ impl PageFrame {
                     CombineRgn(Some(region), Some(region), Some(rest), RGN_AND);
                     let _ = DeleteObject(rest.into());
                 }
+                carve(region);
                 SetWindowRgn(self.hwnd, Some(region), true);
                 return;
             }
-            if left <= 0 && top <= 0 && cutout.is_none() && self.shapes.get().is_none() {
+            if left <= 0 && top <= 0 && cutout.is_none() && extra.is_none() && self.shapes.get().is_none() {
                 SetWindowRgn(self.hwnd, None, true);
                 return;
             }
@@ -281,6 +303,7 @@ impl PageFrame {
                 CombineRgn(Some(region), Some(region), Some(hole), RGN_DIFF);
                 let _ = DeleteObject(hole.into());
             }
+            carve(region);
             // Windows devient propriétaire de la région.
             SetWindowRgn(self.hwnd, Some(region), true);
         }

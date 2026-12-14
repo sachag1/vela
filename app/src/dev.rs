@@ -7,7 +7,7 @@
 //! mises à jour. Une version publiée les ignore : elles n'existent que dans
 //! un programme compilé avec `--features dev-tools`.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// La valeur d'une variable d'essai, ou rien dans une version publiée.
 pub fn var(name: &str) -> Option<String> {
@@ -18,7 +18,8 @@ pub fn var(name: &str) -> Option<String> {
     }
 }
 
-static FRENCH: OnceLock<bool> = OnceLock::new();
+// (un atomique : le tour de bienvenue change la langue sans redémarrer)
+static FRENCH: AtomicBool = AtomicBool::new(false);
 
 /// Choisit la langue : celle demandée dans les réglages (« fr » ou « en »),
 /// sinon celle de Windows. Français si Windows est en français, anglais sinon.
@@ -33,12 +34,12 @@ pub fn set_language(wanted: Option<&str>) {
             language & 0x3ff == 0x0c
         }
     };
-    let _ = FRENCH.set(french);
+    FRENCH.store(french, Ordering::Relaxed);
 }
 
 /// Le texte dans la langue de l'interface.
 pub fn t(french: &'static str, english: &'static str) -> &'static str {
-    if *FRENCH.get().unwrap_or(&false) {
+    if FRENCH.load(Ordering::Relaxed) {
         french
     } else {
         english

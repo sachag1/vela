@@ -24,6 +24,7 @@ mod store;
 mod sync;
 mod translate;
 mod text_input;
+mod tour;
 mod update;
 mod whats_new;
 mod zoom;

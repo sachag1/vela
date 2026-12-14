@@ -277,7 +277,7 @@ impl Browser {
                     .border_t_1()
                     .border_color(rgba(th().stroke))
                     .child(link)
-                    .child(button),
+                    .child(div().flex().flex_none().items_center().gap(px(6.)).children(self.tour_in_news(cx)).child(button)),
             )
             .into_any_element()
     }

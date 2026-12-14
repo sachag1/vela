@@ -36,6 +36,7 @@ pub enum Command {
     DevTools,
     AdBlocker,
     Settings,
+    Tour,
     /// La vue des téléchargements.
     Downloads,
     History,
@@ -185,6 +186,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Translate, "Traduire avec Google", "Translate with Google", ""),
     (Command::SplitToggle, "Pages côte à côte", "Side by Side", "Ctrl+Maj+E"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
+    (Command::Tour, "Tour de bienvenue", "Welcome Tour", ""),
 ];
 
 #[cfg(test)]
