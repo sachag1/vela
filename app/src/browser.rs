@@ -12,6 +12,7 @@ mod downloads_view;
 mod devices_view;
 mod find_bar;
 mod zoom_view;
+mod page_menu;
 mod history_panel;
 mod history_view;
 mod open_view;
@@ -238,6 +239,8 @@ struct Media {
 struct TabMenu {
     tab: TabId,
     at: Point<Pixels>,
+    /// Le menu « … » de la page, et non celui d'un onglet.
+    page: bool,
 }
 
 /// Ce que fait une entrée du menu d'un onglet.
@@ -254,6 +257,8 @@ enum MenuAction {
     Close,
     CloseOthers,
     CloseBelow,
+    Find,
+    Print,
 }
 
 /// Une ligne du menu : une entrée (son glyphe, son texte, le même en anglais
@@ -262,6 +267,8 @@ enum MenuRow {
     Item(String, SharedString, String, MenuAction),
     Separator,
     Heading(SharedString),
+    /// La ligne de zoom du menu de la page : « − 100 % + ».
+    Zoom,
 }
 
 const MENU_WIDTH: f32 = 232.0;
@@ -1284,7 +1291,7 @@ impl Browser {
         if self.picker.is_some() {
             self.close_picker(window, cx);
         }
-        self.tab_menu = Some(TabMenu { tab, at });
+        self.tab_menu = Some(TabMenu { tab, at, page: false });
         // Le clavier passe de la page à l'interface (pour Échap).
         unsafe {
             let _ = SetFocus(Some(HWND(self.hwnd as *mut _)));
@@ -1307,6 +1314,9 @@ impl Browser {
     /// Les lignes du menu d'un onglet : seulement ce qui a un sens pour lui,
     /// par groupes séparés d'un trait fin.
     fn menu_rows(&self, id: TabId) -> Vec<MenuRow> {
+        if self.tab_menu.as_ref().is_some_and(|menu| menu.page) {
+            return self.page_menu_rows();
+        }
         let Some(tab) = self.tab(id) else { return Vec::new() };
         let item = |glyph: &str, fr: &'static str, en: &'static str, action: MenuAction| {
             MenuRow::Item(glyph.to_string(), t(fr, en).into(), en.to_string(), action)
@@ -1403,8 +1413,10 @@ impl Browser {
             MenuAction::Close => self.close(id, window, cx),
             MenuAction::CloseOthers => self.close_normals(id, |_, _| true, window, cx),
             MenuAction::CloseBelow => self.close_normals(id, |rank, here| rank > here, window, cx),
+            MenuAction::Find => self.open_find(window, cx),
+            MenuAction::Print => self.engine.send(Cmd::Print { id }),
         }
-        if self.bar.is_none() && self.picker.is_none() {
+        if self.bar.is_none() && self.picker.is_none() && !self.find.open {
             if let Some(active) = self.active {
                 self.engine.send(Cmd::Focus { id: active });
             }
@@ -1418,7 +1430,7 @@ impl Browser {
             + rows
                 .iter()
                 .map(|row| match row {
-                    MenuRow::Item(..) => MENU_ROW,
+                    MenuRow::Item(..) | MenuRow::Zoom => MENU_ROW,
                     MenuRow::Heading(_) => MENU_HEADING,
                     MenuRow::Separator => MENU_SEPARATOR,
                 })
@@ -2207,6 +2219,7 @@ impl Browser {
                 }
                 "print" => self.run(Command::Print, window, cx),
                 "zoom-in" | "zoom-out" | "zoom-reset" => self.zoom_dev_action(name, window, cx),
+                "page-menu" => self.open_page_menu(point(px(150.), px(120.)), window, cx),
                 "find" | "find-next" | "find-prev" | "find-close" => self.find_dev_action(name, argument, window, cx),
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
@@ -2934,6 +2947,7 @@ impl Browser {
                             .child(command_bar::ICON_SEARCH),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(host))
+                    .when(self.active.is_some(), |row| row.child(self.page_menu_button(cx)))
                     // Copier le lien de la page, sans ouvrir la barre : une
                     // coche confirme, puis le bouton revient.
                     .when(self.active.is_some(), |row| {
@@ -3518,6 +3532,7 @@ impl Browser {
                 MenuRow::Separator => list.child(
                     div().h(px(MENU_SEPARATOR)).flex().items_center().child(div().h(px(1.)).w_full().bg(rgba(th().stroke))),
                 ),
+                MenuRow::Zoom => list.child(self.zoom_row(cx)),
                 MenuRow::Heading(text) => list.child(
                     div()
                         .h(px(MENU_HEADING))
