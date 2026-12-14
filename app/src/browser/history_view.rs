@@ -235,6 +235,7 @@ impl Browser {
 
     /// « Effacer l'historique » : ici, et sur le compte si le partage est actif.
     pub(super) fn clear_history(&mut self) {
+        self.thumbs_forget(None);
         self.history.clear();
         self.closed.clear();
         self.closed_save();

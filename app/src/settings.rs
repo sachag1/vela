@@ -222,6 +222,8 @@ pub struct Settings {
     pub default_prompt: bool,
     /// Mettre en pause les onglets qu'on ne regarde plus, pour la mémoire.
     pub sleep_tabs: bool,
+    /// La miniature d'un onglet, quand la souris s'attarde sur sa ligne.
+    pub tab_preview: bool,
     /// La dernière version dont on a montré les nouveautés (ou notée à la
     /// première installation). Sans elle, on ne sait pas d'où l'on vient.
     pub last_version: Option<String>,
@@ -243,6 +245,7 @@ impl Default for Settings {
             strict_tracking: false,
             default_prompt: true,
             sleep_tabs: true,
+            tab_preview: true,
             last_version: None,
             private: false,
         }

@@ -76,6 +76,8 @@ const WM_EXTENSIONS: u32 = WM_APP + 2;
 const WM_SERVICE_DONE: u32 = WM_APP + 3;
 /// Le moteur est mort : tout lâcher, prévenir l'interface.
 const WM_ENGINE_LOST: u32 = WM_APP + 4;
+/// Le temps laissé à une page quittée pour finir sa miniature.
+const POSE: Duration = Duration::from_millis(800);
 /// Le relancer.
 const WM_ENGINE_START: u32 = WM_APP + 5;
 /// Recréer les pages dont la création a échoué.
@@ -192,6 +194,9 @@ pub enum Cmd {
     TrackingPrevention { strict: bool },
     /// Photographie une page (JPEG), rendue par [`Event::Snapshot`].
     Snapshot { id: TabId },
+    /// La même photographie, pour les miniatures, rendue par [`Event::Thumbnail`].
+    /// Vide si la page n'est pas à l'écran : jamais de quoi en réveiller une.
+    Thumbnail { id: TabId },
     /// L'aperçu flottant : cette page seule est montrée, dans ce rectangle
     /// arrondi du cadre (pixels du cadre, puis le rayon), à la place de la
     /// page courante. `None` : retour à la page de [`Cmd::Show`].
@@ -244,6 +249,8 @@ pub enum Event {
     Glance { source: TabId, url: String, at: Option<(f32, f32)> },
     /// La photographie demandée par [`Cmd::Snapshot`] (vide si elle a échoué).
     Snapshot { id: TabId, jpeg: Vec<u8> },
+    /// La photographie demandée par [`Cmd::Thumbnail`] (vide si elle a échoué).
+    Thumbnail { id: TabId, jpeg: Vec<u8> },
     /// Échap tapé dans la page de l'aperçu flottant.
     Escape { id: TabId },
     /// La page s'est fermée elle-même.
@@ -408,6 +415,8 @@ struct State {
     /// L'aperçu flottant, quand il y en a un : sa page, son rectangle dans le
     /// cadre et son rayon. Il est alors seul montré.
     overlay: Cell<Option<(TabId, FrameRect, i32)>>,
+    /// La page qu'on photographie pour sa miniature, et depuis quand.
+    posing: Cell<Option<(TabId, Instant)>>,
     /// L'affichage double : la page compagne, puis les rectangles de la page
     /// montrée et de la compagne dans le cadre.
     split: Cell<Option<(TabId, FrameRect, FrameRect)>>,
@@ -470,6 +479,7 @@ fn run(
         size: Cell::new((0, 0)),
         shown: Cell::new(None),
         overlay: Cell::new(None),
+        posing: Cell::new(None),
         split: Cell::new(None),
         private,
         strict_tracking: Cell::new(false),
@@ -805,7 +815,20 @@ impl State {
                 self.set_memory_levels();
                 self.recover();
             }
-            Cmd::Snapshot { id } => self.snapshot(id),
+            Cmd::Snapshot { id } => self.snapshot(id, |id, jpeg| Event::Snapshot { id, jpeg }),
+            Cmd::Thumbnail { id } => {
+                let answer = |id, jpeg| Event::Thumbnail { id, jpeg };
+                if self.shown.get() == Some(id) && self.attached.get() && self.painted.borrow().contains(&id) {
+                    self.posing.set(Some((id, Instant::now())));
+                    self.snapshot(id, answer);
+                } else {
+                    self.emit(answer(id, Vec::new()));
+                    // (une page quittée posait encore, en vain : on la range)
+                    if self.posing.take().is_some() {
+                        self.apply();
+                    }
+                }
+            }
             Cmd::Close { id } => {
                 if self.overlay.get().is_some_and(|(page, ..)| page == id) {
                     self.overlay.set(None);
@@ -1456,6 +1479,12 @@ impl State {
                     None => (attached && shown == Some(*id), RECT { left: 0, top: 0, right: width, bottom: height }),
                 },
             };
+            // Une page cachée ne finit jamais sa photo : celle qu'on quitte
+            // pose encore un instant, hors du cadre.
+            if !visible && attached && self.posing.get().is_some_and(|(page, since)| page == *id && since.elapsed() < POSE) {
+                let _ = unsafe { tab.controller.SetBounds(RECT { left: -width - 8, top: 0, right: -8, bottom: height }) };
+                continue;
+            }
             unsafe {
                 if visible {
                     let _ = tab.controller.SetBounds(bounds);
@@ -1476,7 +1505,7 @@ impl State {
 
     /// Photographie la page, pour le fond flou de l'aperçu flottant. La
     /// réponse arrive toujours, vide si la page n'a rien pu donner.
-    fn snapshot(self: Rc<Self>, id: TabId) {
+    fn snapshot(self: Rc<Self>, id: TabId, answer: fn(TabId, Vec<u8>) -> Event) {
         let started = Instant::now();
         let stream = unsafe { SHCreateMemStream(None) };
         let asked = match (self.tabs.borrow().get(&id), stream) {
@@ -1490,7 +1519,13 @@ impl State {
                         jpeg.len() / 1024,
                         started.elapsed().as_millis()
                     ));
-                    state.emit(Event::Snapshot { id, jpeg });
+                    state.emit(answer(id, jpeg));
+                    if state.posing.get().is_some_and(|(page, _)| page == id) {
+                        state.posing.set(None);
+                        if state.shown.get() != Some(id) {
+                            state.apply();
+                        }
+                    }
                     Ok(())
                 }));
                 unsafe {
@@ -1502,7 +1537,7 @@ impl State {
             _ => false,
         };
         if !asked {
-            self.emit(Event::Snapshot { id, jpeg: Vec::new() });
+            self.emit(answer(id, Vec::new()));
         }
     }
 

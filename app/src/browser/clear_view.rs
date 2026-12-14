@@ -150,6 +150,9 @@ impl Browser {
         let now = store::now();
         let since = period.since(now);
         self.clearing.confirm = false;
+        if history || cookies || cache {
+            self.thumbs_forget(since);
+        }
         if history {
             match since {
                 None => self.clear_history(),
