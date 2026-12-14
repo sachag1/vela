@@ -73,7 +73,7 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   microphone, location and other permissions site by site.
 - **Settings** (`Ctrl+,`): theme, glass, language, search engine, assistant,
   ad blocking level, clearing history and site data.
-- **Tidy my tabs**: a small language model groups your open tabs by topic, in
+- **Tidy tabs**: a small language model groups your open tabs by topic, in
   folders it names. It runs on your computer. The model (about 72 MB) is
   downloaded once, the first time you accept it, and can be removed from
   Settings.

@@ -2726,6 +2726,17 @@ impl Browser {
         } else {
             bar.rows.get(bar.selected).cloned()
         };
+        // Une commande ouvre souvent un panneau : rendre d'abord le clavier à la
+        // page le refermerait aussitôt, comme un clic dans la page. Elle ne le
+        // reçoit qu'après, si rien ne s'est ouvert.
+        if let Some(Action::Run(command)) = row.as_ref().map(|row| &row.action) {
+            let command = *command;
+            self.bar = None;
+            window.focus(&self.focus);
+            self.run(command, window, cx);
+            self.keyboard_to_page();
+            return cx.notify();
+        }
         self.close_bar(cx);
         let Some(row) = row else { return };
         match row.action {

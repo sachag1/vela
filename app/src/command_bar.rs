@@ -135,24 +135,24 @@ pub fn rows(
 
     if query.chars().count() >= 2 {
         let words: Vec<&str> = lower.split_whitespace().collect();
-        rows.extend(
-            PALETTE
-                .iter()
-                .filter(|(_, french, english, _)| {
-                    // (on trouve une commande dans l'une ou l'autre langue)
-                    let names = format!("{} {}", french.to_lowercase(), english.to_lowercase());
-                    words.iter().all(|word| names.contains(word))
-                })
-                .take(4)
-                .map(|(command, french, english, shortcut)| Row {
-                    icon: ICON_COMMAND,
-                    title: t(french, english).to_string(),
-                    detail: String::new(),
-                    hint: shortcut.replace("Maj", t("Maj", "Shift")),
-                    action: Action::Run(*command),
-                    new_tab: false,
-                }),
-        );
+        let mut found: Vec<_> = PALETTE
+            .iter()
+            .filter(|(_, french, english, _)| {
+                // (on trouve une commande dans l'une ou l'autre langue)
+                let names = format!("{} {}", french.to_lowercase(), english.to_lowercase());
+                words.iter().all(|word| names.contains(word))
+            })
+            .collect();
+        // Le nom exact d'abord : « réglages » ouvre les réglages.
+        found.sort_by_key(|(_, french, english, _)| french.to_lowercase() != lower && english.to_lowercase() != lower);
+        rows.extend(found.into_iter().take(4).map(|(command, french, english, shortcut)| Row {
+            icon: ICON_COMMAND,
+            title: t(french, english).to_string(),
+            detail: String::new(),
+            hint: shortcut.replace("Maj", t("Maj", "Shift")),
+            action: Action::Run(*command),
+            new_tab: false,
+        }));
     }
 
     let words: Vec<&str> = lower.split_whitespace().collect();

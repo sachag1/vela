@@ -155,11 +155,11 @@ fn french() -> bool {
 }
 
 /// Où en est une ligne partie de `delta` plus haut ou plus bas : ce qu'il lui reste
-/// à parcourir, et son opacité. Elle ne redevient pleine qu'en arrivant : deux lignes
-/// qui se croisent ne se brouillent pas, et la liste semble se poser.
+/// à parcourir, et son opacité. Elle ne se montre qu'en arrivant : deux lignes qui
+/// se croisent ne se brouillent pas, et la liste semble se poser.
 fn flown(delta: f32, progress: f32) -> (f32, f32) {
     let left = delta * (1.0 - bezier(motion::OUT_EXPO, progress.clamp(0.0, 1.0)));
-    (left, 1.0 - 0.88 * (left.abs() / 24.0).min(1.0))
+    (left, 1.0 - (left.abs() / 24.0).min(1.0))
 }
 
 /// « 12 onglets rangés en 3 groupes », ou le nom du groupe s'il n'y en a qu'un.
@@ -239,7 +239,7 @@ impl Browser {
             .collect()
     }
 
-    /// Le bouton « Ranger » et la commande « Ranger mes onglets ».
+    /// Le bouton « Ranger » et la commande « Ranger les onglets ».
     pub(super) fn tidy_run(&mut self, cx: &mut Context<Self>) {
         self.tidy.offer = None;
         self.tidy.declined.clear();
@@ -809,9 +809,9 @@ mod tests {
     }
 
     #[test]
-    fn a_flying_row_is_faint_until_it_lands() {
+    fn a_flying_row_is_unseen_until_it_lands() {
         let (left, opacity) = flown(240.0, 0.0);
-        assert!((left - 240.0).abs() < 0.01 && (opacity - 0.12).abs() < 0.01);
+        assert!((left - 240.0).abs() < 0.01 && opacity < 0.01);
         assert_eq!(flown(240.0, 1.0), (0.0, 1.0));
         assert_eq!(flown(-240.0, 7.0), (0.0, 1.0));
         // (une ligne qui ne bouge presque pas ne pâlit presque pas)

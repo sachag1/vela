@@ -17,7 +17,7 @@
 //! # Brancher les nouveautés des autres branches
 //!
 //! Deux étapes montrent des fonctions qui ne sont pas dans cette branche :
-//! « Ranger mes onglets » et les pépites. Elles sont décrites dans [`TIDY`] et
+//! « Ranger les onglets » et les pépites. Elles sont décrites dans [`TIDY`] et
 //! [`GEMS`], chacune avec un [`Link`]. Tant que le lien est `Link::Missing`,
 //! l'étape ou la pépite n'est pas montrée. Pour brancher :
 //! - `Link::Command(Command::X)` si la fonction est une commande : la carte
@@ -73,12 +73,11 @@ pub struct Feature {
     pub keys: &'static [&'static str],
 }
 
-/// « Ranger mes onglets », par l'IA locale. À BRANCHER : mettre
-/// `Link::Command(Command::…)` avec la commande de cette fonction.
+/// « Ranger les onglets », par l'IA locale.
 pub static TIDY: Feature = Feature {
     link: Link::Command(Command::Tidy),
     art: Art::Tidy,
-    name: ("Ranger mes onglets", "Tidy my tabs"),
+    name: ("Ranger les onglets", "Tidy tabs"),
     text: (
         "Vela regroupe vos onglets par sujet. L'IA tourne sur votre ordinateur : rien n'en sort.",
         "Vela groups your tabs by topic. The AI runs on your computer: nothing leaves it.",

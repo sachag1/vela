@@ -792,9 +792,8 @@ impl Browser {
                     .hover(|style| style.bg(rgba(0xffffff33))),
                 Look::Chosen => button.bg(rgba(0xffffff24)),
                 Look::Soft => button
-                    .bg(rgba(0xffffff0a))
-                    .text_color(rgb(th().dim))
-                    .hover(|style| style.bg(rgba(0xffffff17)).text_color(rgb(th().text))),
+                    .bg(rgba(0xffffff12))
+                    .hover(|style| style.bg(rgba(0xffffff1f))),
                 Look::Quiet => button.text_color(rgb(th().dim)).hover(|style| style.text_color(rgb(th().text))),
             })
             .on_click(cx.listener(move |this, _, window, cx| {

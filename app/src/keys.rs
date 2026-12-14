@@ -208,7 +208,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Overview, "Vue d'ensemble des onglets", "Tab Overview", "Ctrl+Maj+A"),
     (Command::Capture, "Capturer la page", "Capture Page", "Ctrl+Maj+S"),
     (Command::FloatVideo, "Vidéo flottante", "Floating Video", "Ctrl+Maj+P"),
-    (Command::Tidy, "Ranger mes onglets", "Tidy My Tabs", ""),
+    (Command::Tidy, "Ranger les onglets", "Tidy Tabs", ""),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
     (Command::Tour, "Tour de bienvenue", "Welcome Tour", ""),
     (Command::ImportBrowser, "Importer depuis Arc ou un autre navigateur", "Import from Arc or Another Browser", ""),
