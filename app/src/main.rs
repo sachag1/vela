@@ -8,6 +8,7 @@
 mod account;
 mod blocker;
 mod browser;
+mod capture;
 mod command_bar;
 mod default_browser;
 mod dev;
@@ -18,6 +19,7 @@ mod import;
 mod instance;
 mod keys;
 mod markdown;
+mod pip;
 mod private;
 mod settings;
 mod store;

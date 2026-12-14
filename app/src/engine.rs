@@ -68,6 +68,9 @@ use windows::{
 
 use crate::keys::{self, Command};
 
+mod devtools;
+pub use devtools::{evaluated, evaluation, Devtools};
+
 pub type TabId = u64;
 pub type DownloadId = u64;
 
@@ -207,6 +210,10 @@ pub enum Cmd {
     /// Redemande où en est chaque téléchargement : WebView2 ne prévient pas
     /// toujours de la fin d'un fichier (un programme, par exemple).
     DownloadsPoll,
+    /// Une question posée à une page par le protocole DevTools.
+    Devtools(devtools::Call),
+    /// La page dont la vidéo flotte : elle garde sa mémoire.
+    FloatingVideo { id: Option<TabId> },
 }
 
 /// Où en est un téléchargement, vu du moteur.
@@ -806,6 +813,8 @@ impl State {
                 self.recover();
             }
             Cmd::Snapshot { id } => self.snapshot(id),
+            Cmd::Devtools(call) => self.devtools(call),
+            Cmd::FloatingVideo { id } => self.set_floating(id),
             Cmd::Close { id } => {
                 if self.overlay.get().is_some_and(|(page, ..)| page == id) {
                     self.overlay.set(None);
@@ -1402,7 +1411,7 @@ impl State {
         let floating = self.overlay.get().map(|(page, ..)| page);
         let companion = self.pair().map(|(id, ..)| id);
         for (id, tab) in self.tabs.borrow().iter() {
-            let level = if shown == Some(*id) || floating == Some(*id) || companion == Some(*id) {
+            let level = if shown == Some(*id) || floating == Some(*id) || companion == Some(*id) || devtools::is_floating(*id) {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
             } else {
                 COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW

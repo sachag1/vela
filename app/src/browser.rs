@@ -32,6 +32,8 @@ mod split;
 mod motion;
 mod settings_view;
 mod whats_new_view;
+mod capture_view;
+mod pip_view;
 
 use spaces::{Leaving, SPACE_ICONS};
 use std::{
@@ -308,6 +310,8 @@ enum MenuAction {
     CloseBelow,
     Find,
     Print,
+    Capture,
+    FloatVideo,
     Reader,
     Translate,
     SplitSide,
@@ -542,6 +546,9 @@ pub struct Browser {
     glance_stale: Vec<Arc<gpui::RenderImage>>,
     /// Les onglets tout juste ouverts derrière, à faire remarquer.
     arrivals: glance::Arrivals,
+    /// La vidéo flottante, et la capture en cours.
+    pip: pip_view::PipState,
+    capture: capture_view::CaptureState,
     dirty: bool,
     ticks: u64,
     dev_actions: Vec<String>,
@@ -836,6 +843,8 @@ impl Browser {
             glance: None,
             glance_stale: Vec::new(),
             arrivals: glance::Arrivals::default(),
+            pip: Default::default(),
+            capture: Default::default(),
             dirty: false,
             ticks: 0,
             dev_actions,
@@ -949,6 +958,7 @@ impl Browser {
             || self.history_panel.open
             || self.bookmarks_panel.open
             || self.closed_panel.open
+            || self.capture.wants_keyboard()
             || self.renaming()
             || self.find.open
             || self.picker.is_some()
@@ -1596,6 +1606,8 @@ impl Browser {
             MenuAction::CloseBelow => self.close_normals(id, |rank, here| rank > here, window, cx),
             MenuAction::Find => self.open_find(window, cx),
             MenuAction::Print => self.engine.send(Cmd::Print { id }),
+            MenuAction::Capture => self.run(Command::Capture, window, cx),
+            MenuAction::FloatVideo => self.run(Command::FloatVideo, window, cx),
             MenuAction::Reader => self.run(Command::Reader, window, cx),
             MenuAction::Translate => self.run(Command::Translate, window, cx),
             MenuAction::SplitSide => {
@@ -1839,6 +1851,8 @@ impl Browser {
             Command::ZoomReset => self.zoom_by(None, cx),
             Command::Reader => self.toggle_reader(false),
             Command::SplitToggle => self.split_toggle(window, cx),
+            Command::Capture => self.capture_open(window, cx),
+            Command::FloatVideo => self.pip_toggle(cx),
             Command::Translate => self.toggle_translate(),
             Command::Print => {
                 if let Some(id) = self.active {
@@ -2062,6 +2076,8 @@ impl Browser {
         self.glance_tick(window, cx);
         self.arrivals_tick(cx);
         self.split_ready(cx);
+        self.pip_tick(window, cx);
+        self.capture_tick(window, cx);
         // Le bouton lâché hors de la fenêtre : la poignée est lâchée aussi.
         if self.split_drag {
             if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 == 0 {
@@ -2396,6 +2412,8 @@ impl Browser {
                     self.downloads_dev_action(name, argument, window, cx)
                 }
                 "print" => self.run(Command::Print, window, cx),
+                "float" => self.run(Command::FloatVideo, window, cx),
+                name if name.starts_with("capture") => self.capture_dev_action(name, argument, window, cx),
                 "reader" => self.toggle_reader(argument == "probe"),
                 "translate" => self.toggle_translate(),
                 "perm-list" | "perm-set" => self.permissions_dev_action(name, argument, window, cx),
@@ -2614,6 +2632,9 @@ impl Browser {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let key = keystroke.key.as_str();
+        if self.capture_key(key, window, cx) {
+            return;
+        }
         if key == "escape" && self.glance.is_some() && !self.interface_has_keyboard() {
             return self.glance_close(glance::After::Close, window, cx);
         }
@@ -2741,7 +2762,7 @@ impl Browser {
             return;
         }
         for id in loaded {
-            if Some(id) == active || Some(id) == source || Some(id) == companion {
+            if Some(id) == active || Some(id) == source || Some(id) == companion || Some(id) == self.pip.floating {
                 continue;
             }
             let since = self.unseen.entry(id).or_insert_with(Instant::now);
@@ -3591,6 +3612,7 @@ impl Browser {
                             ))
                             .child(self.media_button("media-next", "\u{E893}", media.next, |this, _, _| this.media_action("next"), cx))
                             .child(div().flex_1())
+                            .child(self.pip_button(tab_id, cx))
                             .child(self.media_button(
                                 "media-mute",
                                 if muted { "\u{E74F}" } else { "\u{E767}" },
@@ -4031,6 +4053,7 @@ impl Render for Browser {
         let closed_bounds = self.closed_panel.open.then(|| Self::closed_bounds(view));
         let find_span = self.split_active_span(page_left, split);
         let find_bounds = self.find_visible().then(|| Self::find_bounds(view, find_span));
+        let capture_bounds = self.capture_bounds(self.split_active_bounds(page, split), view).filter(|_| page_visible);
         let whats_bounds = self
             .whats_new
             .as_ref()
@@ -4044,7 +4067,10 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(closed_bounds).or(whats_bounds).or(find_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(closed_bounds).or(whats_bounds).or(capture_bounds).or(find_bounds).map(|bar| {
+                if self.capture.covers() && Some(bar) == capture_bounds {
+                    return capture_view::whole_cutout(bar, page_left, scale);
+                }
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -4313,6 +4339,10 @@ impl Render for Browser {
 
         if let Some(bounds) = find_bounds {
             root = root.child(self.find_panel(bounds, cx));
+        }
+
+        if let Some(bounds) = capture_bounds {
+            root = root.child(self.capture_panel(bounds, scale, cx));
         }
 
         if let Some(menu) = &self.tab_menu {
