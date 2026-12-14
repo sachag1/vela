@@ -485,7 +485,7 @@ impl Browser {
 
     /// Un dossier : son en-tête et ses onglets en retrait, sur un fond à sa couleur.
     fn folder_block(&self, folder: &SavedFolder, members: &[&Tab], slide: f32, group: usize, cx: &mut Context<Self>) -> AnyElement {
-        let mut block = div().flex().flex_col().flex_none().gap(px(2.)).rounded(px(14.)).child(self.folder_header(folder, members, cx));
+        let mut block = div().flex().flex_col().flex_none().gap(px(2.)).rounded(px(14.)).child(self.tidy_heading(&folder.id, self.folder_header(folder, members, cx)));
         if let Some(color) = space_color(&folder.color) {
             block = block.bg(rgba(color << 8 | 0x1e));
         }

@@ -12,10 +12,9 @@
 //! l'interface. Les vecteurs sont de norme 1 et de dimension [`DIM`] : leur
 //! produit scalaire est la ressemblance de deux textes, d'une langue à l'autre.
 
-// (interface prête pour le rangement et la recherche, pas encore branchés)
-#![allow(dead_code)]
-
+mod catalog;
 mod model;
+pub mod tidy;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -29,6 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::dev::t;
 
 /// La dimension des vecteurs de [`embed`].
+#[allow(dead_code)] // (pour la recherche dans le contenu)
 pub const DIM: usize = model::DIM;
 
 /// Le fichier du modèle, publié une fois pour toutes sous ce nom.

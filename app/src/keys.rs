@@ -55,6 +55,7 @@ pub enum Command {
     Reader,
     Translate,
     SplitToggle,
+    Tidy,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -184,6 +185,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Reader, "Mode lecture", "Reader Mode", "Ctrl+Maj+L"),
     (Command::Translate, "Traduire avec Google", "Translate with Google", ""),
     (Command::SplitToggle, "Pages côte à côte", "Side by Side", "Ctrl+Maj+E"),
+    (Command::Tidy, "Ranger mes onglets", "Tidy My Tabs", ""),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 
