@@ -66,7 +66,7 @@ you change them. You never have to: Vela works the same without it.
 
 **What is sent when you are signed in, and only then:**
 
-- the names of your spaces;
+- the names, icons and colours of your spaces;
 - the address and title of your Essentials and pinned tabs;
 - nine settings: theme, glass, search engine, suggestions, assistant, ad
   blocking level, language, strict tracking protection, sleeping tabs;

@@ -24,11 +24,13 @@ mod history_view;
 mod open_view;
 mod extensions_view;
 mod glance;
+mod spaces;
 mod split;
 mod motion;
 mod settings_view;
 mod whats_new_view;
 
+use spaces::{Leaving, SPACE_ICONS};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -80,33 +82,6 @@ const BAR_FIELD: f32 = 56.0;
 const BAR_ROW: f32 = 42.0;
 
 const ICONS: &str = "Segoe Fluent Icons";
-
-/// Les glyphes qu'on peut donner à un espace (Segoe Fluent Icons). Les
-/// premiers sont ceux que reçoivent, dans l'ordre, les espaces sans choix :
-/// maison, travail, outils, code…
-const SPACE_ICONS: [&str; 21] = [
-    "\u{E80F}", // maison
-    "\u{E821}", // travail
-    "\u{E90F}", // outils
-    "\u{E943}", // code
-    "\u{E7FC}", // jeu
-    "\u{E8D6}", // musique
-    "\u{E714}", // vidéo
-    "\u{E7BF}", // courses
-    "\u{EB51}", // cœur
-    "\u{E734}", // étoile
-    "\u{E774}", // globe
-    "\u{E736}", // livre
-    "\u{E715}", // courrier
-    "\u{E8BD}", // discussion
-    "\u{E722}", // appareil photo
-    "\u{E709}", // avion
-    "\u{E716}", // personnes
-    "\u{E787}", // calendrier
-    "\u{EA80}", // ampoule
-    "\u{E72E}", // cadenas
-    "\u{E7C1}", // drapeau
-];
 
 // La barre latérale et le bandeau du haut. Orbit attend 90 ms au bord puis
 // glisse en 210 ms ; ici c'est plus vif : on part presque aussitôt, et
@@ -435,6 +410,8 @@ pub struct Browser {
     /// Quand un clic à côté l'a refermé : le clic qui suit sur l'icône ne le
     /// rouvre pas aussitôt.
     picker_closed: Option<Instant>,
+    /// Le sélecteur demande ce que deviennent les onglets d'un espace supprimé.
+    picker_confirm: bool,
     /// Le lecteur : la page qui joue, et les pages dont le son est coupé.
     media: Option<Media>,
     muted: HashSet<TabId>,
@@ -772,6 +749,7 @@ impl Browser {
             picker: None,
             picker_input,
             picker_closed: None,
+            picker_confirm: false,
             media: None,
             muted: HashSet::new(),
             tab_menu: None,
@@ -1641,86 +1619,6 @@ impl Browser {
 
     // ---------- espaces ----------
 
-    /// Le glyphe d'un espace : le sien, sinon celui de son rang.
-    fn space_icon(&self, index: usize) -> &str {
-        match self.spaces.get(index) {
-            Some(space) if !space.icon.is_empty() => &space.icon,
-            _ => SPACE_ICONS[index % SPACE_ICONS.len()],
-        }
-    }
-
-    /// Replie ou déplie les onglets épinglés de l'espace affiché.
-    fn toggle_fold(&mut self, cx: &mut Context<Self>) {
-        if let Some(item) = self.spaces.get_mut(self.current_space) {
-            item.folded = !item.folded;
-            self.save();
-        }
-        cx.notify();
-    }
-
-    fn set_space_icon(&mut self, id: &str, glyph: String) {
-        if let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) {
-            space.icon = glyph;
-            self.save();
-        }
-    }
-
-    /// Crée un espace, y bascule et ouvre son sélecteur pour le nommer.
-    fn add_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let number = self.spaces.len() + 1;
-        // Le premier glyphe de la grille qu'aucun espace n'utilise encore.
-        let used: Vec<String> = (0..self.spaces.len()).map(|index| self.space_icon(index).to_string()).collect();
-        let icon = SPACE_ICONS
-            .iter()
-            .find(|glyph| !used.iter().any(|other| other == *glyph))
-            .unwrap_or(&SPACE_ICONS[number % SPACE_ICONS.len()]);
-        // Un identifiant daté : deux ordinateurs qui créent chacun un espace
-        // ne doivent pas se confondre à la synchronisation.
-        let mut id = format!("space-{:x}", store::now());
-        while self.spaces.iter().any(|space| space.id == id) {
-            id.push('x');
-        }
-        self.spaces.push(SavedSpace {
-            id: id.clone(),
-            name: format!("{} {number}", t("Espace", "Space")),
-            icon: icon.to_string(),
-            folded: false,
-        });
-        let index = self.spaces.len() - 1;
-        self.switch_space(index, window, cx);
-        self.open_picker(id, window, cx);
-    }
-
-    fn open_picker(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.spaces.iter().find(|space| space.id == id).map(|space| space.name.clone()) else {
-            return;
-        };
-        self.bar = None;
-        self.picker = Some(id);
-        self.picker_input.update(cx, |input, cx| input.set_text(&name, true, cx));
-        let field = self.picker_input.clone();
-        self.focus_field(&field, window, cx);
-        cx.notify();
-    }
-
-    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.picker.take() else { return };
-        // Un nom vidé retrouve un nom par défaut.
-        if let Some(index) = self.spaces.iter().position(|space| space.id == id) {
-            if self.spaces[index].name.trim().is_empty() {
-                self.spaces[index].name = format!("{} {}", t("Espace", "Space"), index + 1);
-            }
-        }
-        self.save();
-        if self.bar.is_none() {
-            if let Some(id) = self.active {
-                self.engine.send(Cmd::Focus { id });
-            }
-        }
-        window.focus(&self.focus);
-        cx.notify();
-    }
-
     // ---------- lecteur ----------
 
     fn media_action(&mut self, action: &'static str) {
@@ -2330,7 +2228,6 @@ impl Browser {
                 "theme" => {
                     self.settings.theme = argument.to_string();
                     settings::set_theme(argument);
-                    self.glass.borrow_mut().set_palette(th().top, th().bottom);
                     self.settings.save();
                 }
                 "install-blocker" => self.install_blocker(cx),
@@ -2378,6 +2275,26 @@ impl Browser {
                 "space-picker" => {
                     let id = self.space_id();
                     self.open_picker(id, window, cx);
+                }
+                "space-color" => {
+                    let id = self.space_id();
+                    self.set_space_color(&id, argument);
+                }
+                "space-move" => {
+                    let id = self.space_id();
+                    self.move_space(&id, argument.parse().unwrap_or(1));
+                }
+                // « keep » ou « close » : sans demander ; sinon comme le bouton.
+                "space-delete" => {
+                    let id = self.space_id();
+                    match argument {
+                        "keep" => self.delete_space(&id, Leaving::Keep, window, cx),
+                        "close" => self.delete_space(&id, Leaving::Close, window, cx),
+                        _ => {
+                            self.open_picker(id.clone(), window, cx);
+                            self.ask_delete_space(&id, window, cx);
+                        }
+                    }
                 }
                 // Un glyphe, son code en hexadécimal, ou un rang de la grille.
                 "space-icon" => {
@@ -3328,12 +3245,14 @@ impl Browser {
         // les replie (l'onglet affiché, lui, reste visible, comme dans Zen).
         let folded = self.spaces.get(self.current_space).is_some_and(|item| item.folded);
         let name = self.spaces.get(self.current_space).map(|item| item.name.clone()).unwrap_or_default();
+        let (menu_id, right_id) = (self.space_id(), self.space_id());
         let header = div()
             .id("space-header")
+            .group("space-header")
             .h(px(28.))
             .flex_none()
             .pl(px(10.))
-            .pr(px(12.))
+            .pr(px(4.))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -3344,6 +3263,10 @@ impl Browser {
             .text_color(rgb(th().dim))
             .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
             .on_click(cx.listener(|this, _, _window, cx| this.toggle_fold(cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| this.open_picker(right_id.clone(), window, cx)),
+            )
             .drag_over::<DraggedTab>(|style, _, _, _| style.bg(rgba(0xffffff2e)))
             .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
                 this.move_tab(dragged.id, DropTarget::PinnedTop);
@@ -3360,7 +3283,28 @@ impl Browser {
                     .text_size(px(9.))
                     .child(if folded { "\u{E76C}" } else { "\u{E70D}" }),
             )
-            .child(div().flex_1().overflow_hidden().line_clamp(1).text_ellipsis().child(name));
+            .child(div().flex_1().overflow_hidden().line_clamp(1).text_ellipsis().child(name))
+            // Au survol : de quoi personnaliser l'espace, ou le supprimer.
+            .child(
+                div()
+                    .id("space-more")
+                    .size(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .font_family(ICONS)
+                    .text_size(px(12.))
+                    .when(self.picker.is_none(), |button| button.invisible().group_hover("space-header", |style| style.visible()))
+                    .hover(|style| style.bg(rgba(0xffffff1c)))
+                    .tooltip(|_window, cx| cx.new(|_| Tip(t("Personnaliser l'espace", "Customize space").into())).into())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_picker(&menu_id, window, cx);
+                    }))
+                    .child("\u{E712}"),
+            );
         // Après un changement d'espace, les deux listes arrivent en glissant.
         let (lane, lane_alpha) = self.motion.space();
         let mut pinned = div()
@@ -3438,19 +3382,23 @@ impl Browser {
             .child(div().pr(px(12.)).text_size(px(11.)).text_color(rgba(th().faint)).child("Ctrl+T"));
 
         // Les espaces, en bas : une icône chacun (son nom en infobulle), puis
-        // « + ». Elles rétrécissent quand elles sont nombreuses, plutôt que de
-        // déborder du panneau.
-        let count = self.spaces.len() + 1;
-        let gap = 2.0;
-        // (cinq boutons autour : réglages, téléchargements, historique, favoris, bloqueur)
-        let room = SIDEBAR_WIDTH - 2. * 10. - 5. * 28. - 6. * 4.;
-        let tile = ((room - gap * (count as f32 - 1.)) / count as f32).clamp(14., 26.);
-        let mut switcher = div().flex().flex_shrink().min_w_0().overflow_hidden().items_center().gap(px(gap));
+        // « + ». Seul, l'espace tient entre les boutons ; à plusieurs, ils ont
+        // leur ligne au-dessus, et en commencent une autre s'il le faut.
+        let own_row = self.spaces.len() > 1;
+        let tile = 26.;
+        let mut switcher =
+            div().flex().flex_none().items_center().gap(px(2.)).when(own_row, |row| row.flex_wrap().justify_center());
         for (index, item) in self.spaces.iter().enumerate() {
             let current = index == self.current_space;
             let id = item.id.clone();
             let right_id = item.id.clone();
             let name = SharedString::from(item.name.clone());
+            // Sa couleur, plus discrète quand il n'est pas affiché.
+            let color = settings::space_color(&item.color);
+            let ink = match color {
+                Some(color) => rgba(color << 8 | if current { 0xff } else { 0xa6 }),
+                None => rgb(if current { th().text } else { th().dim }),
+            };
             switcher = switcher.child(
                 div()
                     .id(("space", index))
@@ -3463,18 +3411,17 @@ impl Browser {
                     .cursor_pointer()
                     .font_family(ICONS)
                     .text_size(px(13.))
-                    .text_color(if current { rgb(th().text) } else { rgb(th().dim) })
+                    .text_color(ink)
                     .when(current, |icon| icon.bg(rgba(0xffffff1c)))
-                    .when(!current, |icon| icon.hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text))))
+                    .when(!current, |icon| {
+                        icon.hover(|style| style.bg(rgba(th().hover)).text_color(rgb(color.unwrap_or(th().text))))
+                    })
                     .tooltip(move |_window, cx| cx.new(|_| Tip(name.clone())).into())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if index != this.current_space {
                             this.switch_space(index, window, cx);
-                        } else if this.picker.as_deref() == Some(id.as_str()) {
-                            this.close_picker(window, cx);
-                        } else if this.picker_closed.is_none_or(|at| at.elapsed() > Duration::from_millis(300)) {
-                            // (un clic qui vient de refermer le sélecteur ne le rouvre pas)
-                            this.open_picker(id.clone(), window, cx);
+                        } else {
+                            this.toggle_picker(&id, window, cx);
                         }
                     }))
                     .on_mouse_down(
@@ -3502,6 +3449,8 @@ impl Browser {
                 .on_click(cx.listener(|this, _, window, cx| this.add_space(window, cx)))
                 .child("\u{E710}"),
         );
+
+        let (above, beside) = if own_row { (Some(switcher), None) } else { (None, Some(switcher)) };
 
         // Le lecteur : la page qui joue, ses commandes, son volume.
         let player = self.media.as_ref().and_then(|media| {
@@ -3563,57 +3512,7 @@ impl Browser {
             )
         });
 
-        // Le sélecteur de l'espace choisi : son nom, et la grille des glyphes.
-        let picker = self.picker.as_ref().and_then(|id| {
-            let index = self.spaces.iter().position(|space| space.id == *id)?;
-            let chosen = self.space_icon(index).to_string();
-            let mut grid = div().flex().flex_wrap().gap(px(3.));
-            for (rank, glyph) in SPACE_ICONS.iter().enumerate() {
-                let selected = chosen == *glyph;
-                let id = id.clone();
-                grid = grid.child(
-                    div()
-                        .id(("space-glyph", rank))
-                        .size(px(26.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .font_family(ICONS)
-                        .text_size(px(13.))
-                        .text_color(if selected { rgb(th().text) } else { rgb(th().dim) })
-                        .when(selected, |cell| cell.bg(rgba(0xffffff1c)))
-                        .when(!selected, |cell| cell.hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text))))
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.set_space_icon(&id, glyph.to_string());
-                            cx.notify();
-                        }))
-                        .child(*glyph),
-                );
-            }
-            Some(
-                div()
-                    .id("space-picker")
-                    .flex_none()
-                    .p(px(10.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .rounded(px(14.))
-                    .bg(rgb(th().panel))
-                    .border_1()
-                    .border_color(rgba(th().stroke))
-                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                        if this.picker.is_some() {
-                            this.picker_closed = Some(Instant::now());
-                            this.close_picker(window, cx);
-                        }
-                    }))
-                    .child(self.field("space-name", &self.picker_input, SIDEBAR_WIDTH - 2. * 10. - 2. * 10. - 2., cx))
-                    .child(grid),
-            )
-        });
+        let picker = self.picker_view(cx);
 
         let blocking = self.ad_blocker().is_some();
         // Une version plus récente existe : le bouton pour l'installer.
@@ -3743,6 +3642,7 @@ impl Browser {
             .children(player)
             .children(self.downloads_pill(slide, cx))
             .children(picker.map(|picker| div().flex_none().opacity(self.motion.picker()).child(picker)))
+            .children(above)
             .child(
                 div()
                     .flex()
@@ -3753,7 +3653,7 @@ impl Browser {
                     .child(self.downloads_button(cx))
                     .child(self.history_button(cx))
                     .child(self.bookmarks_button(cx))
-                    .child(switcher)
+                    .children(beside)
                     .children(self.private.then(|| self.private_badge()))
                     .child(div().flex_1())
                     // Le bloqueur de publicité : allumé quand il est chargé.
@@ -3976,6 +3876,7 @@ impl Focusable for Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_palette();
         let view = window.viewport_size();
         let (width, height) = (f32::from(view.width), f32::from(view.height));
         let scale = window.scale_factor();

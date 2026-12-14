@@ -94,6 +94,41 @@ pub fn set_theme(id: &str) {
     CURRENT.store(index, Ordering::Relaxed);
 }
 
+/// Une couleur d'espace : teinte son icône et, légèrement, le fond.
+pub struct SpaceColor {
+    pub id: &'static str,
+    pub french: &'static str,
+    pub english: &'static str,
+    pub rgb: u32,
+}
+
+/// Claires et peu saturées : lisibles en icône sur tous les thèmes.
+pub static SPACE_COLORS: [SpaceColor; 8] = [
+    SpaceColor { id: "red", french: "Rouge", english: "Red", rgb: 0xe8837e },
+    SpaceColor { id: "orange", french: "Orange", english: "Orange", rgb: 0xe6a06a },
+    SpaceColor { id: "yellow", french: "Jaune", english: "Yellow", rgb: 0xdcc46c },
+    SpaceColor { id: "green", french: "Vert", english: "Green", rgb: 0x8fc98a },
+    SpaceColor { id: "teal", french: "Turquoise", english: "Teal", rgb: 0x6fc7c0 },
+    SpaceColor { id: "blue", french: "Bleu", english: "Blue", rgb: 0x7fabec },
+    SpaceColor { id: "violet", french: "Violet", english: "Violet", rgb: 0xab96ec },
+    SpaceColor { id: "pink", french: "Rose", english: "Pink", rgb: 0xe590bd },
+];
+
+/// La couleur de cet identifiant ; rien s'il est vide ou inconnu (une version
+/// plus récente, sur un autre ordinateur, peut en avoir d'autres).
+pub fn space_color(id: &str) -> Option<u32> {
+    SPACE_COLORS.iter().find(|color| color.id == id).map(|color| color.rgb)
+}
+
+/// `base`, avec une part de `color`.
+pub fn tint(base: u32, color: u32, part: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |mixed, shift| {
+        let channel = |value: u32| ((value >> shift) & 0xff) as f32;
+        let value = channel(base) + (channel(color) - channel(base)) * part;
+        mixed | (value.round() as u32) << shift
+    })
+}
+
 /// Un moteur de recherche ou un assistant : identifiant, nom, adresse où `%s`
 /// est ce qu'on cherche, adresse des suggestions (ou rien).
 pub struct Service {

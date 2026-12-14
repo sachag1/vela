@@ -51,10 +51,10 @@ pub static RELEASES: [Release; 5] = [
                 action: None,
             },
             Note {
-                lead: ("Des dossiers et vos propres noms.", "Folders, and your own names."),
+                lead: ("Espaces, dossiers et noms à vous.", "Your own spaces, folders and names."),
                 text: (
-                    "Double-cliquez sur un onglet pour le renommer. Un clic droit le range dans un dossier.",
-                    "Double-click a tab to rename it. Right-click it to put it in a folder.",
+                    "Donnez une couleur à chaque espace, ou supprimez-le. Double-cliquez sur un onglet pour le renommer, clic droit pour un dossier.",
+                    "Give each space a colour, or delete it. Double-click a tab to rename it, right-click it for a folder.",
                 ),
                 action: None,
             },

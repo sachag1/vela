@@ -90,7 +90,7 @@ impl Browser {
     /// Tout ce que cet ordinateur a de partageable, quels que soient les
     /// choix de synchronisation.
     fn whole_document(&self) -> Value {
-        let spaces: Vec<Value> = self.spaces.iter().map(|space| json!({ "id": space.id, "name": space.name, "icon": space.icon })).collect();
+        let spaces: Vec<Value> = self.spaces.iter().map(|space| json!({ "id": space.id, "name": space.name, "icon": space.icon, "color": space.color })).collect();
         let tabs: Vec<Value> = self
             .tabs
             .iter()
@@ -137,7 +137,9 @@ impl Browser {
                     name: space["name"].as_str().unwrap_or_default().to_string(),
                     // (absent chez un ordinateur plus ancien : l'icône de son rang)
                     icon: space["icon"].as_str().unwrap_or_default().to_string(),
-                    folded: space["folded"].as_bool().unwrap_or(false),
+                    color: space["color"].as_str().unwrap_or_default().to_string(),
+                    // (propre à cet ordinateur : le document n'en dit rien)
+                    folded: self.spaces.iter().any(|mine| space["id"] == mine.id.as_str() && mine.folded),
                 })
             })
             .collect();
@@ -263,7 +265,6 @@ impl Browser {
         if let Some(theme) = values["theme"].as_str().filter(|theme| *theme != self.settings.theme) {
             self.settings.theme = theme.to_string();
             settings::set_theme(theme);
-            self.glass.borrow_mut().set_palette(th().top, th().bottom);
         }
         if let Some(glass) = values["glass"].as_bool() {
             self.settings.glass = glass;

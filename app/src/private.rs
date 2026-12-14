@@ -32,6 +32,7 @@ pub fn open(cx: &mut App) {
             id: "private".into(),
             name: t("Privé", "Private").into(),
             icon: String::new(),
+            color: String::new(),
             folded: false,
         }],
         next_id: 1,

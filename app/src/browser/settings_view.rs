@@ -227,7 +227,6 @@ impl Browser {
                         self.pill(("theme", index), t(theme.french, theme.english), self.settings.theme == id, cx, move |this, _, _| {
                             this.settings.theme = id.to_string();
                             settings::set_theme(id);
-                            this.glass.borrow_mut().set_palette(th().top, th().bottom);
                             this.save_settings();
                         })
                     })

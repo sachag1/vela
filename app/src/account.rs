@@ -496,6 +496,44 @@ impl Account {
     }
 }
 
+/// Les espaces réunis, une fois décidé lesquels restent. Un nom, une icône ou
+/// une couleur changés ici l'emportent, chacun pour soi ; ce que le compte ne
+/// connaît pas (écrit par un Vela plus ancien) reste celui d'ici. L'ordre choisi
+/// ici l'emporte s'il a changé ici et pas ailleurs.
+fn settle_spaces(common: &[Value], local: &[Value], remote: &[Value], mut spaces: Vec<Value>) -> Vec<Value> {
+    fn find(spaces: &[Value], id: &Value) -> Option<Value> {
+        spaces.iter().find(|space| space["id"] == *id).cloned()
+    }
+    for space in &mut spaces {
+        let Some(mine) = find(local, &space["id"]) else { continue };
+        let old = find(common, &space["id"]);
+        for (key, value) in mine.as_object().into_iter().flatten() {
+            // (un champ encore absent du compte, et vide ici, n'a pas changé)
+            let changed = old.as_ref().is_some_and(|old| old[key] != *value && !(old[key].is_null() && *value == ""));
+            if changed || space[key].is_null() {
+                space[key] = value.clone();
+            }
+        }
+    }
+
+    let order = |spaces: &[Value]| -> Vec<Value> {
+        let everywhere = |id: &Value| [common, local, remote].iter().all(|side| find(side, id).is_some());
+        spaces.iter().map(|space| space["id"].clone()).filter(everywhere).collect()
+    };
+    let (before, here) = (order(common), order(local));
+    if here != before && order(remote) == before {
+        // Les places des espaces communs sont redistribuées dans l'ordre d'ici.
+        let mut sorted: Vec<Value> = here.iter().filter_map(|id| find(&spaces, id)).collect();
+        sorted.reverse();
+        for space in spaces.iter_mut().filter(|space| here.contains(&space["id"])) {
+            if let Some(next) = sorted.pop() {
+                *space = next;
+            }
+        }
+    }
+    spaces
+}
+
 /// Fusionne l'état d'ici et celui du compte, par rapport à leur dernière
 /// version commune (`base`, absente à la première connexion d'un ordinateur :
 /// ce qu'il a déjà s'ajoute alors à ce que le compte contient).
@@ -533,7 +571,9 @@ fn merge(base: Option<&Value>, local: &Value, remote: &Value) -> Value {
             !starter
         })
         .collect();
-    let spaces = combine(&list(common, "spaces"), &local_spaces, &remote_spaces, |a, b| a["id"] == b["id"]);
+    let common_spaces = list(common, "spaces");
+    let combined = combine(&common_spaces, &local_spaces, &remote_spaces, |a, b| a["id"] == b["id"]);
+    let spaces = settle_spaces(&common_spaces, &local_spaces, &remote_spaces, combined);
     let tabs = combine(&list(common, "tabs"), &local_tabs, &list(remote, "tabs"), |a, b| {
         a["url"] == b["url"] && a["kind"] == b["kind"] && (a["kind"] == "essential" || a["space"] == b["space"])
     });
@@ -592,6 +632,49 @@ mod tests {
         assert_eq!(merge(Some(&base), &same_space, &remote)["tabs"], json!([]));
         let other_space = document(&["vela", "s2"], &[("pinned", "s2", "a")], "graphite");
         assert_eq!(merge(Some(&base), &other_space, &remote)["tabs"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn a_space_deleted_here_does_not_come_back() {
+        let base = document(&["a", "b"], &[("pinned", "b", "x")], "graphite");
+        let local = document(&["a"], &[], "graphite");
+        // Ailleurs, entre-temps : un espace de plus.
+        let remote = document(&["a", "b", "c"], &[("pinned", "b", "x")], "graphite");
+        let merged = merge(Some(&base), &local, &remote);
+        assert_eq!(merged["spaces"], document(&["a", "c"], &[], "")["spaces"]);
+        assert_eq!(merged["tabs"], json!([]));
+        // Et celui supprimé ailleurs disparaît d'ici.
+        assert_eq!(merge(Some(&base), &base, &local)["spaces"], local["spaces"]);
+    }
+
+    #[test]
+    fn a_space_keeps_what_each_side_changed() {
+        let with = |name: &str, icon: &str, color: &str| json!({ "spaces": [{ "id": "a", "name": name, "icon": icon, "color": color }], "tabs": [], "settings": {} });
+        let base = with("Vela", "1", "");
+        let merged = merge(Some(&base), &with("Perso", "1", "blue"), &with("Vela", "2", ""));
+        assert_eq!(merged["spaces"], with("Perso", "2", "blue")["spaces"]);
+        // Une couleur retirée ailleurs l'est ici aussi.
+        let base = with("Vela", "1", "red");
+        assert_eq!(merge(Some(&base), &base, &with("Vela", "1", ""))["spaces"], with("Vela", "1", "")["spaces"]);
+    }
+
+    #[test]
+    fn an_older_vela_does_not_erase_the_color() {
+        let mine = json!({ "spaces": [{ "id": "a", "name": "a", "icon": "", "color": "blue" }] });
+        let older = json!({ "spaces": [{ "id": "a", "name": "b", "icon": "" }] });
+        let merged = merge(Some(&mine), &mine, &older);
+        assert_eq!(merged["spaces"], json!([{ "id": "a", "name": "b", "icon": "", "color": "blue" }]));
+    }
+
+    #[test]
+    fn the_order_chosen_here_is_kept() {
+        let base = document(&["a", "b", "c"], &[], "graphite");
+        let local = document(&["c", "a", "b"], &[], "graphite");
+        let remote = document(&["a", "b", "c", "d"], &[], "moka");
+        assert_eq!(merge(Some(&base), &local, &remote)["spaces"], document(&["c", "a", "b", "d"], &[], "")["spaces"]);
+        // Changé ailleurs : c'est celui du compte.
+        let remote = document(&["b", "a", "c"], &[], "graphite");
+        assert_eq!(merge(Some(&base), &base, &remote)["spaces"], remote["spaces"]);
     }
 
     #[test]

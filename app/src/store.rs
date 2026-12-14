@@ -76,6 +76,9 @@ pub struct SavedSpace {
     /// Le glyphe de l'espace dans la barre latérale (vide : celui de son rang).
     #[serde(default)]
     pub icon: String,
+    /// Sa couleur (`settings::SPACE_COLORS`), vide : celle du thème.
+    #[serde(default)]
+    pub color: String,
     /// Ses onglets épinglés repliés sous son nom, dans la barre latérale.
     #[serde(default)]
     pub folded: bool,
@@ -111,18 +114,25 @@ impl Session {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        if session.spaces.is_empty() {
-            session.spaces.push(SavedSpace {
-                id: "vela".into(),
-                name: "Vela".into(),
-                icon: String::new(),
-                folded: false,
-            });
-        }
-        session.current_space = session.current_space.min(session.spaces.len() - 1);
+        session.settle();
         let highest = session.tabs.iter().map(|tab| tab.id).max().unwrap_or(0);
         session.next_id = session.next_id.max(highest + 1);
         session
+    }
+
+    /// Toujours au moins un espace : une première installation n'en a qu'un,
+    /// les autres s'ajoutent à la main.
+    fn settle(&mut self) {
+        if self.spaces.is_empty() {
+            self.spaces.push(SavedSpace {
+                id: "vela".into(),
+                name: "Vela".into(),
+                icon: String::new(),
+                color: String::new(),
+                folded: false,
+            });
+        }
+        self.current_space = self.current_space.min(self.spaces.len() - 1);
     }
 
     pub fn save(&self) {
@@ -1207,6 +1217,15 @@ mod history_sync_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_install_has_a_single_space() {
+        let mut session: Session = serde_json::from_str("{}").unwrap_or_default();
+        session.settle();
+        assert_eq!(session.spaces.len(), 1);
+        assert_eq!(session.current_space, 0);
+        assert!(session.spaces[0].color.is_empty());
+    }
 
     #[test]
     fn an_account_row_we_already_have_does_not_make_the_history_dirty() {

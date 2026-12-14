@@ -32,9 +32,12 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   the top edge and the window controls drop down. `Ctrl+S` docks the sidebar.
 - **Spaces, Essentials, pinned tabs and tabs**, as in Zen and Arc. A pinned tab
   has no page behind it until you open it.
-- **Space icons**: each space is a small icon at the bottom of the sidebar, next
-  to a `+` that creates one. Click the active icon (or right-click any) to
-  rename the space and pick a glyph; the name shows as a tooltip.
+- **Spaces of your own**: Vela starts with one, and the `+` at the bottom of the
+  sidebar adds others. Click the active icon (or right-click any) to rename the
+  space, pick its icon and its colour, which tints the sidebar, move it or delete
+  it. When a space with tabs is deleted, Vela asks whether to keep them.
+- **Hebrew and Arabic** read in their own direction, in titles and in the
+  address bar.
 - **Music player**: whatever a tab plays (YouTube, Spotify, any page with
   media controls) gets a pill above the spaces, with the site icon, previous,
   play/pause, next and mute. It follows the last tab that played, and that tab
