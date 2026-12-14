@@ -4073,8 +4073,6 @@ impl Render for Browser {
         // Le décor, sous l'interface : peint seulement là où la page ne se voit pas.
         let backdrop = {
             let layer = self.glass.clone();
-            // (deux pages : tout le décor, l'écart entre elles s'y voit)
-            let hole = if split.is_some() { None } else { hole };
             let needed = hole.is_none() || hole_left > 0.0 || hole_top > 0.0;
             canvas(
                 |_bounds, _window, _cx| {},
