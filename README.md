@@ -73,7 +73,28 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   microphone, location and other permissions site by site.
 - **Settings** (`Ctrl+,`): theme, glass, language, search engine, assistant,
   ad blocking level, clearing history and site data.
+- **Tidy my tabs**: a small language model groups your open tabs by topic, in
+  folders it names. It runs on your computer. The model (about 72 MB) is
+  downloaded once, the first time you accept it, and can be removed from
+  Settings.
+- **Overview** (`Ctrl+Shift+A`): the page steps back and the tabs of every space
+  appear as thumbnails. Type to filter, drag to reorder.
+- **Floating video** (`Ctrl+Shift+P`): leave a tab that is playing a video and it
+  carries on in a small window, then goes back to its place when you return.
+- **Touch-ups** (`Ctrl+Shift+B`): hide an element of a site for good, or change
+  its colours, font and text size, site by site.
+- **Search inside the pages you read**, from the command bar and the history
+  panel. The index is encrypted on your computer, follows your history when you
+  clear it, and skips the banking, mail, messaging and health sites it knows. Turn it off in
+  Settings.
+- **Capture** (`Ctrl+Shift+S`): the whole page, the visible part or an area,
+  copied and saved to your Pictures folder.
+- **Link rules**: make a site always open in the same space.
+- **A one-minute welcome tour** the first time, which you can skip and start
+  again from Settings › About.
 - **Keyboard first**: Orbit's shortcuts, with `Cmd` becoming `Ctrl`.
+- **Import from Arc**: spaces, folders, tabs, Essentials and history, found on
+  this computer or from Arc's own export file.
 - **Import from your current browser**, from Settings: history and bookmarks
   from Chrome, Edge, Brave and Vivaldi, bookmark folders included; tabs too
   from Firefox; and spaces,
@@ -174,6 +195,10 @@ Releases are built on GitHub Actions from this repository and each signing is ap
 | `Ctrl+Shift+D` / `Ctrl+Shift+O` | Bookmark the page / show bookmarks |
 | `Ctrl+Shift+E` | Two pages side by side |
 | `Ctrl+Shift+L` | Reader mode |
+| `Ctrl+Shift+A` | Overview of all tabs |
+| `Ctrl+Shift+P` | Floating video |
+| `Ctrl+Shift+B` | Touch-ups for this site |
+| `Ctrl+Shift+S` | Capture the page |
 | `F12` | DevTools (the engine's own) |
 
 ## Build from source
@@ -203,6 +228,11 @@ also need CMake and Ninja, and download CEF (about 600 MB).
   their window opens in a tab ("Open"). Manifest V2 extensions do not load.
 - Bookmark folders sync; folders of ordinary tabs and the names you give tabs
   stay on the computer where you made them.
+- The Arc import was written from the documented format and tested on files made
+  to match it, not yet on many real Arc installations: please report what does
+  not come across.
+- A capture stops at 100 million pixels, and pages that scroll inside a frame
+  of their own are captured as you see them.
 - Saved passwords cannot be listed or imported (a WebView2 limit).
 - The glass refracts Vela's own backdrop, not the web page behind it.
 - gpui takes about half a second to start; going lower means patching gpui.
