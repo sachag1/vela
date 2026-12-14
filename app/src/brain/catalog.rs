@@ -151,7 +151,7 @@ pub const SITES: &[(&str, &str)] = &[
     ("theverge", "news"), ("techcrunch", "news"), ("arstechnica", "news"), ("wired", "news"), ("numerama", "news"), ("01net", "news"),
     ("frandroid", "news"), ("news.ycombinator.com", "news"), ("ycombinator", "news"), ("kikar", "news"), ("srugim", "news"),
     // Voyage.
-    ("booking", "travel"), ("airbnb", "travel"), ("skyscanner", "travel"), ("tripadvisor", "travel"), ("expedia", "travel"), ("kayak", "travel"),
+    ("booking", "travel"), ("airbnb", "travel"), ("skyscanner", "travel"), ("tripadvisor", "travel"), ("wikivoyage", "travel"), ("expedia", "travel"), ("kayak", "travel"),
     ("routard", "travel"), ("lonelyplanet", "travel"), ("hotels", "travel"), ("agoda", "travel"), ("ryanair", "travel"), ("easyjet", "travel"),
     ("airfrance", "travel"), ("elal", "travel"), ("wizzair", "travel"), ("transavia", "travel"), ("sncf-connect", "travel"), ("trainline", "travel"),
     ("getyourguide", "travel"), ("viator", "travel"), ("rome2rio", "travel"), ("japan-guide", "travel"), ("issta", "travel"), ("lametayel", "travel"),

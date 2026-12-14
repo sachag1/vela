@@ -126,7 +126,7 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
 - **Engine:** Microsoft Edge WebView2, the Chromium that ships with Windows.
   That choice means H.264/AAC/HEVC, Widevine and PlayReady, passkeys through
   Windows Hello, the built-in password manager, and security updates from
-  Microsoft, with a 15 MB executable. (A CEF prototype, as in Orbit, is in
+  Microsoft, with a 21 MB executable. (A CEF prototype, as in Orbit, is in
   `spikes/cef`; stock CEF has no H.264 and no DRM.)
 - **The page is a native child window under the UI.** gpui draws on top and
   leaves a transparent hole where the page shows through. Sliding the sidebar

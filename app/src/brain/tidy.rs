@@ -549,7 +549,7 @@ fn name(knobs: &Knobs, cluster: &[usize], seen: &[Seen], anchors: &[Vec<f32>], l
     let travel = votes("travel") >= 1 || matches!(topic.category, "travel") && closeness >= knobs.topic - 0.1;
     if let Some(place) = place {
         let (_, to, plain) = catalog::PLACES[place];
-        let housing = votes("home") >= 1 || topic.key == "apartment";
+        let housing = votes("home") >= 1 || topic.key == "apartment" && closeness >= knobs.topic - 0.1;
         if housing && votes("home") >= votes("travel") {
             let name = if french { format!("Appartement {to}") } else { format!("{plain} apartments") };
             return Some((format!("topic:home-{}", fold(plain)), name));
@@ -857,6 +857,17 @@ fn split_title(title: &str, host: &str) -> (String, String) {
         // (« Recherche Google » est le nom du site, « teamLab Planets Tokyo » est un titre)
         plain.len() >= 3 && labels.iter().any(|label| label.contains(&plain) || plain.contains(label.as_str()) && part.split_whitespace().count() <= 2 || abbreviates(label, part))
     };
+    // La signature qu'un site ajoute à chaque titre : « Travel guide at Wikivoyage »,
+    // « Wikibooks, open books for an open world ».
+    let signs = |part: &str| {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let names = |word: &str| labels.iter().any(|label| *label == fold(word));
+        match words.as_slice() {
+            [.., link, last] if names(last) => ["at", "on", "by", "from", "sur", "chez", "par"].contains(&fold(link).as_str()),
+            [first, _, ..] => first.strip_suffix([',', ':']).is_some_and(names),
+            _ => false,
+        }
+    };
     let mut parts: Vec<&str> = Vec::new();
     let mut rest = title;
     while let Some((at, separator)) = [" - ", " | ", " – ", " — ", " · "].iter().filter_map(|separator| rest.find(separator).map(|at| (at, separator))).min() {
@@ -864,7 +875,9 @@ fn split_title(title: &str, host: &str) -> (String, String) {
         rest = &rest[at + separator.len()..];
     }
     parts.push(rest);
-    let (cut, kept): (Vec<&str>, Vec<&str>) = parts.iter().copied().partition(|part| is_site(part));
+    let last = parts.len() - 1;
+    let (cut, kept): (Vec<(usize, &str)>, Vec<(usize, &str)>) = parts.into_iter().enumerate().partition(|(at, part)| is_site(part) || *at == last && last > 0 && signs(part));
+    let (cut, kept): (Vec<&str>, Vec<&str>) = (cut.into_iter().map(|part| part.1).collect(), kept.into_iter().map(|part| part.1).collect());
     if kept.is_empty() { (title.to_string(), String::new()) } else { (kept.join(" - "), cut.join(" ")) }
 }
 
@@ -1227,6 +1240,9 @@ mod tests {
         assert_eq!(clean_title("Comparatif poussettes 2026 - UFC-Que Choisir", "quechoisir.org"), "Comparatif poussettes 2026");
         assert_eq!(clean_title("teamLab Planets TOKYO - Billets", "teamlab.art"), "teamLab Planets TOKYO - Billets");
         assert_eq!(clean_title("WhatsApp", "web.whatsapp.com"), "WhatsApp");
+        assert_eq!(clean_title("Sintra – Travel guide at Wikivoyage", "en.wikivoyage.org"), "Sintra");
+        assert_eq!(clean_title("Cookbook:Focaccia - Wikibooks, open books for an open world", "en.wikibooks.org"), "Cookbook:Focaccia");
+        assert_eq!(clean_title("Travel guide at Wikivoyage", "en.wikivoyage.org"), "Travel guide at Wikivoyage");
     }
 
     #[test]
