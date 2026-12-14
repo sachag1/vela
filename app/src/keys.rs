@@ -46,6 +46,7 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    Print,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -88,6 +89,7 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, _, false, "=" | "+") => ZoomIn,
         (true, false, false, "-") => ZoomOut,
         (true, false, false, "0") => ZoomReset,
+        (true, false, false, "p") => Print,
         _ => return None,
     })
 }
@@ -113,6 +115,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x4B => "k",
         0x4E => "n",
         0x4C => "l",
+        0x50 => "p",
         0x52 => "r",
         0x53 => "s",
         0x54 => "t",
@@ -161,6 +164,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::ZoomIn, "Zoom avant", "Zoom In", "Ctrl++"),
     (Command::ZoomOut, "Zoom arrière", "Zoom Out", "Ctrl+-"),
     (Command::ZoomReset, "Zoom à 100 %", "Actual Size", "Ctrl+0"),
+    (Command::Print, "Imprimer la page", "Print Page", "Ctrl+P"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 
@@ -195,6 +199,12 @@ mod tests {
         assert_eq!(page(0x30, false), Some(Command::ZoomReset));
         assert_eq!(page(0x60, false), Some(Command::ZoomReset));
         assert_eq!(command_for(true, false, false, "+"), Some(Command::ZoomIn));
+    }
+
+    #[test]
+    fn print_shortcut_from_both_paths() {
+        assert_eq!(command_for(true, false, false, "p"), Some(Command::Print));
+        assert_eq!(key_name(0x50).and_then(|name| command_for(true, false, false, name)), Some(Command::Print));
     }
 
     #[test]

@@ -166,6 +166,8 @@ pub enum Cmd {
     FindStop { id: TabId },
     /// Règle le zoom d'une page (1.0 = 100 %).
     Zoom { id: TabId, factor: f64 },
+    /// Ouvre la fenêtre d'impression du moteur.
+    Print { id: TabId },
     /// Appuie sur un bouton du lecteur de la page (`toggle`, `next`, `previous`).
     Media { id: TabId, action: &'static str },
     /// Remet la page où un autre appareil en était : la part déjà défilée
@@ -903,6 +905,15 @@ impl State {
             Cmd::FindStop { id } => self.with(id, |tab| unsafe {
                 if let Some(find) = tab.webview.cast::<ICoreWebView2_28>().ok().and_then(|view| view.Find().ok()) {
                     let _ = find.Stop();
+                }
+            }),
+            Cmd::Print { id } => self.with(id, |tab| unsafe {
+                match tab.webview.cast::<ICoreWebView2_16>() {
+                    Ok(webview) => {
+                        let result = webview.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
+                        mark(&format!("impression : {result:?}"));
+                    }
+                    Err(error) => mark(&format!("impression indisponible : {error:?}")),
                 }
             }),
             Cmd::Zoom { id, factor } => {

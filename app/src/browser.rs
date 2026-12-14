@@ -1714,6 +1714,11 @@ impl Browser {
             Command::ZoomIn => self.zoom_by(Some(true), cx),
             Command::ZoomOut => self.zoom_by(Some(false), cx),
             Command::ZoomReset => self.zoom_by(None, cx),
+            Command::Print => {
+                if let Some(id) = self.active {
+                    self.engine.send(Cmd::Print { id });
+                }
+            }
             Command::Settings => {
                 self.bar = None;
                 self.whats_new = None;
@@ -2200,6 +2205,7 @@ impl Browser {
                 | "download-cancel" | "download-retry" | "download-remove" => {
                     self.downloads_dev_action(name, argument, window, cx)
                 }
+                "print" => self.run(Command::Print, window, cx),
                 "zoom-in" | "zoom-out" | "zoom-reset" => self.zoom_dev_action(name, window, cx),
                 "find" | "find-next" | "find-prev" | "find-close" => self.find_dev_action(name, argument, window, cx),
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
