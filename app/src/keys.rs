@@ -39,6 +39,10 @@ pub enum Command {
     /// La vue des téléchargements.
     Downloads,
     History,
+    /// La recherche dans la page : ouvrir la barre, aller au suivant ou au précédent.
+    Find,
+    FindNext,
+    FindPrevious,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -75,6 +79,9 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, false, false, ",") => Settings,
         (true, false, false, "j") => Downloads,
         (true, false, false, "h") => History,
+        (true, false, false, "f") => Find,
+        (false, false, false, "f3") => FindNext,
+        (false, true, false, "f3") => FindPrevious,
         _ => return None,
     })
 }
@@ -96,6 +103,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x45 => "e",
         0x4A => "j",
         0x48 => "h",
+        0x46 => "f",
         0x4B => "k",
         0x4E => "n",
         0x4C => "l",
@@ -103,6 +111,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x53 => "s",
         0x54 => "t",
         0x57 => "w",
+        0x72 => "f3",
         0x73 => "f4",
         0x74 => "f5",
         0x75 => "f6",
@@ -137,6 +146,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::AdBlocker, "Réglages du bloqueur de publicité", "Ad Blocker Settings", ""),
     (Command::Downloads, "Téléchargements", "Downloads", "Ctrl+J"),
     (Command::History, "Historique", "History", "Ctrl+H"),
+    (Command::Find, "Rechercher dans la page", "Find in Page", "Ctrl+F"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 
@@ -150,6 +160,14 @@ mod tests {
         assert_eq!(key_name(0x4A).and_then(|name| command_for(true, false, false, name)), Some(Command::Downloads));
         assert_eq!(command_for(true, false, false, "h"), Some(Command::History));
         assert_eq!(key_name(0x48).and_then(|name| command_for(true, false, false, name)), Some(Command::History));
+    }
+
+    #[test]
+    fn find_shortcuts_from_both_paths() {
+        assert_eq!(command_for(true, false, false, "f"), Some(Command::Find));
+        assert_eq!(key_name(0x46).and_then(|name| command_for(true, false, false, name)), Some(Command::Find));
+        assert_eq!(key_name(0x72).and_then(|name| command_for(false, false, false, name)), Some(Command::FindNext));
+        assert_eq!(key_name(0x72).and_then(|name| command_for(false, true, false, name)), Some(Command::FindPrevious));
     }
 
     #[test]

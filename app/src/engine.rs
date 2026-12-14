@@ -37,7 +37,8 @@ use webview2_com::{
     HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
-    CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler, FrameCreatedEventHandler,
+    CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler, FindActiveMatchIndexChangedEventHandler,
+    FindMatchCountChangedEventHandler, FindStartCompletedHandler, FrameCreatedEventHandler,
     FrameWebMessageReceivedEventHandler, ProcessFailedEventHandler,
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
@@ -158,6 +159,11 @@ pub enum Cmd {
     ConfigureBlocker { level: u8, lists: Vec<String> },
     /// Efface cookies, cache et données des sites.
     ClearData,
+    /// Cherche dans la page : `step` 0 = nouvelle recherche, 1 = suivant,
+    /// -1 = précédent. Le résultat revient par [`Event::Found`].
+    Find { id: TabId, text: String, step: i8 },
+    /// Termine la recherche dans la page (retire la mise en évidence).
+    FindStop { id: TabId },
     /// Appuie sur un bouton du lecteur de la page (`toggle`, `next`, `previous`).
     Media { id: TabId, action: &'static str },
     /// Remet la page où un autre appareil en était : la part déjà défilée
@@ -244,6 +250,10 @@ pub enum Event {
     Position { id: TabId, scroll: f64, time: Option<f64> },
     /// Quelque chose a été écrit dans la page (un champ de saisie).
     Dirty { id: TabId },
+    /// Le résultat de la recherche dans la page : la correspondance courante
+    /// (à partir de 1, 0 s'il n'y en a pas) et leur nombre ; `total` négatif :
+    /// le moteur ne sait pas chercher.
+    Found { id: TabId, active: i32, total: i32 },
     /// Le moteur est mort et redémarre : plus aucune page n'existe, celles
     /// qu'on regarde sont à redemander.
     Lost,
@@ -327,6 +337,8 @@ struct State {
     /// peint, son cadre natif est vide (noir, ou transparent) et le décor de
     /// la fenêtre reste à sa place.
     painted: RefCell<HashSet<TabId>>,
+    /// Les pages dont la recherche est déjà branchée sur ses événements.
+    finding: RefCell<HashSet<TabId>>,
     /// Les téléchargements en cours, pour les suspendre ou les annuler.
     downloads: RefCell<HashMap<DownloadId, ICoreWebView2DownloadOperation>>,
     /// De quelle page vient chaque téléchargement en cours.
@@ -395,6 +407,7 @@ fn run(
         recovered: RefCell::new(HashMap::new()),
         tabs: RefCell::new(HashMap::new()),
         painted: RefCell::new(HashSet::new()),
+        finding: RefCell::new(HashSet::new()),
         downloads: RefCell::new(HashMap::new()),
         download_tabs: RefCell::new(HashMap::new()),
         lingering: RefCell::new(HashMap::new()),
@@ -882,6 +895,12 @@ impl State {
                 }
                 self.settle_downloads();
             }
+            Cmd::Find { id, text, step } => self.find(id, &text, step),
+            Cmd::FindStop { id } => self.with(id, |tab| unsafe {
+                if let Some(find) = tab.webview.cast::<ICoreWebView2_28>().ok().and_then(|view| view.Find().ok()) {
+                    let _ = find.Stop();
+                }
+            }),
             Cmd::ClearData => {
                 let profile = self
                     .extensions
@@ -896,6 +915,84 @@ impl State {
                     unsafe {
                         let _ = profile.ClearBrowsingDataAll(&handler);
                     }
+                }
+            }
+        }
+    }
+
+    /// La recherche dans la page, par l'interface `Find` du moteur. Sans elle
+    /// (moteur trop ancien), on le dit à l'interface par un total négatif.
+    fn find(self: &Rc<Self>, id: TabId, text: &str, step: i8) {
+        let found = self.tabs.borrow().get(&id).and_then(|tab| {
+            let find = tab.webview.cast::<ICoreWebView2_28>().ok().and_then(|view| unsafe { view.Find().ok() })?;
+            Some(find)
+        });
+        let Some(find) = found else {
+            self.emit(Event::Found { id, active: 0, total: -1 });
+            return;
+        };
+        unsafe {
+            // Les compteurs : branchés une fois par page.
+            if self.finding.borrow_mut().insert(id) {
+                let state = self.clone();
+                let mut token = 0i64;
+                let report = move |find: &ICoreWebView2Find| {
+                    let (mut active, mut total) = (-1i32, 0i32);
+                    unsafe {
+                        let _ = find.ActiveMatchIndex(&mut active);
+                        let _ = find.MatchCount(&mut total);
+                    }
+                    state.emit(Event::Found { id, active: if total > 0 { active.max(1) } else { 0 }, total });
+                };
+                let first = report.clone();
+                let _ = find.add_ActiveMatchIndexChanged(
+                    &FindActiveMatchIndexChangedEventHandler::create(Box::new(move |find, _| {
+                        if let Some(find) = find {
+                            first(&find);
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+                let _ = find.add_MatchCountChanged(
+                    &FindMatchCountChangedEventHandler::create(Box::new(move |find, _| {
+                        if let Some(find) = find {
+                            report(&find);
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
+            match step {
+                1 => {
+                    let _ = find.FindNext();
+                }
+                -1 => {
+                    let _ = find.FindPrevious();
+                }
+                _ => {
+                    let options = self
+                        .environment
+                        .borrow()
+                        .as_ref()
+                        .and_then(|environment| environment.cast::<ICoreWebView2Environment15>().ok())
+                        .and_then(|environment| environment.CreateFindOptions().ok());
+                    let Some(options) = options else {
+                        self.emit(Event::Found { id, active: 0, total: -1 });
+                        return;
+                    };
+                    let _ = options.SetFindTerm(&HSTRING::from(text));
+                    let _ = options.SetShouldHighlightAllMatches(true);
+                    let _ = options.SetSuppressDefaultFindDialog(true);
+                    let state = self.clone();
+                    let handler = FindStartCompletedHandler::create(Box::new(move |result| {
+                        if result.is_err() {
+                            state.emit(Event::Found { id, active: 0, total: 0 });
+                        }
+                        Ok(())
+                    }));
+                    let _ = find.Start(&options, &handler);
                 }
             }
         }

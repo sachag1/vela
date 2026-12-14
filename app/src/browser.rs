@@ -10,6 +10,7 @@
 mod account_view;
 mod downloads_view;
 mod devices_view;
+mod find_bar;
 mod history_panel;
 mod history_view;
 mod open_view;
@@ -434,6 +435,8 @@ pub struct Browser {
     downloads: downloads_view::DownloadsState,
     /// La page Historique (Ctrl+H).
     history_panel: history_panel::HistoryPanel,
+    /// La recherche dans la page (Ctrl+F).
+    find: find_bar::FindState,
     /// La synchronisation en direct entre les appareils du compte.
     live: devices_view::LiveState,
     /// Ce qui est partagé avec le compte en dehors des espaces : onglets
@@ -654,6 +657,7 @@ impl Browser {
         let extensions_panel = extensions_view::ExtensionsState::new(cx);
         let downloads = downloads_view::DownloadsState::new(private, window, cx);
         let history_panel = history_panel::HistoryPanel::new(window, cx);
+        let find = find_bar::FindState::new(window, cx);
 
         Self {
             engine,
@@ -705,6 +709,7 @@ impl Browser {
             extensions_panel,
             downloads,
             history_panel,
+            find,
             panel: None,
             whats_new: None,
             whats_new_pending,
@@ -830,6 +835,7 @@ impl Browser {
             || self.whats_new.is_some()
             || self.downloads.open
             || self.history_panel.open
+            || self.find.open
             || self.picker.is_some()
             || self.tab_menu.is_some()
     }
@@ -938,6 +944,9 @@ impl Browser {
         }
         if self.page_fullscreen.is_some_and(|other| other != id) {
             self.leave_page_fullscreen(window);
+        }
+        if self.active != Some(id) {
+            self.close_find(cx);
         }
         self.active = Some(id);
         self.last_active.insert(self.space_id(), id);
@@ -1695,6 +1704,9 @@ impl Browser {
                 self.whats_new = None;
                 self.toggle_history_panel(window, cx)
             }
+            Command::Find => self.open_find(window, cx),
+            Command::FindNext => self.find_step(true, window, cx),
+            Command::FindPrevious => self.find_step(false, window, cx),
             Command::Settings => {
                 self.bar = None;
                 self.whats_new = None;
@@ -1765,6 +1777,9 @@ impl Browser {
                             self.history.record(&url, "", true);
                         }
                         self.docs_url_changed(id);
+                        if moved && self.active == Some(id) {
+                            self.close_find(cx);
+                        }
                         self.dirty = true;
                     }
                 }
@@ -1832,6 +1847,7 @@ impl Browser {
                 self.docs.dirty.insert(id);
             }
             Event::Command(command) => self.run(command, window, cx),
+            Event::Found { id, active, total } => self.find_found(id, active, total, cx),
             Event::PageFocused => {
                 // Un clic dans la page referme la barre de commande.
                 if self.bar.is_some() {
@@ -2174,6 +2190,7 @@ impl Browser {
                 | "download-cancel" | "download-retry" | "download-remove" => {
                     self.downloads_dev_action(name, argument, window, cx)
                 }
+                "find" | "find-next" | "find-prev" | "find-close" => self.find_dev_action(name, argument, window, cx),
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
@@ -2374,6 +2391,13 @@ impl Browser {
         let key = keystroke.key.as_str();
         if key == "escape" && self.glance.is_some() && !self.interface_has_keyboard() {
             return self.glance_close(glance::After::Close, window, cx);
+        }
+        if self.find_visible() {
+            match key {
+                "escape" => return self.close_find(cx),
+                "enter" => return self.find_step(!modifiers.shift, window, cx),
+                _ => {}
+            }
         }
         if let Some(bar) = &mut self.bar {
             let count = bar.rows.len();
@@ -3690,6 +3714,7 @@ impl Render for Browser {
         let panel_bounds = panel_bounds.map(|rest| self.motion.panel_frame(rest));
         let downloads_bounds = self.downloads.open.then(|| Self::downloads_bounds(view));
         let history_bounds = self.history_panel.open.then(|| Self::history_bounds(view));
+        let find_bounds = self.find_visible().then(|| Self::find_bounds(view));
         let whats_bounds = self
             .whats_new
             .as_ref()
@@ -3702,7 +3727,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(whats_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(whats_bounds).or(find_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -3937,6 +3962,10 @@ impl Render for Browser {
 
         if let (Some(releases), Some(bounds)) = (&self.whats_new, whats_bounds) {
             root = root.child(self.whats_new_panel(releases, bounds, cx));
+        }
+
+        if let Some(bounds) = find_bounds {
+            root = root.child(self.find_panel(bounds, cx));
         }
 
         if let Some(menu) = &self.tab_menu {
