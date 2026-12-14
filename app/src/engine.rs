@@ -43,6 +43,7 @@ use webview2_com::{
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, GetNonDefaultPermissionSettingsCompletedHandler, SetPermissionStateCompletedHandler,
+    ExecuteScriptCompletedHandler,
     WindowCloseRequestedEventHandler,
 };
 use windows::{
@@ -92,6 +93,8 @@ const CRASH_LOOP: Duration = Duration::from_secs(20);
 
 /// Le script posé dans chaque page : il dit ce qu'elle joue (voir `media.js`).
 const MEDIA_SCRIPT: &str = include_str!("media.js");
+/// Le mode lecture, lancé à la demande (voir `reader.js`).
+const READER_SCRIPT: &str = include_str!("reader.js");
 /// Et celui qui dit avec quoi l'on vient d'y cliquer (voir `click.js`).
 const CLICK_SCRIPT: &str = include_str!("click.js");
 
@@ -170,6 +173,9 @@ pub enum Cmd {
     Zoom { id: TabId, factor: f64 },
     /// Ouvre la fenêtre d'impression du moteur.
     Print { id: TabId },
+    /// Ouvre (ou ferme) le mode lecture de la page ; `probe` : noter ce que la
+    /// copie propre contient (essais).
+    Reader { id: TabId, dark: bool, french: bool, probe: bool },
     /// Relit les autorisations de sites qui ne sont pas « demander ».
     ListPermissions,
     /// Règle une autorisation (`None` : la remettre à « demander »), puis relit la liste.
@@ -954,6 +960,17 @@ impl State {
                     self.list_permissions();
                 }
             }
+            Cmd::Reader { id, dark, french, probe } => self.with(id, |tab| unsafe {
+                // (que des booléens dans les options : rien à échapper)
+                let script = format!("window.__velaReaderOptions={{dark:{dark},fr:{french},probe:{probe}}};{READER_SCRIPT}");
+                let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_, result| {
+                    if probe {
+                        mark(&format!("lecture : {result}"));
+                    }
+                    Ok(())
+                }));
+                let _ = tab.webview.ExecuteScript(&HSTRING::from(script), &handler);
+            }),
             Cmd::Print { id } => self.with(id, |tab| unsafe {
                 match tab.webview.cast::<ICoreWebView2_16>() {
                     Ok(webview) => {

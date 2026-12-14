@@ -5,7 +5,7 @@
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, MouseButton, Point, Pixels, Window};
 
 use super::{Browser, MenuAction, MenuRow, ICONS, MENU_ROW};
-use crate::{dev::t, zoom};
+use crate::{dev::t, engine::Cmd, zoom};
 
 impl Browser {
     /// Ouvre le menu de la page affichée, à `at`.
@@ -17,6 +17,14 @@ impl Browser {
         }
     }
 
+    /// Ouvre ou ferme le mode lecture de la page affichée (le thème de Vela
+    /// et sa langue sont transmis ; `probe` : pour les essais).
+    pub(super) fn toggle_reader(&mut self, probe: bool) {
+        let Some(id) = self.active else { return };
+        let dark = (crate::settings::th().text >> 16) > 0x80;
+        self.engine.send(Cmd::Reader { id, dark, french: t("fr", "en") == "fr", probe });
+    }
+
     pub(super) fn page_menu_rows(&self) -> Vec<MenuRow> {
         let item = |glyph: &str, fr: &'static str, en: &'static str, action: MenuAction| {
             MenuRow::Item(glyph.to_string(), t(fr, en).into(), en.to_string(), action)
@@ -25,6 +33,7 @@ impl Browser {
             item("\u{E721}", "Rechercher dans la page", "Find in page", MenuAction::Find),
             MenuRow::Zoom,
             item("\u{E749}", "Imprimer", "Print", MenuAction::Print),
+            item("\u{E736}", "Mode lecture", "Reader mode", MenuAction::Reader),
         ]
     }
 
