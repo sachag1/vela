@@ -68,6 +68,8 @@ use windows::{
 
 use crate::keys::{self, Command};
 
+pub mod tweaks;
+
 pub type TabId = u64;
 pub type DownloadId = u64;
 
@@ -207,6 +209,8 @@ pub enum Cmd {
     /// Redemande où en est chaque téléchargement : WebView2 ne prévient pas
     /// toujours de la fin d'un fichier (un programme, par exemple).
     DownloadsPoll,
+    /// Les retouches : voir `engine/tweaks.rs`.
+    Tweaks(tweaks::TweakCmd),
 }
 
 /// Où en est un téléchargement, vu du moteur.
@@ -283,6 +287,8 @@ pub enum Event {
     /// Le moteur est mort et redémarre : plus aucune page n'existe, celles
     /// qu'on regarde sont à redemander.
     Lost,
+    /// Ce que le script des retouches de cette page avait à dire.
+    Tweak { id: TabId, payload: String },
 }
 
 /// Une autorisation donnée ou refusée à un site : son origine, ce qu'elle
@@ -415,6 +421,8 @@ struct State {
     private: bool,
     /// La protection stricte contre le pistage, demandée dans les réglages.
     strict_tracking: Cell<bool>,
+    /// Les retouches : le script posé dans les pages, le sombre forcé.
+    tweaks: Rc<tweaks::Injector>,
 }
 
 fn run(
@@ -434,6 +442,7 @@ fn run(
     }
     let profile_dir = profile.clone();
     let state = Rc::new(State {
+        tweaks: tweaks::Injector::new(events.clone()),
         events,
         environment: RefCell::new(None),
         arguments,
@@ -750,6 +759,7 @@ impl State {
     fn handle(self: Rc<Self>, command: Cmd) {
         match command {
             Cmd::Create { id, url } => self.create(id, url),
+            Cmd::Tweaks(command) => self.tweaks.command(command, &self),
             Cmd::Attach { parent } => {
                 self.frame.attach(parent);
                 self.attached.set(true);
@@ -1459,6 +1469,7 @@ impl State {
             unsafe {
                 if visible {
                     let _ = tab.controller.SetBounds(bounds);
+                    self.tweaks.shown(*id, &tab.webview);
                 }
                 // Une page dont le moteur est mort refuse d'être montrée : on
                 // l'apprend ici si l'annonce de sa mort s'est perdue.
@@ -1627,6 +1638,7 @@ impl State {
             }
             state.clone().listen(id, &controller, &webview)?;
             let url = state.pending.borrow().get(&id).map(|pending| pending.url.clone()).unwrap_or_default();
+            state.tweaks.furnish(id, &webview, &url);
             webview.Navigate(&HSTRING::from(url.as_str()))?;
         }
         state.pending.borrow_mut().remove(&id);
@@ -1870,6 +1882,7 @@ impl State {
                         state.emit(Event::SignedIn { id, url });
                         return Ok(());
                     }
+                    state.with(id, |tab| state.tweaks.navigating(id, &tab.webview, &url));
                 }
                 state.emit(Event::Loading { id, loading: true });
                 Ok(())

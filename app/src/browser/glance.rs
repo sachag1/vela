@@ -228,6 +228,11 @@ impl Browser {
         self.glance.as_ref().filter(|glance| glance.overlay).map(|glance| glance.id)
     }
 
+    /// L'adresse de la page de l'aperçu, tant qu'elle n'est pas un onglet.
+    pub(super) fn glance_url(&self, id: TabId) -> Option<String> {
+        self.glance.as_ref().filter(|glance| glance.id == id).and_then(|glance| glance.tab.as_ref()).map(|tab| tab.url.clone())
+    }
+
     fn page_left(&self) -> f32 {
         if !self.fullscreen && self.docked { super::SIDEBAR_WIDTH } else { 0.0 }
     }

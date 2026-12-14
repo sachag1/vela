@@ -18,6 +18,7 @@ mod favorites;
 mod star;
 pub(crate) use favorites::Favorites;
 mod find_bar;
+mod tweaks_panel;
 mod zoom_view;
 mod clear_view;
 mod permissions_view;
@@ -308,6 +309,7 @@ enum MenuAction {
     CloseBelow,
     Find,
     Print,
+    Tweaks,
     Reader,
     Translate,
     SplitSide,
@@ -521,6 +523,7 @@ pub struct Browser {
     bookmarks_panel: bookmarks_panel::BookmarksPanel,
     /// La recherche dans la page (Ctrl+F).
     find: find_bar::FindState,
+    tweaks: tweaks_panel::TweaksState,
     /// Le zoom de chaque site et de chaque page.
     zoom: crate::zoom::Zoom,
     /// Ce que le réglage « Effacer les données » va effacer.
@@ -749,6 +752,7 @@ impl Browser {
         let history_panel = history_panel::HistoryPanel::new(window, cx);
         let bookmarks_panel = bookmarks_panel::BookmarksPanel::new(window, cx);
         let find = find_bar::FindState::new(window, cx);
+        let tweaks = tweaks_panel::TweaksState::new(private, &engine, window, cx);
 
         Self {
             engine,
@@ -815,6 +819,7 @@ impl Browser {
             history_panel,
             bookmarks_panel,
             find,
+            tweaks,
             zoom: crate::zoom::Zoom::load(!private),
             clearing: clear_view::Clearing::default(),
             permissions: None,
@@ -952,6 +957,7 @@ impl Browser {
             || self.renaming()
             || self.find.open
             || self.picker.is_some()
+            || self.tweaks.open
             || self.tab_menu.is_some()
     }
 
@@ -1231,6 +1237,7 @@ impl Browser {
         }
         self.glance_drop();
         self.ready.clear();
+        self.tweaks_resend();
         self.shown = None;
         self.media = None;
         self.muted.clear();
@@ -1595,6 +1602,7 @@ impl Browser {
             MenuAction::CloseOthers => self.close_normals(id, |_, _| true, window, cx),
             MenuAction::CloseBelow => self.close_normals(id, |rank, here| rank > here, window, cx),
             MenuAction::Find => self.open_find(window, cx),
+            MenuAction::Tweaks => self.toggle_tweaks(window, cx),
             MenuAction::Print => self.engine.send(Cmd::Print { id }),
             MenuAction::Reader => self.run(Command::Reader, window, cx),
             MenuAction::Translate => self.run(Command::Translate, window, cx),
@@ -1832,6 +1840,7 @@ impl Browser {
                 }
             }
             Command::Find => self.open_find(window, cx),
+            Command::Tweaks => self.toggle_tweaks(window, cx),
             Command::FindNext => self.find_step(true, window, cx),
             Command::FindPrevious => self.find_step(false, window, cx),
             Command::ZoomIn => self.zoom_by(Some(true), cx),
@@ -1983,6 +1992,7 @@ impl Browser {
             Event::Glance { .. } | Event::Snapshot { .. } | Event::Escape { .. } => {}
             Event::Closed { id } => self.close(id, window, cx),
             Event::Lost => self.engine_lost(window, cx),
+            Event::Tweak { id, payload } => self.tweaks_event(id, &payload, cx),
             // (déjà noté par live_event)
             Event::Position { .. } => {}
             Event::Dirty { id } => {
@@ -2406,6 +2416,7 @@ impl Browser {
                     self.split_dev_action(name, argument, window, cx)
                 }
                 "find" | "find-next" | "find-prev" | "find-close" => self.find_dev_action(name, argument, window, cx),
+                name if name.starts_with("tweaks") => self.tweaks_dev_action(name, argument, window, cx),
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
@@ -2623,6 +2634,9 @@ impl Browser {
                 "enter" => return self.find_step(!modifiers.shift, window, cx),
                 _ => {}
             }
+        }
+        if self.tweaks_visible() && self.tweaks_key(key, modifiers.control, cx) {
+            return;
         }
         if let Some(bar) = &mut self.bar {
             let count = bar.rows.len();
@@ -4031,6 +4045,7 @@ impl Render for Browser {
         let closed_bounds = self.closed_panel.open.then(|| Self::closed_bounds(view));
         let find_span = self.split_active_span(page_left, split);
         let find_bounds = self.find_visible().then(|| Self::find_bounds(view, find_span));
+        let tweaks_bounds = self.tweaks_visible().then(|| Self::tweaks_bounds(view, find_span));
         let whats_bounds = self
             .whats_new
             .as_ref()
@@ -4044,7 +4059,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(closed_bounds).or(whats_bounds).or(find_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(closed_bounds).or(whats_bounds).or(find_bounds).or(tweaks_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -4313,6 +4328,10 @@ impl Render for Browser {
 
         if let Some(bounds) = find_bounds {
             root = root.child(self.find_panel(bounds, cx));
+        }
+
+        if let Some(bounds) = tweaks_bounds {
+            root = root.child(self.tweaks_panel(bounds, cx));
         }
 
         if let Some(menu) = &self.tab_menu {

@@ -45,6 +45,7 @@ pub enum Command {
     Bookmarks,
     ClosedTabs,
     /// La recherche dans la page : ouvrir la barre, aller au suivant ou au précédent.
+    Tweaks,
     Find,
     FindNext,
     FindPrevious,
@@ -94,6 +95,7 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, true, false, "d") => ToggleBookmark,
         (true, true, false, "o") => Bookmarks,
         (true, false, false, "f") => Find,
+        (true, true, false, "b") => Tweaks,
         (false, false, false, "f3") => FindNext,
         (false, true, false, "f3") => FindPrevious,
         (true, _, false, "=" | "+") => ZoomIn,
@@ -118,6 +120,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x27 => "right",
         0x28 => "down",
         0x30..=0x39 => ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"][(vk - 0x30) as usize],
+        0x42 => "b",
         0x43 => "c",
         0x44 => "d",
         0x45 => "e",
@@ -177,6 +180,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Bookmarks, "Favoris", "Bookmarks", "Ctrl+Maj+O"),
     (Command::ClosedTabs, "Onglets fermés récemment", "Recently Closed Tabs", ""),
     (Command::Find, "Rechercher dans la page", "Find in Page", "Ctrl+F"),
+    (Command::Tweaks, "Retouches : masquer un élément, couleurs, texte du site", "Tweaks: Hide an Element, Site Colours and Text", "Ctrl+Maj+B"),
     (Command::ZoomIn, "Zoom avant", "Zoom In", "Ctrl++"),
     (Command::ZoomOut, "Zoom arrière", "Zoom Out", "Ctrl+-"),
     (Command::ZoomReset, "Zoom à 100 %", "Actual Size", "Ctrl+0"),
@@ -211,6 +215,7 @@ mod tests {
     #[test]
     fn find_shortcuts_from_both_paths() {
         assert_eq!(command_for(true, false, false, "f"), Some(Command::Find));
+        assert_eq!(key_name(0x42).and_then(|name| command_for(true, true, false, name)), Some(Command::Tweaks));
         assert_eq!(key_name(0x46).and_then(|name| command_for(true, false, false, name)), Some(Command::Find));
         assert_eq!(key_name(0x72).and_then(|name| command_for(false, false, false, name)), Some(Command::FindNext));
         assert_eq!(key_name(0x72).and_then(|name| command_for(false, true, false, name)), Some(Command::FindPrevious));
