@@ -225,6 +225,8 @@ pub struct Settings {
     /// La dernière version dont on a montré les nouveautés (ou notée à la
     /// première installation). Sans elle, on ne sait pas d'où l'on vient.
     pub last_version: Option<String>,
+    /// Les sites qui s'ouvrent toujours dans le même espace.
+    pub link_rules: Vec<crate::link_rules::LinkRule>,
     /// Fenêtre privée : les réglages n'y sont jamais écrits.
     #[serde(skip)]
     pub private: bool,
@@ -244,6 +246,7 @@ impl Default for Settings {
             default_prompt: true,
             sleep_tabs: true,
             last_version: None,
+            link_rules: Vec::new(),
             private: false,
         }
     }

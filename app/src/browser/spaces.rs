@@ -77,6 +77,13 @@ fn members(tabs: &[Tab], space: &str) -> Vec<TabId> {
     tabs.iter().filter(|tab| tab.kind != Kind::Essential && !tab.is_mark() && tab.space == space).map(|tab| tab.id).collect()
 }
 
+/// La police d'une icône d'espace ou de dossier : celle des glyphes, ou celle des
+/// emojis (venus d'Arc), que la première ne sait pas remplacer.
+pub(super) fn icon_font(icon: &str) -> &'static str {
+    let glyph = icon.chars().next().is_none_or(|first| ('\u{E000}'..='\u{F8FF}').contains(&first));
+    if glyph { ICONS } else { "Segoe UI Emoji" }
+}
+
 impl Browser {
     /// Le glyphe d'un espace : le sien, sinon celui de son rang.
     pub(super) fn space_icon(&self, index: usize) -> &str {

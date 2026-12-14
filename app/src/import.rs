@@ -1,5 +1,6 @@
 //! Import depuis un autre navigateur.
 //!
+//! - Arc : voir `import_arc.rs` ;
 //! - Zen : espaces, « Essentials », onglets épinglés et ouverts (avec leurs
 //!   icônes), historique et favoris ;
 //! - Firefox : onglets ouverts et épinglés, historique et favoris ;
@@ -14,7 +15,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::store::{self, Kind, SavedSpace, SavedTab};
+use crate::{
+    import_arc,
+    store::{self, Kind, SavedSpace, SavedTab},
+};
 
 pub struct Imported {
     pub spaces: Vec<SavedSpace>,
@@ -23,6 +27,8 @@ pub struct Imported {
     /// Adresse, titre, nombre de visites, dernière visite (secondes Unix).
     pub history: Vec<(String, String, u32, u64)>,
     pub bookmarks: Vec<ImportedMark>,
+    /// Les espaces, dossiers et onglets d'Arc, rangés à part (`browser/arc_import.rs`).
+    pub arc: Option<import_arc::Sidebar>,
 }
 
 /// Un favori importé ; `folder: None` = en vrac (barre, « Autres favoris »,
@@ -38,6 +44,7 @@ pub struct ImportedMark {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
+    Arc,
     Zen,
     Firefox,
     Chrome,
@@ -46,7 +53,8 @@ pub enum Source {
     Vivaldi,
 }
 
-const SOURCES: [Source; 6] = [
+const SOURCES: [Source; 7] = [
+    Source::Arc,
     Source::Zen,
     Source::Firefox,
     Source::Chrome,
@@ -66,6 +74,7 @@ fn local(path: &str) -> Option<PathBuf> {
 impl Source {
     pub fn name(self) -> &'static str {
         match self {
+            Source::Arc => "Arc",
             Source::Zen => "Zen",
             Source::Firefox => "Firefox",
             Source::Chrome => "Chrome",
@@ -77,12 +86,13 @@ impl Source {
 
     /// Reprend-on aussi les onglets, ou seulement l'historique et les favoris ?
     pub fn has_tabs(self) -> bool {
-        matches!(self, Source::Zen | Source::Firefox)
+        matches!(self, Source::Arc | Source::Zen | Source::Firefox)
     }
 
     /// Le dossier du profil à lire, si ce navigateur est sur cet ordinateur.
     fn profile(self) -> Option<PathBuf> {
         match self {
+            Source::Arc => import_arc::folder(),
             Source::Zen => gecko_profile(roaming("zen")?),
             Source::Firefox => gecko_profile(roaming(r"Mozilla\Firefox")?),
             Source::Chrome => chromium_profile(local(r"Google\Chrome\User Data")?),
@@ -335,7 +345,7 @@ fn clean_text(text: &str) -> String {
 }
 
 /// « Parent / Enfant » : noms rognés, vides ignorés, 80 caractères au plus.
-fn join_path(parts: &[&str]) -> Option<String> {
+pub(crate) fn join_path(parts: &[&str]) -> Option<String> {
     let parts: Vec<&str> = parts.iter().map(|part| part.trim()).filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
         return None;
@@ -622,6 +632,11 @@ fn add_icons(marks: &mut [ImportedMark], file: &Path, work: &Path, queries: &Ico
 
 type Places = (Vec<(String, String, u32, u64)>, Vec<ImportedMark>);
 
+/// Les icônes des sites, prises dans un profil de la famille Chromium.
+pub(crate) fn add_chromium_icons(marks: &mut [ImportedMark], profile: &Path, work: &Path) {
+    add_icons(marks, &profile.join("Favicons"), work, &CHROMIUM_ICONS, &store::data_dir().join("icons"));
+}
+
 fn places(profile: &Path, work: &Path) -> Result<Places, String> {
     for name in ["places.sqlite", "places.sqlite-wal"] {
         if profile.join(name).exists() {
@@ -661,7 +676,7 @@ fn places(profile: &Path, work: &Path) -> Result<Places, String> {
 }
 
 /// L'historique et les favoris d'un navigateur de la famille Chromium.
-fn chromium(profile: &Path, work: &Path) -> Result<Places, String> {
+pub(crate) fn chromium(profile: &Path, work: &Path) -> Result<Places, String> {
     fs::copy(profile.join("History"), work.join("History")).map_err(|error| error.to_string())?;
     let database = rusqlite::Connection::open(work.join("History")).map_err(|error| error.to_string())?;
     let mut history = Vec::new();
@@ -708,6 +723,7 @@ pub fn run(source: Source) -> Result<Imported, String> {
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).map_err(|error| error.to_string())?;
     let result = (|| match source {
+        Source::Arc => import_arc::run(&profile, &work),
         Source::Zen | Source::Firefox => {
             // Zen a son propre fichier de session ; Firefox garde la sienne
             // dans une sauvegarde tant qu'il est ouvert.
@@ -728,6 +744,7 @@ pub fn run(source: Source) -> Result<Imported, String> {
                 tabs,
                 history,
                 bookmarks,
+                arc: None,
             })
         }
         _ => {
@@ -737,6 +754,7 @@ pub fn run(source: Source) -> Result<Imported, String> {
                 tabs: Vec::new(),
                 history,
                 bookmarks,
+                arc: None,
             })
         }
     })();

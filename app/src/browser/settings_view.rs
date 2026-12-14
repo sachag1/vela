@@ -24,17 +24,19 @@ pub enum Section {
     Privacy,
     Extensions,
     Data,
+    Links,
     Account,
     Devices,
     About,
 }
 
-const SECTIONS: [(Section, &str, &str, &str); 8] = [
+const SECTIONS: [(Section, &str, &str, &str); 9] = [
     (Section::Appearance, "\u{E790}", "Apparence", "Appearance"),
     (Section::Search, "\u{E721}", "Recherche", "Search"),
     (Section::Privacy, "\u{EA18}", "Confidentialité", "Privacy"),
     (Section::Extensions, "\u{EA86}", "Extensions", "Extensions"),
     (Section::Data, "\u{E8B7}", "Données", "Data"),
+    (Section::Links, "\u{E71B}", "Liens", "Links"),
     (Section::Account, "\u{E77B}", "Compte", "Account"),
     (Section::Devices, "\u{E7F4}", "Appareils", "Devices"),
     (Section::About, "\u{E946}", "À propos", "About"),
@@ -120,7 +122,7 @@ impl Browser {
 
     pub(super) fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.panel = None;
-        self.open(url.to_string(), window, cx);
+        self.open_ruled(url.to_string(), window, cx);
     }
 
     // ---------- actions ----------
@@ -172,6 +174,9 @@ impl Browser {
     pub(super) fn import_from(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.working {
             return;
+        }
+        if source == Source::Arc {
+            return self.import_arc(None, cx);
         }
         self.working = true;
         self.say(format!("{} {}…", t("Import depuis", "Importing from"), source.name()));
@@ -394,16 +399,18 @@ impl Browser {
                 // Un import par navigateur trouvé sur cet ordinateur.
                 for (index, source) in import::detected().into_iter().enumerate() {
                     let what = match source {
+                        Source::Arc => t("Espaces, dossiers, onglets épinglés et ouverts, favoris du haut, historique.", "Spaces, folders, pinned and open tabs, top favorites, history."),
                         Source::Zen => t("Espaces, Essentials, onglets épinglés et ouverts, historique et favoris.", "Spaces, Essentials, pinned and open tabs, history and bookmarks."),
                         _ if source.has_tabs() => t("Onglets ouverts et épinglés, historique et favoris.", "Open and pinned tabs, history and bookmarks."),
                         _ => t("Historique et favoris, pour la barre de commande.", "History and bookmarks, for the command bar."),
                     };
                     rows.push(Self::setting(
                         source.name(),
-                        what,
+                        self.arc_report(false).filter(|_| source == Source::Arc).unwrap_or_else(|| what.into()),
                         vec![self.pill(("import", index), t("Importer", "Import"), false, cx, move |this, _, cx| this.import_from(source, cx))],
                     ));
                 }
+                rows.extend(self.arc_rows(cx));
                 rows.push(Self::setting(
                     t("Mots de passe", "Passwords"),
                     t("Aucun import ne lit vos mots de passe.", "No import reads your passwords."),
@@ -435,6 +442,7 @@ impl Browser {
                 rows
             }
             Section::Extensions => self.extension_rows(cx),
+            Section::Links => self.rules_rows(cx),
             Section::Account => self.account_rows(cx),
             Section::Devices => self.devices_rows(cx),
             Section::About => vec![

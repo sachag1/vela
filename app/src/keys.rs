@@ -56,6 +56,9 @@ pub enum Command {
     Reader,
     Translate,
     SplitToggle,
+    /// Les réglages, à la section Données, puis Liens.
+    ImportBrowser,
+    LinkRules,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -187,6 +190,8 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::SplitToggle, "Pages côte à côte", "Side by Side", "Ctrl+Maj+E"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
     (Command::Tour, "Tour de bienvenue", "Welcome Tour", ""),
+    (Command::ImportBrowser, "Importer depuis Arc ou un autre navigateur", "Import from Arc or Another Browser", ""),
+    (Command::LinkRules, "Ouvrir un site toujours dans le même espace", "Always Open a Site in the Same Space", ""),
 ];
 
 #[cfg(test)]

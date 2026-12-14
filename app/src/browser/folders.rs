@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, SharedString, Window};
 
-use super::{favorites, Browser, DraggedTab, DropTarget, Kind, Tab, TabId, ICONS};
+use super::{favorites, spaces::icon_font, Browser, DraggedTab, DropTarget, Kind, Tab, TabId, ICONS};
 use crate::{dev::t, settings::{space_color, th}, store::SavedFolder, sync::folders::OTHERS};
 
 /// Un dossier qu'on fait glisser.
@@ -55,7 +55,7 @@ impl gpui::Render for DraggedFolder {
             .opacity(0.9)
             .text_size(px(13.))
             .text_color(rgb(th().text))
-            .child(div().font_family(ICONS).text_size(px(12.)).text_color(rgb(self.color.unwrap_or(th().text))).child(self.icon.clone()))
+            .child(div().font_family(icon_font(&self.icon)).text_size(px(12.)).text_color(rgb(self.color.unwrap_or(th().text))).child(self.icon.clone()))
             .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(self.name.clone()))
     }
 }
@@ -548,7 +548,7 @@ impl Browser {
             )
             .child(
                 div()
-                    .font_family(ICONS)
+                    .font_family(icon_font(&icon))
                     .text_size(px(12.))
                     .when_some(color, |icon, color| icon.text_color(rgb(color)))
                     .child(icon),

@@ -8,6 +8,8 @@
 //! seulement le bord du trou et la découpe du cadre, ce qui ne coûte rien.
 
 mod account_view;
+mod arc_import;
+mod rules_view;
 mod downloads_view;
 mod devices_view;
 mod bookmarks_panel;
@@ -278,6 +280,8 @@ enum MenuMode {
     Page,
     /// Dans quel dossier ranger la page (l'étoile).
     Star,
+    /// Dans quel espace ouvrir toujours ce site.
+    Rule,
     /// Le menu d'un dossier.
     Folder(String),
 }
@@ -314,6 +318,10 @@ enum MenuAction {
     Translate,
     SplitSide,
     SplitExit,
+    RuleMenu,
+    RuleTo(String),
+    RuleRemove,
+    RuleList,
 }
 
 /// Une ligne du menu : une entrée (son glyphe, son texte, le même en anglais
@@ -488,6 +496,9 @@ pub struct Browser {
     extensions: Vec<ExtensionState>,
     /// La section Extensions des réglages.
     extensions_panel: extensions_view::ExtensionsState,
+    /// Les règles des liens, et le compte rendu de l'import d'Arc.
+    rules: rules_view::RulesState,
+    arc_report: Option<(bool, SharedString)>,
     /// La page de réglages, si elle est ouverte, et sa section.
     panel: Option<settings_view::Section>,
     /// La fenêtre des nouveautés, si elle est ouverte : les versions montrées.
@@ -750,6 +761,7 @@ impl Browser {
             account.account = None;
         }
         let extensions_panel = extensions_view::ExtensionsState::new(cx);
+        let rules = rules_view::RulesState::new(cx);
         let downloads = downloads_view::DownloadsState::new(private, window, cx);
         let history_panel = history_panel::HistoryPanel::new(window, cx);
         let bookmarks_panel = bookmarks_panel::BookmarksPanel::new(window, cx);
@@ -816,6 +828,8 @@ impl Browser {
             page_fullscreen: None,
             extensions: Vec::new(),
             extensions_panel,
+            rules,
+            arc_report: None,
             downloads,
             history_panel,
             bookmarks_panel,
@@ -884,6 +898,8 @@ impl Browser {
         }
         let mut files = Vec::new();
         let mut added = 0;
+        let mut arc = imported.arc.map(|arc| self.merge_arc(arc));
+        files.extend(arc.as_mut().map(Self::arc_icons).unwrap_or_default());
         for tab in imported.tabs {
             let known = self
                 .tabs
@@ -932,11 +948,17 @@ impl Browser {
         }
         self.current_space = self.current_space.min(self.spaces.len() - 1);
         let (visits, marks) = (imported.history.len(), imported.bookmarks.len());
-        self.history.import(imported.history, imported.bookmarks.iter().map(|mark| (mark.url.clone(), mark.title.clone())).collect());
+        let before = (self.history.size(), self.tabs.len());
+        self.history.import(imported.history, Vec::new());
+        let seen = self.history.size() - before.0;
+        self.history.import(Vec::new(), imported.bookmarks.iter().map(|mark| (mark.url.clone(), mark.title.clone())).collect());
         files.extend(self.import_marks(imported.bookmarks));
         self.history.save_if_dirty();
         Self::load_icons(files, cx);
         self.save();
+        if let Some(arc) = arc {
+            return self.tell_arc(&arc, seen, self.tabs.len().saturating_sub(before.1));
+        }
         self.say(format!(
             "{added} {} · {marks} {} · {visits} {}",
             t("onglets importés", "tabs imported"),
@@ -1131,7 +1153,9 @@ impl Browser {
     fn open_background(&mut self, url: String, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;
-        let space = self.space_id();
+        let here = self.space_id();
+        let ruled = self.ruled_space(&url, &here);
+        let space = ruled.clone().unwrap_or(here);
         let position = |tabs: &[Tab], wanted: TabId| tabs.iter().position(|tab| tab.id == wanted);
         let after = match (self.active, self.last_background) {
             (Some(active), Some((parent, last))) if parent == active && position(&self.tabs, last).is_some() => {
@@ -1141,6 +1165,7 @@ impl Browser {
             _ => None,
         };
         let index = match after {
+            _ if ruled.is_some() => self.tabs.len(),
             // Après un onglet normal ; sinon (épinglé, essentiel) en tête des normaux de l'espace.
             Some(i) if self.tabs[i].kind == Kind::Normal => i + 1,
             _ => self
@@ -1169,10 +1194,15 @@ impl Browser {
                 folder: String::new(),
             },
         );
-        self.last_background = self.active.map(|active| (active, id));
         // Page créée cachée : elle charge sans être montrée.
         self.engine.send(Cmd::Create { id, url });
-        self.announce_tab(id);
+        match ruled {
+            Some(space) => self.say_ruled(&space),
+            None => {
+                self.last_background = self.active.map(|active| (active, id));
+                self.announce_tab(id);
+            }
+        }
         self.dirty = true;
         cx.notify();
     }
@@ -1464,6 +1494,7 @@ impl Browser {
         match self.tab_menu.as_ref().map(|menu| &menu.mode) {
             Some(MenuMode::Page) => return self.page_menu_rows(),
             Some(MenuMode::Star) => return self.star_menu_rows(id),
+            Some(MenuMode::Rule) => return self.rule_menu_rows(id),
             Some(MenuMode::Folder(folder)) => return self.folder_menu_rows(folder),
             Some(MenuMode::Tab) | None => {}
         }
@@ -1540,6 +1571,10 @@ impl Browser {
             groups.push(spaces);
         }
 
+        if self.can_rule(id) {
+            groups.push(vec![item("\u{E8A7}", "Toujours ouvrir ce site dans…", "Always open this site in…", MenuAction::RuleMenu)]);
+        }
+
         let mut close = Vec::new();
         if tab.loaded || tab.kind == Kind::Normal {
             close.push(item("\u{E711}", "Fermer l'onglet", "Close tab", MenuAction::Close));
@@ -1609,6 +1644,10 @@ impl Browser {
                 self.split_with(id, window, cx);
             }
             MenuAction::SplitExit => self.split_exit(cx),
+            MenuAction::RuleMenu => return self.open_rule_menu(id, at.unwrap_or_default(), window, cx),
+            MenuAction::RuleTo(space) => self.rule_to(id, &space),
+            MenuAction::RuleRemove => self.rule_remove(id),
+            MenuAction::RuleList => return self.open_settings_at(settings_view::Section::Links, window, cx),
         }
         if self.bar.is_none() && self.picker.is_none() && !self.find.open {
             if let Some(active) = self.active {
@@ -1817,6 +1856,8 @@ impl Browser {
                     self.engine.send(Cmd::DevTools { id });
                 }
             }
+            Command::ImportBrowser => self.open_settings_at(settings_view::Section::Data, window, cx),
+            Command::LinkRules => self.open_settings_at(settings_view::Section::Links, window, cx),
             // Les réglages écrivent sur le disque et ouvrent le compte : pas ici.
             Command::Settings if self.private => {
                 self.say(t("Réglages indisponibles en navigation privée", "Settings are not available in a private window"));
@@ -2213,7 +2254,7 @@ impl Browser {
             mark(if url.is_empty() { "ouverture demandée : la fenêtre" } else { "ouverture demandée : un lien" });
             if !url.is_empty() {
                 self.panel = None;
-                self.open(url, window, cx);
+                self.open_ruled(url, window, cx);
             }
             self.come_forward();
         }
@@ -2280,6 +2321,7 @@ impl Browser {
                         "privacy" => settings_view::Section::Privacy,
                         "extensions" => settings_view::Section::Extensions,
                         "data" => settings_view::Section::Data,
+                        "links" => settings_view::Section::Links,
                         "account" => settings_view::Section::Account,
                         "devices" => settings_view::Section::Devices,
                         "about" => settings_view::Section::About,
@@ -2429,6 +2471,9 @@ impl Browser {
                     self.bookmarks_dev(&format!("{name}:{argument}"), window, cx)
                 }
                 "sign-in-test" | "sync" | "sign-out" | "first-sync" | "delete-account" | "oauth-test" => self.account_dev_action(name, cx),
+                "link" | "import-file" | "rule-menu" | "rule-to" | "rule-remove" | "rule-type" | "rule-space" | "rule-enter" | "rule-edit" => {
+                    self.rules_dev(name, argument, window, cx)
+                }
                 "import" if !self.private => {
                     let source = crate::import::detected().into_iter().find(|source| source.name().eq_ignore_ascii_case(argument));
                     if let Some(source) = source {
@@ -2607,7 +2652,7 @@ impl Browser {
                     self.engine.send(Cmd::Navigate { id, url });
                 }
                 _ => {
-                    let id = self.open(url.clone(), window, cx);
+                    let id = self.open_ruled(url.clone(), window, cx);
                     self.resume_if_remote(id, &url);
                 }
             },
@@ -2693,6 +2738,9 @@ impl Browser {
         }
         if !modifiers.control && !modifiers.alt && self.tour_key(key, modifiers.shift, window, cx) {
             return;
+        }
+        if self.panel == Some(settings_view::Section::Links) && key == "enter" {
+            return self.rules_enter(cx);
         }
         if let Some(command) = keys::command_for(modifiers.control, modifiers.shift, modifiers.alt, key) {
             if self.bar.is_some() {
@@ -3513,7 +3561,7 @@ impl Browser {
                     .justify_center()
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .font_family(ICONS)
+                    .font_family(spaces::icon_font(self.space_icon(index)))
                     .text_size(px(13.))
                     .text_color(ink)
                     .when(current, |icon| icon.bg(rgba(0xffffff1c)))
@@ -3856,7 +3904,7 @@ impl Browser {
                                     .flex_none()
                                     .flex()
                                     .justify_center()
-                                    .font_family(ICONS)
+                                    .font_family(spaces::icon_font(&glyph))
                                     .text_size(px(12.))
                                     .text_color(rgb(th().dim))
                                     .group_hover(group, |style| style.text_color(rgb(th().text)))

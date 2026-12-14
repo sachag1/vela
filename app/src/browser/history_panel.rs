@@ -334,7 +334,7 @@ impl Browser {
             self.open_background(url, cx);
         } else {
             self.close_history_panel(cx);
-            self.open(url, window, cx);
+            self.open_ruled(url, window, cx);
         }
         cx.notify();
     }
