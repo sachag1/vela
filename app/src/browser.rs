@@ -1066,6 +1066,30 @@ impl Browser {
         cx.notify();
     }
 
+    /// Le moteur est mort et redémarre. La page regardée revient d'elle-même,
+    /// là où l'on en était ; les autres reviendront quand on les ouvrira.
+    fn engine_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_fullscreen.is_some() {
+            self.leave_page_fullscreen(window);
+        }
+        self.glance_drop();
+        self.ready.clear();
+        self.shown = None;
+        self.media = None;
+        self.muted.clear();
+        for tab in self.tabs.iter_mut().filter(|tab| tab.loaded) {
+            tab.loaded = false;
+            tab.loading = false;
+            tab.can_back = false;
+            tab.can_forward = false;
+            self.live.come_back(tab.id, &tab.url);
+        }
+        if let Some(id) = self.active {
+            self.select(id, window, cx);
+        }
+        cx.notify();
+    }
+
     /// Plus aucune page à l'écran, par exemple dans un espace vide.
     fn show_nothing(&mut self, window: &mut Window) {
         self.active = None;
@@ -1786,6 +1810,7 @@ impl Browser {
             // (pris plus haut par l'aperçu flottant)
             Event::Glance { .. } | Event::Snapshot { .. } | Event::Escape { .. } => {}
             Event::Closed { id } => self.close(id, window, cx),
+            Event::Lost => self.engine_lost(window, cx),
             // (déjà noté par live_event)
             Event::Position { .. } => {}
             Event::Dirty { id } => {

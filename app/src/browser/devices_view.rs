@@ -65,6 +65,15 @@ impl LiveState {
         self.positions.remove(&id);
         self.resume.remove(&id);
     }
+
+    /// La page d'un onglet va être refaite : elle reviendra au même endroit.
+    pub fn come_back(&mut self, id: TabId, url: &str) {
+        if let Some((_, scroll, time)) = self.positions.get(&id).filter(|(known, ..)| known == url) {
+            // (-1 : ne pas toucher au lecteur)
+            let time = time.filter(|_| !model::site_resumes_itself(url)).unwrap_or(-1.0);
+            self.resume.insert(id, (*scroll, time));
+        }
+    }
 }
 
 /// « 12:34 » ou « 1:02:03 ».

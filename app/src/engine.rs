@@ -38,14 +38,14 @@ use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
     CapturePreviewCompletedHandler, ContextMenuRequestedEventHandler, FrameCreatedEventHandler,
-    FrameWebMessageReceivedEventHandler,
+    FrameWebMessageReceivedEventHandler, ProcessFailedEventHandler,
     BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler,
     WindowCloseRequestedEventHandler,
 };
 use windows::{
-    core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR},
+    core::{Interface, BOOL, HRESULT, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{E_POINTER, HWND, LPARAM, RECT, WPARAM},
         System::{
@@ -72,6 +72,22 @@ pub type DownloadId = u64;
 const WM_COMMANDS: u32 = WM_APP + 1;
 const WM_EXTENSIONS: u32 = WM_APP + 2;
 const WM_SERVICE_DONE: u32 = WM_APP + 3;
+/// Le moteur est mort : tout lâcher, prévenir l'interface.
+const WM_ENGINE_LOST: u32 = WM_APP + 4;
+/// Le relancer.
+const WM_ENGINE_START: u32 = WM_APP + 5;
+/// Recréer les pages dont la création a échoué.
+const WM_CREATE_AGAIN: u32 = WM_APP + 6;
+/// Recharger la page montrée si son processus est mort.
+const WM_RECOVER: u32 = WM_APP + 7;
+
+/// `ERROR_INVALID_STATE` : ce que répond une page dont le moteur n'est plus là.
+const INVALID_STATE: HRESULT = HRESULT(0x8007139F_u32 as i32);
+/// Combien de fois on retente de créer une page, une seconde entre deux.
+const CREATE_TRIES: u8 = 5;
+/// Une page qui meurt de nouveau aussi vite après son rechargement n'est plus
+/// rechargée d'office : le moteur montre sa page d'erreur et son bouton.
+const CRASH_LOOP: Duration = Duration::from_secs(20);
 
 /// Le script posé dans chaque page : il dit ce qu'elle joue (voir `media.js`).
 const MEDIA_SCRIPT: &str = include_str!("media.js");
@@ -228,6 +244,9 @@ pub enum Event {
     Position { id: TabId, scroll: f64, time: Option<f64> },
     /// Quelque chose a été écrit dans la page (un champ de saisie).
     Dirty { id: TabId },
+    /// Le moteur est mort et redémarre : plus aucune page n'existe, celles
+    /// qu'on regarde sont à redemander.
+    Lost,
 }
 
 pub struct Engine {
@@ -277,11 +296,32 @@ struct Tab {
     webview: ICoreWebView2,
 }
 
+/// Une page demandée au moteur et pas encore là.
+struct Pending {
+    /// Quelle demande : une réponse à une demande remplacée ou annulée est jetée.
+    serial: u32,
+    /// Où aller, à jour si l'adresse a changé entre-temps.
+    url: String,
+    tries: u8,
+    failed: bool,
+}
+
 struct State {
     events: UnboundedSender<Event>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
-    /// Demandées avant que l'environnement ne soit prêt.
-    waiting: RefCell<Vec<(TabId, String)>>,
+    arguments: Vec<String>,
+    /// Le combien-tième moteur depuis l'ouverture : les pages d'un moteur mort
+    /// n'ont plus rien à dire.
+    generation: Cell<u32>,
+    /// Les derniers redémarrages, pour les espacer s'ils s'enchaînent.
+    restarts: RefCell<Vec<Instant>>,
+    /// Les pages demandées et pas encore créées.
+    pending: RefCell<HashMap<TabId, Pending>>,
+    next_serial: Cell<u32>,
+    /// Les pages dont le processus est mort, à recharger quand on les montre,
+    /// et l'heure du dernier rechargement de chacune.
+    crashed: RefCell<HashSet<TabId>>,
+    recovered: RefCell<HashMap<TabId, Instant>>,
     tabs: RefCell<HashMap<TabId, Tab>>,
     /// Les pages qui ont commencé à dessiner : tant qu'une page n'a rien
     /// peint, son cadre natif est vide (noir, ou transparent) et le décor de
@@ -346,7 +386,13 @@ fn run(
     let state = Rc::new(State {
         events,
         environment: RefCell::new(None),
-        waiting: RefCell::new(Vec::new()),
+        arguments,
+        generation: Cell::new(0),
+        restarts: RefCell::new(Vec::new()),
+        pending: RefCell::new(HashMap::new()),
+        next_serial: Cell::new(0),
+        crashed: RefCell::new(HashSet::new()),
+        recovered: RefCell::new(HashMap::new()),
         tabs: RefCell::new(HashMap::new()),
         painted: RefCell::new(HashSet::new()),
         downloads: RefCell::new(HashMap::new()),
@@ -376,9 +422,7 @@ fn run(
         private,
         strict_tracking: Cell::new(false),
     });
-    if let Err(error) = state.clone().create_environment(profile, arguments) {
-        mark(&format!("ECHEC environnement WebView2 : {error}"));
-    }
+    state.clone().start();
     unsafe {
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             if message.hwnd.0.is_null() && message.message == WM_COMMANDS {
@@ -391,6 +435,14 @@ fn run(
                 if let Some(service) = state.service.borrow_mut().take() {
                     let _ = service.Close();
                 }
+            } else if message.hwnd.0.is_null() && message.message == WM_ENGINE_LOST {
+                state.lose();
+            } else if message.hwnd.0.is_null() && message.message == WM_ENGINE_START {
+                state.clone().start();
+            } else if message.hwnd.0.is_null() && message.message == WM_CREATE_AGAIN {
+                state.clone().create_again();
+            } else if message.hwnd.0.is_null() && message.message == WM_RECOVER {
+                state.recover();
             } else {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -501,14 +553,103 @@ impl State {
         let _ = self.events.unbounded_send(event);
     }
 
-    fn create_environment(
-        self: Rc<Self>,
-        profile: PathBuf,
-        arguments: Vec<String>,
-    ) -> windows::core::Result<()> {
+    /// Envoie un message à la boucle de ce fil, tout de suite ou plus tard.
+    /// Rien de ce qui détruit une page ne se fait depuis un rappel du moteur.
+    fn post(&self, message: u32, after: Duration) {
+        let thread = self.thread;
+        let send = move || unsafe {
+            let _ = PostThreadMessageW(thread, message, WPARAM(0), LPARAM(0));
+        };
+        if after.is_zero() {
+            send();
+        } else {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                send();
+            });
+        }
+    }
+
+    /// Démarre le moteur, ou le redémarre après sa mort.
+    fn start(self: Rc<Self>) {
+        if self.environment.borrow().is_some() {
+            return;
+        }
+        if let Err(error) = self.clone().create_environment() {
+            mark(&format!("ECHEC environnement WebView2 : {error}"));
+            self.start_later();
+        }
+    }
+
+    /// Redémarre un peu plus tard : vite d'abord, puis de moins en moins.
+    fn start_later(&self) {
+        let recent = {
+            let mut restarts = self.restarts.borrow_mut();
+            restarts.retain(|at| at.elapsed() < Duration::from_secs(120));
+            restarts.push(Instant::now());
+            restarts.len() as u32
+        };
+        self.post(WM_ENGINE_START, Duration::from_millis(250 * (1 << recent.min(7)) / 2));
+    }
+
+    /// Le processus principal du moteur est mort (plantage, arrêt forcé par
+    /// Windows) : toutes les pages sont vides, et le resteraient. On lâche
+    /// tout, on prévient l'interface et on relance.
+    fn lose(&self) {
+        // (chaque page annonce la même mort : une seule compte)
+        if self.environment.borrow_mut().take().is_none() {
+            return;
+        }
+        mark("moteur : perdu, on le relance");
+        self.generation.set(self.generation.get() + 1);
+        let tabs: Vec<Tab> = self.tabs.borrow_mut().drain().map(|(_, tab)| tab).collect();
+        let lingering: Vec<Tab> = self.lingering.borrow_mut().drain().map(|(_, tab)| tab).collect();
+        let service = self.service.borrow_mut().take();
+        for controller in tabs.iter().chain(&lingering).map(|tab| &tab.controller).chain(&service) {
+            let _ = unsafe { controller.Close() };
+        }
+        self.pending.borrow_mut().clear();
+        self.painted.borrow_mut().clear();
+        self.crashed.borrow_mut().clear();
+        self.recovered.borrow_mut().clear();
+        *self.extensions.borrow_mut() = None;
+        self.extension_tries.set(0);
+        if self.overlay.take().is_some() {
+            self.frame.set_only(None);
+        }
+        let downloads: Vec<DownloadId> = self.downloads.borrow().keys().copied().collect();
+        for id in downloads {
+            self.finish_download(id, DownloadPhase::Failed);
+            self.emit(Event::DownloadProgress { id, received: 0, total: None, phase: DownloadPhase::Failed });
+        }
+        self.emit(Event::Lost);
+        self.start_later();
+    }
+
+    /// Recharge la page montrée si son processus est mort. Les pages cachées
+    /// attendent qu'on les regarde.
+    fn recover(&self) {
+        let Some(id) = self.overlay.get().map(|(page, ..)| page).or(self.shown.get()) else { return };
+        if !self.crashed.borrow().contains(&id) {
+            return;
+        }
+        if self.recovered.borrow().get(&id).is_some_and(|last| last.elapsed() < CRASH_LOOP) {
+            // (y revenir plus tard la rechargera)
+            mark(&format!("moteur : page {id} meurt en boucle, laissée en erreur"));
+            return;
+        }
+        self.crashed.borrow_mut().remove(&id);
+        self.recovered.borrow_mut().insert(id, Instant::now());
+        mark(&format!("moteur : page {id} rechargée"));
+        self.with(id, |tab| unsafe {
+            let _ = tab.webview.Reload();
+        });
+    }
+
+    fn create_environment(self: Rc<Self>) -> windows::core::Result<()> {
         let options = CoreWebView2EnvironmentOptions::default();
         unsafe {
-            options.set_additional_browser_arguments(arguments.join(" "));
+            options.set_additional_browser_arguments(self.arguments.join(" "));
             // Pour le bloqueur de publicité (uBlock Origin Lite), chargé aussi
             // en navigation privée (seul, sans les autres extensions).
             options.set_are_browser_extensions_enabled(true);
@@ -523,18 +664,24 @@ impl State {
         let state = self.clone();
         let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
             move |result, environment| {
-                result?;
-                let environment = environment.ok_or(windows::core::Error::from(E_POINTER))?;
+                let environment = match result.and(environment.ok_or(windows::core::Error::from(E_POINTER))) {
+                    Ok(environment) => environment,
+                    Err(error) => {
+                        mark(&format!("ECHEC environnement WebView2 : {error}"));
+                        state.start_later();
+                        return Ok(());
+                    }
+                };
                 mark("moteur : environnement prêt");
                 *state.environment.borrow_mut() = Some(environment);
-                let waiting = std::mem::take(&mut *state.waiting.borrow_mut());
-                for (id, url) in waiting {
-                    state.clone().create(id, url);
+                let waiting: Vec<TabId> = state.pending.borrow().keys().copied().collect();
+                for id in waiting {
+                    state.clone().request(id);
                 }
                 Ok(())
             },
         ));
-        let user_data = HSTRING::from(profile.as_os_str());
+        let user_data = HSTRING::from(self.profile.as_os_str());
         unsafe {
             CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &user_data, &options, &handler)
         }
@@ -565,6 +712,7 @@ impl State {
                 self.shown.set(id);
                 self.apply();
                 self.set_memory_levels();
+                self.recover();
             }
             Cmd::Sleep { id } => {
                 if self.shown.get() != Some(id) {
@@ -599,6 +747,10 @@ impl State {
                     self.apply();
                 }
                 self.painted.borrow_mut().remove(&id);
+                self.crashed.borrow_mut().remove(&id);
+                self.recovered.borrow_mut().remove(&id);
+                // (pas encore créée : elle sera jetée en arrivant)
+                self.pending.borrow_mut().remove(&id);
                 if let Some(tab) = self.tabs.borrow_mut().remove(&id) {
                     if self.download_tabs.borrow().values().any(|tab| *tab == id) {
                         unsafe {
@@ -615,9 +767,15 @@ impl State {
                     }
                 }
             }
-            Cmd::Navigate { id, url } => self.with(id, |tab| unsafe {
-                let _ = tab.webview.Navigate(&HSTRING::from(url.as_str()));
-            }),
+            Cmd::Navigate { id, url } => {
+                if let Some(pending) = self.pending.borrow_mut().get_mut(&id) {
+                    pending.url = url;
+                } else {
+                    self.with(id, |tab| unsafe {
+                        let _ = tab.webview.Navigate(&HSTRING::from(url.as_str()));
+                    });
+                }
+            }
             Cmd::Back { id } => self.with(id, |tab| unsafe {
                 let _ = tab.webview.GoBack();
             }),
@@ -998,7 +1156,13 @@ impl State {
                 if visible {
                     let _ = tab.controller.SetBounds(bounds);
                 }
-                let _ = tab.controller.SetIsVisible(visible);
+                // Une page dont le moteur est mort refuse d'être montrée : on
+                // l'apprend ici si l'annonce de sa mort s'est perdue.
+                if tab.controller.SetIsVisible(visible).is_err_and(|error| visible && error.code() == INVALID_STATE) {
+                    mark(&format!("moteur : page {id} impossible à montrer"));
+                    self.post(WM_ENGINE_LOST, Duration::ZERO);
+                    return;
+                }
             }
             if visible && width > 0 && self.painted.borrow().contains(id) {
                 self.emit(Event::Visible { id: *id });
@@ -1039,64 +1203,70 @@ impl State {
     }
 
     fn create(self: Rc<Self>, id: TabId, url: String) {
-        let Some(environment) = self.environment.borrow().clone() else {
-            self.waiting.borrow_mut().push((id, url));
+        self.pending.borrow_mut().insert(id, Pending { serial: 0, url, tries: 0, failed: false });
+        self.request(id);
+    }
+
+    /// Retente les créations qui ont échoué.
+    fn create_again(self: Rc<Self>) {
+        let failed: Vec<TabId> =
+            self.pending.borrow().iter().filter(|(_, pending)| pending.failed).map(|(id, _)| *id).collect();
+        for id in failed {
+            self.clone().request(id);
+        }
+    }
+
+    /// Une création a échoué : encore quelques essais, puis la page cesse au
+    /// moins de faire semblant de charger.
+    fn creation_failed(&self, id: TabId, error: &windows::core::Error) {
+        mark(&format!("ECHEC création de la page {id} : {error}"));
+        // Sans autre page, personne d'autre ne dirait que le moteur est mort :
+        // à la deuxième fois, on le relance.
+        let last_chance = self.pending.borrow().get(&id).is_some_and(|page| page.tries == 1);
+        if last_chance && self.tabs.borrow().is_empty() {
+            self.post(WM_ENGINE_LOST, Duration::ZERO);
             return;
-        };
+        }
+        let mut pending = self.pending.borrow_mut();
+        let Some(page) = pending.get_mut(&id) else { return };
+        page.tries += 1;
+        page.failed = true;
+        if page.tries < CREATE_TRIES {
+            self.post(WM_CREATE_AGAIN, Duration::from_secs(1));
+        } else {
+            pending.remove(&id);
+            self.emit(Event::Loading { id, loading: false });
+        }
+    }
+
+    /// Demande au moteur une page de `pending`. Sans moteur, elle attend.
+    fn request(self: Rc<Self>, id: TabId) {
+        let Some(environment) = self.environment.borrow().clone() else { return };
+        let serial = self.next_serial.get() + 1;
+        self.next_serial.set(serial);
+        match self.pending.borrow_mut().get_mut(&id) {
+            Some(pending) => (pending.serial, pending.failed) = (serial, false),
+            None => return,
+        }
         let state = self.clone();
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |result, controller| {
-                result?;
-                let controller = controller.ok_or(windows::core::Error::from(E_POINTER))?;
-                let webview = unsafe { controller.CoreWebView2()? };
-                unsafe {
-                    // Le fond vu avant que la page ne dessine : sombre, pas blanc.
-                    if let Ok(controller) = controller.cast::<ICoreWebView2Controller2>() {
-                        let _ = controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-                            A: 255,
-                            R: 0x1b,
-                            G: 0x1b,
-                            B: 0x20,
-                        });
+                // Fermée, ou redemandée, entre-temps : cette page-ci ne sert plus.
+                if state.pending.borrow().get(&id).is_none_or(|pending| pending.serial != serial) {
+                    if let Some(controller) = controller {
+                        let _ = unsafe { controller.Close() };
                     }
-                    // Aucune page ne reçoit d'objet de Vela : le seul pont est
-                    // le message du lecteur, filtré dans `listen`.
-                    let settings = webview.Settings()?;
-                    settings.SetAreHostObjectsAllowed(false)?;
-                    // SmartScreen (sites et téléchargements dangereux) : allumé
-                    // d'origine, et dit ici pour qu'il le reste.
-                    if let Ok(settings) = settings.cast::<ICoreWebView2Settings8>() {
-                        settings.SetIsReputationCheckingRequired(true)?;
-                    }
-                    state.apply_tracking(&webview);
-                    // Enregistrement des mots de passe et remplissage des
-                    // formulaires : coupés par défaut dans WebView2.
-                    if let Ok(settings) = webview.Settings()?.cast::<ICoreWebView2Settings4>() {
-                        // (rien n'est retenu en navigation privée)
-                        settings.SetIsPasswordAutosaveEnabled(!state.private)?;
-                        settings.SetIsGeneralAutofillEnabled(!state.private)?;
-                    }
-                    state.clone().listen(id, &controller, &webview)?;
-                    webview.Navigate(&HSTRING::from(url.as_str()))?;
+                    return Ok(());
                 }
-                mark(&format!("moteur : page {id} créée"));
-                if state.extensions.borrow().is_none() {
-                    let profile = unsafe {
-                        webview
-                            .cast::<ICoreWebView2_13>()
-                            .and_then(|webview| webview.Profile())
-                            .and_then(|profile| profile.cast::<ICoreWebView2Profile7>())
-                    };
-                    match profile {
-                        Ok(profile) => {
-                            *state.extensions.borrow_mut() = Some(profile);
-                            state.clone().sync_extensions();
-                        }
-                        Err(error) => mark(&format!("extensions indisponibles : {error}")),
-                    }
+                let made = result.and(controller.ok_or(windows::core::Error::from(E_POINTER)));
+                let made = made.and_then(|controller| {
+                    state.clone().furnish(id, controller.clone()).inspect_err(|_| {
+                        let _ = unsafe { controller.Close() };
+                    })
+                });
+                if let Err(error) = made {
+                    state.creation_failed(id, &error);
                 }
-                state.tabs.borrow_mut().insert(id, Tab { controller, webview });
-                state.apply();
                 Ok(())
             },
         ));
@@ -1116,8 +1286,68 @@ impl State {
             }
         };
         if let Err(error) = created {
-            mark(&format!("ECHEC création de page : {error}"));
+            self.creation_failed(id, &error);
         }
+    }
+
+    /// Règle une page neuve, l'envoie à son adresse et la range avec les autres.
+    fn furnish(self: Rc<Self>, id: TabId, controller: ICoreWebView2Controller) -> windows::core::Result<()> {
+        let state = self;
+        let webview = unsafe { controller.CoreWebView2()? };
+        unsafe {
+            // Le fond vu avant que la page ne dessine : sombre, pas blanc.
+            if let Ok(controller) = controller.cast::<ICoreWebView2Controller2>() {
+                let _ = controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: 0x1b,
+                    G: 0x1b,
+                    B: 0x20,
+                });
+            }
+            // Aucune page ne reçoit d'objet de Vela : le seul pont est
+            // le message du lecteur, filtré dans `listen`.
+            let settings = webview.Settings()?;
+            settings.SetAreHostObjectsAllowed(false)?;
+            // SmartScreen (sites et téléchargements dangereux) : allumé
+            // d'origine, et dit ici pour qu'il le reste.
+            if let Ok(settings) = settings.cast::<ICoreWebView2Settings8>() {
+                settings.SetIsReputationCheckingRequired(true)?;
+            }
+            state.apply_tracking(&webview);
+            // Enregistrement des mots de passe et remplissage des
+            // formulaires : coupés par défaut dans WebView2.
+            if let Ok(settings) = webview.Settings()?.cast::<ICoreWebView2Settings4>() {
+                // (rien n'est retenu en navigation privée)
+                settings.SetIsPasswordAutosaveEnabled(!state.private)?;
+                settings.SetIsGeneralAutofillEnabled(!state.private)?;
+            }
+            state.clone().listen(id, &controller, &webview)?;
+            let url = state.pending.borrow().get(&id).map(|pending| pending.url.clone()).unwrap_or_default();
+            webview.Navigate(&HSTRING::from(url.as_str()))?;
+        }
+        state.pending.borrow_mut().remove(&id);
+        mark(&format!("moteur : page {id} créée"));
+        if state.extensions.borrow().is_none() {
+            let profile = unsafe {
+                webview
+                    .cast::<ICoreWebView2_13>()
+                    .and_then(|webview| webview.Profile())
+                    .and_then(|profile| profile.cast::<ICoreWebView2Profile7>())
+            };
+            match profile {
+                Ok(profile) => {
+                    *state.extensions.borrow_mut() = Some(profile);
+                    state.clone().sync_extensions();
+                }
+                Err(error) => mark(&format!("extensions indisponibles : {error}")),
+            }
+        }
+        let replaced = state.tabs.borrow_mut().insert(id, Tab { controller, webview });
+        if let Some(old) = replaced {
+            let _ = unsafe { old.controller.Close() };
+        }
+        state.apply();
+        Ok(())
     }
 
     #[allow(unsafe_op_in_unsafe_fn)]
@@ -1128,6 +1358,40 @@ impl State {
         webview: &ICoreWebView2,
     ) -> windows::core::Result<()> {
         let mut token = 0i64;
+
+        // La mort d'un processus du moteur. Sans rien faire, la page resterait
+        // vide pour toujours, et l'on verrait le bureau à travers la fenêtre.
+        let state = self.clone();
+        let generation = self.generation.get();
+        webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, arguments| {
+                if state.generation.get() != generation {
+                    return Ok(());
+                }
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+                let mut code = 0i32;
+                if let Some(arguments) = arguments {
+                    unsafe {
+                        let _ = arguments.ProcessFailedKind(&mut kind);
+                        if let Ok(arguments) = arguments.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+                            let _ = arguments.Reason(&mut reason);
+                            let _ = arguments.ExitCode(&mut code);
+                        }
+                    }
+                }
+                mark(&format!("moteur : processus perdu, page {id}, type {}, raison {}, code {code}", kind.0, reason.0));
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    state.post(WM_ENGINE_LOST, Duration::ZERO);
+                } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    state.crashed.borrow_mut().insert(id);
+                    state.emit(Event::Loading { id, loading: false });
+                    state.post(WM_RECOVER, Duration::ZERO);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
 
         // Le lecteur : un script dans chaque page, et ses messages. Posé avant
         // la première navigation, il est là dès le premier document.
@@ -1333,6 +1597,8 @@ impl State {
         let state = self.clone();
         webview.add_ContentLoading(
             &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                // (rechargée à la main, elle n'est plus à recharger)
+                state.crashed.borrow_mut().remove(&id);
                 state.mark_painted(id);
                 Ok(())
             })),
