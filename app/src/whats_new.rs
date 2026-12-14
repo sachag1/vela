@@ -30,7 +30,68 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 5] = [
+pub static RELEASES: [Release; 6] = [
+    Release {
+        version: "1.0.0",
+        notes: &[
+            Note {
+                lead: ("Vos onglets se rangent tout seuls.", "Your tabs tidy themselves."),
+                text: (
+                    "Une IA les regroupe par sujet, dans des dossiers déjà nommés. Elle tourne sur votre PC : rien n'en sort.",
+                    "An AI groups them by topic, in folders it names for you. It runs on your PC: nothing leaves it.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Tous vos onglets d'un coup d'œil.", "All your tabs at a glance."),
+                text: (
+                    "Ctrl+Maj+A : la page recule et vos onglets apparaissent en miniatures. Tapez pour filtrer, cliquez pour y plonger.",
+                    "Ctrl+Shift+A: the page steps back and your tabs appear as thumbnails. Type to filter, click to dive in.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("La vidéo vous suit.", "The video follows you."),
+                text: (
+                    "Quittez l'onglet, elle continue dans une petite fenêtre. Revenez, elle reprend sa place.",
+                    "Leave the tab and it carries on in a small window. Come back and it returns to its place.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Masquez ce qui vous gêne.", "Hide what bothers you."),
+                text: (
+                    "Ctrl+Maj+B, puis un clic sur l'élément : il ne reviendra pas. Réglez aussi les couleurs et le texte de chaque site.",
+                    "Ctrl+Shift+B, then click the element: it will not come back. Adjust each site's colours and text too.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Retrouvez une page par ce qu'elle disait.", "Find a page by what it said."),
+                text: (
+                    "La barre de commande cherche dans le texte des pages que vous avez lues. Tout reste sur votre PC.",
+                    "The command bar searches the text of the pages you have read. Everything stays on your PC.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Capturez la page entière.", "Capture the whole page."),
+                text: (
+                    "Ctrl+Maj+S prend toute la page, la partie visible ou une zone. L'image est copiée et enregistrée.",
+                    "Ctrl+Shift+S takes the full page, the visible part or an area. The image is copied and saved.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Vous venez d'Arc ?", "Coming from Arc?"),
+                text: (
+                    "Vela reprend vos espaces, vos dossiers et vos onglets. Et chaque site peut s'ouvrir toujours dans le même espace.",
+                    "Vela brings over your spaces, folders and tabs. And each site can always open in the same space.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "0.9.0",
         notes: &[
@@ -301,7 +362,7 @@ mod tests {
             assert!(newer(pair[0].version, pair[1].version), "les versions doivent aller de la plus récente à la plus ancienne");
         }
         for release in &RELEASES {
-            assert!((3..=6).contains(&release.notes.len()), "{} : 3 à 6 notes", release.version);
+            assert!((3..=7).contains(&release.notes.len()), "{} : 3 à 7 notes", release.version);
             for note in release.notes {
                 let texts = [note.lead.0, note.lead.1, note.text.0, note.text.1];
                 for text in texts {

@@ -243,8 +243,8 @@ impl Browser {
                     .map(|(index, (code, label))| {
                         self.pill(("language", index), label, language.as_deref() == code, cx, move |this, _, _| {
                             this.settings.language = code.map(str::to_string);
+                            crate::dev::set_language(code);
                             this.save_settings();
-                            this.say(t("Appliqué au prochain démarrage", "Applied at the next start"));
                         })
                     })
                     .collect();
