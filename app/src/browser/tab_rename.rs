@@ -95,7 +95,6 @@ impl Browser {
     }
 
     /// Actions d'essai : `tab-rename:nom` (l'onglet actif, validé), `tab-rename-start`, `tab-rename-cancel`.
-    #[cfg(feature = "dev-tools")]
     pub(super) fn tab_rename_dev(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (name, argument) = action.split_once(':').unwrap_or((action, ""));
         match name {

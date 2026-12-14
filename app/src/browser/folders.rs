@@ -401,7 +401,6 @@ impl Browser {
 
     /// Essais : `folder-new` (l'onglet affiché), `folder-name:nom` (renomme le premier dossier),
     /// `folder-toggle`, `folder-dissolve`, `folder-close`, `folder-confirm`, `folder-leave`.
-    #[cfg(feature = "dev-tools")]
     pub(super) fn folders_dev(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (name, argument) = action.split_once(':').unwrap_or((action, ""));
         let first = self.folders.first().map(|folder| folder.id.clone());

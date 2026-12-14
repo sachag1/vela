@@ -1,7 +1,7 @@
 //! « Effacer les données » : on choisit quoi (historique, cookies et données
 //! des sites, cache, mots de passe) et depuis quand, puis on confirme.
 
-use gpui::{prelude::*, AnyElement, Context, Window};
+use gpui::{AnyElement, Context, Window};
 
 use super::Browser;
 use crate::{dev::t, engine::Cmd, store};
