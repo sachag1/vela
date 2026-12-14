@@ -18,12 +18,16 @@ const LONGEST: usize = 100;
 pub(super) struct TabRename {
     /// L'onglet en cours de renommage.
     pub(super) id: Option<TabId>,
+    /// Le dossier en cours de renommage (le champ est le même).
+    pub(super) folder: Option<String>,
+    /// Le dossier dont on demande s'il faut fermer tous les onglets.
+    pub(super) confirm: Option<String>,
     pub(super) input: Entity<TextInput>,
 }
 
 impl TabRename {
     pub fn new(cx: &mut Context<Browser>) -> Self {
-        Self { id: None, input: cx.new(|cx| TextInput::new(t("Nom de l'onglet", "Tab name"), cx)) }
+        Self { id: None, folder: None, confirm: None, input: cx.new(|cx| TextInput::new(t("Nom de l'onglet", "Tab name"), cx)) }
     }
 }
 
@@ -42,9 +46,15 @@ impl Tab {
 }
 
 impl Browser {
+    /// Un nom est en cours de saisie (onglet ou dossier).
+    pub(super) fn renaming(&self) -> bool {
+        self.tab_rename.id.is_some() || self.tab_rename.folder.is_some() || self.tab_rename.confirm.is_some()
+    }
+
     pub(super) fn start_tab_rename(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(current) = self.tab(id).map(|tab| tab.label().to_string()) else { return };
         self.tab_menu = None;
+        self.tab_rename.folder = None;
         self.tab_rename.id = Some(id);
         self.tab_rename.input.update(cx, |input, cx| input.set_text(&current, true, cx));
         let field = self.tab_rename.input.clone();
@@ -65,7 +75,8 @@ impl Browser {
     }
 
     pub(super) fn cancel_tab_rename(&mut self, cx: &mut Context<Self>) {
-        if self.tab_rename.id.take().is_some() {
+        let was = self.tab_rename.id.take().is_some() | self.tab_rename.folder.take().is_some() | self.tab_rename.confirm.take().is_some();
+        if was {
             self.keyboard_to_page();
             cx.notify();
         }
@@ -74,6 +85,8 @@ impl Browser {
     /// Les touches pendant le renommage. Rend vrai si elle est prise.
     pub(super) fn tab_rename_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         match key {
+            "enter" if self.tab_rename.confirm.is_some() => self.cancel_tab_rename(cx),
+            "enter" if self.tab_rename.folder.is_some() => self.commit_folder_rename(cx),
             "enter" => self.commit_tab_rename(cx),
             "escape" => self.cancel_tab_rename(cx),
             _ => return false,

@@ -12,6 +12,7 @@ mod downloads_view;
 mod devices_view;
 mod bookmarks_panel;
 mod closed_panel;
+mod folders;
 mod tab_rename;
 mod history_panel;
 mod history_view;
@@ -224,6 +225,8 @@ pub struct Tab {
     uid: String,
     /// Le nom choisi (vide : le titre de la page).
     name: String,
+    /// Le dossier où il est rangé (vide : aucun).
+    folder: String,
 }
 
 /// Ce que joue la page source du lecteur de la barre latérale.
@@ -247,6 +250,11 @@ struct TabMenu {
 #[derive(Clone)]
 enum MenuAction {
     Rename,
+    NewFolder,
+    LeaveFolder,
+    RenameFolder,
+    DissolveFolder,
+    CloseFolder,
     Reload,
     Duplicate,
     CopyUrl,
@@ -366,6 +374,8 @@ pub struct Browser {
     next_id: TabId,
     last_active: HashMap<String, TabId>,
     closed: Vec<closed_panel::ClosedTab>,
+    /// Les dossiers d'onglets (voir `folders.rs`).
+    folders: Vec<store::SavedFolder>,
     closed_panel: closed_panel::ClosedPanel,
     tab_rename: tab_rename::TabRename,
     /// Les pages déjà montrées une fois dans le cadre.
@@ -650,8 +660,12 @@ impl Browser {
                 can_forward: false,
                 uid: tab.uid,
                 name: tab.name,
+                folder: tab.folder,
             })
             .collect();
+        let mut tabs: Vec<Tab> = tabs;
+        let mut folders = session.folders;
+        folders::normalize(&mut tabs, &mut folders);
         // (une fenêtre privée a ses propres actions, sinon elle rejouerait celles de l'autre)
         let dev_actions = dev::var(if private { "VELA_PRIVATE_ACTIONS" } else { "VELA_DEV_ACTIONS" })
             .map(|actions| actions.split(';').map(str::to_string).collect())
@@ -688,6 +702,7 @@ impl Browser {
             next_id: session.next_id,
             last_active: HashMap::new(),
             closed: closed_panel::load(private),
+            folders,
             closed_panel: closed_panel::ClosedPanel::new(),
             tab_rename: tab_rename::TabRename::new(cx),
             ready: HashSet::new(),
@@ -813,6 +828,7 @@ impl Browser {
                 can_forward: false,
                 uid: String::new(),
                 name: String::new(),
+                folder: String::new(),
             });
             added += 1;
         }
@@ -848,7 +864,7 @@ impl Browser {
             || self.history_panel.open
             || self.bookmarks_panel.open
             || self.closed_panel.open
-            || self.tab_rename.id.is_some()
+            || self.renaming()
             || self.picker.is_some()
             || self.tab_menu.is_some()
     }
@@ -904,6 +920,7 @@ impl Browser {
                 .iter()
                 .filter(move |tab| tab.kind == kind)
                 .filter(|tab| kind == Kind::Essential || tab.space == space)
+                .filter(|tab| !self.hidden_by_folder(tab))
                 .map(|tab| tab.id)
                 .collect::<Vec<_>>()
         };
@@ -912,6 +929,7 @@ impl Browser {
 
     fn save(&mut self) {
         self.dirty = false;
+        folders::normalize(&mut self.tabs, &mut self.folders);
         // Rien n'est gardé : ni session, ni onglets fermés.
         if self.private {
             return;
@@ -932,11 +950,13 @@ impl Browser {
                     icon: tab.icon_file.clone(),
                     uid: tab.uid.clone(),
                     name: tab.name.clone(),
+                    folder: tab.folder.clone(),
                 })
                 .collect(),
             active: self.active,
             next_id: self.next_id,
             sidebar_docked: self.docked,
+            folders: self.folders.clone(),
         }
         .save();
     }
@@ -994,6 +1014,7 @@ impl Browser {
             can_forward: false,
             uid: String::new(),
             name: String::new(),
+            folder: String::new(),
         });
         self.select(id, window, cx);
         id
@@ -1039,6 +1060,7 @@ impl Browser {
                 can_forward: false,
                 uid: String::new(),
                 name: String::new(),
+                folder: String::new(),
             },
         );
         self.last_background = self.active.map(|active| (active, id));
@@ -1199,6 +1221,7 @@ impl Browser {
             return;
         }
         tab.space = space;
+        tab.folder.clear();
         if self.active == Some(id) {
             self.select(id, window, cx);
         }
@@ -1263,7 +1286,13 @@ impl Browser {
         let after = before
             .and_then(|other| self.tabs.iter().position(|tab| tab.id == other))
             .is_some_and(|to| to > from && kind == self.tabs[from].kind);
+        // Lâché sur un onglet d'un dossier, il y entre ; ailleurs, il en sort.
+        let folder = match target {
+            DropTarget::OnTab(other) => self.tab(other).map(|other| other.folder.clone()).unwrap_or_default(),
+            _ => String::new(),
+        };
         let mut tab = self.tabs.remove(from);
+        tab.folder = folder;
         if tab.kind != kind {
             // Une adresse d'accueil neuve dès qu'il devient ou cesse d'être
             // ordinaire ; épinglé et essentiel gardent celle qu'ils avaient.
@@ -1361,6 +1390,18 @@ impl Browser {
         }
         groups.push(place);
 
+        let mut folder = Vec::new();
+        if tab.kind != Kind::Essential {
+            folder.push(item("\u{E8F4}", "Nouveau dossier avec cet onglet", "New folder with this tab", MenuAction::NewFolder));
+        }
+        if !tab.folder.is_empty() {
+            folder.push(item("\u{E7A8}", "Sortir du dossier", "Remove from folder", MenuAction::LeaveFolder));
+            folder.push(item("\u{E70F}", "Renommer le dossier", "Rename folder", MenuAction::RenameFolder));
+            folder.push(item("\u{E8B7}", "Dissoudre le dossier", "Dissolve folder", MenuAction::DissolveFolder));
+            folder.push(item("\u{E711}", "Fermer le dossier et ses onglets", "Close folder and its tabs", MenuAction::CloseFolder));
+        }
+        groups.push(folder);
+
         if tab.kind != Kind::Essential && self.spaces.len() > 1 {
             let mut spaces = vec![MenuRow::Heading(t("Déplacer vers", "Move to").into())];
             for (index, space) in self.spaces.iter().enumerate().filter(|(_, space)| space.id != tab.space) {
@@ -1410,6 +1451,23 @@ impl Browser {
         self.tab_menu = None;
         match action {
             MenuAction::Rename => self.start_tab_rename(id, window, cx),
+            MenuAction::NewFolder => self.new_folder_with(id, window, cx),
+            MenuAction::LeaveFolder => self.leave_folder(id),
+            MenuAction::RenameFolder => {
+                if let Some(folder) = self.tab(id).map(|tab| tab.folder.clone()) {
+                    self.start_folder_rename(&folder, window, cx);
+                }
+            }
+            MenuAction::DissolveFolder => {
+                if let Some(folder) = self.tab(id).map(|tab| tab.folder.clone()) {
+                    self.dissolve_folder(&folder);
+                }
+            }
+            MenuAction::CloseFolder => {
+                if let Some(folder) = self.tab(id).map(|tab| tab.folder.clone()) {
+                    self.ask_close_folder(&folder, cx);
+                }
+            }
             MenuAction::Reload => self.reload_tab(id, false),
             MenuAction::Duplicate => self.duplicate_tab(id, window, cx),
             MenuAction::CopyUrl => self.copy_tab_url(id, cx),
@@ -2218,6 +2276,9 @@ impl Browser {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
                 "tab-rename" | "tab-rename-start" | "tab-rename-cancel" => self.tab_rename_dev(&format!("{name}:{argument}"), window, cx),
+                "folder-new" | "folder-name" | "folder-toggle" | "folder-dissolve" | "folder-close" | "folder-confirm" | "folder-leave" => {
+                    self.folders_dev(&format!("{name}:{argument}"), window, cx)
+                }
                 "closed" | "closed-reopen" => self.closed_dev(&format!("{name}:{argument}"), window, cx),
                 "star" | "marks" | "marks-search" | "marks-down" | "marks-remove" | "marks-rename" | "marks-validate" | "marks-cancel" => {
                     self.bookmarks_dev(&format!("{name}:{argument}"), window, cx)
@@ -2466,7 +2527,7 @@ impl Browser {
         if self.closed_panel.open && self.closed_key(key, window, cx) {
             return;
         }
-        if self.tab_rename.id.is_some() && self.tab_rename_key(key, cx) {
+        if self.renaming() && self.tab_rename_key(key, cx) {
             return;
         }
         if self.panel == Some(settings_view::Section::Account) && key == "enter" {
@@ -2878,6 +2939,11 @@ impl Browser {
                 this.move_tab(dragged.id, DropTarget::OnTab(id));
                 cx.notify();
             }))
+            .drag_over::<folders::DraggedFolder>(|style, _, _, _| style.bg(rgba(0xffffff2e)))
+            .on_drop(cx.listener(move |this, dragged: &folders::DraggedFolder, _window, cx| {
+                this.move_folder(&dragged.id, DropTarget::OnTab(id));
+                cx.notify();
+            }))
             .child(
                 div()
                     .relative()
@@ -3116,6 +3182,10 @@ impl Browser {
                 this.move_tab(dragged.id, DropTarget::PinnedTop);
                 cx.notify();
             }))
+            .on_drop(cx.listener(|this, dragged: &folders::DraggedFolder, _window, cx| {
+                this.move_folder(&dragged.id, DropTarget::PinnedTop);
+                cx.notify();
+            }))
             .child(
                 div()
                     .w(px(12.))
@@ -3136,14 +3206,7 @@ impl Browser {
             .flex_none()
             .child(header)
             .children(self.motion.ghosts_after(0, None).map(Self::ghost_row));
-        for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Pinned && tab.space == space) {
-            if folded && self.active != Some(tab.id) {
-                continue;
-            }
-            pinned = pinned
-                .child(self.moving_row(tab, slide + lane, cx))
-                .children(self.motion.ghosts_after(0, Some(tab.id)).map(Self::ghost_row));
-        }
+        pinned = pinned.children(self.kind_rows(Kind::Pinned, &space, slide + lane, folded, 0, cx));
         // (la liste déborde de 10 px de chaque côté, jusqu'aux bords de la
         // barre : sinon elle coupe net l'ombre du verre de l'onglet actif)
         let mut normal = div()
@@ -3163,13 +3226,13 @@ impl Browser {
             .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
                 this.move_tab(dragged.id, DropTarget::NormalEnd);
                 cx.notify();
+            }))
+            .on_drop(cx.listener(|this, dragged: &folders::DraggedFolder, _window, cx| {
+                this.move_folder(&dragged.id, DropTarget::NormalEnd);
+                cx.notify();
             }));
         normal = normal.children(self.motion.ghosts_after(1, None).map(Self::ghost_row));
-        for tab in self.tabs.iter().filter(|tab| tab.kind == Kind::Normal && tab.space == space) {
-            normal = normal
-                .child(self.moving_row(tab, slide + lane, cx))
-                .children(self.motion.ghosts_after(1, Some(tab.id)).map(Self::ghost_row));
-        }
+        normal = normal.children(self.kind_rows(Kind::Normal, &space, slide + lane, false, 1, cx));
         // Le vide sous la dernière ligne : y lâcher un onglet le met en bas.
         normal = normal.child(
             div()
@@ -3196,6 +3259,10 @@ impl Browser {
             .drag_over::<DraggedTab>(|style, _, _, _| style.bg(rgba(0xffffff2e)))
             .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
                 this.move_tab(dragged.id, DropTarget::NormalTop);
+                cx.notify();
+            }))
+            .on_drop(cx.listener(|this, dragged: &folders::DraggedFolder, _window, cx| {
+                this.move_folder(&dragged.id, DropTarget::NormalTop);
                 cx.notify();
             }))
             .child(div().w(px(16.)).font_family(ICONS).text_size(px(12.)).child("\u{E710}"))

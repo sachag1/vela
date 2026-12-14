@@ -977,6 +977,7 @@ impl Browser {
                 can_forward: false,
                 uid: entry.uid,
                 name: String::new(),
+                folder: String::new(),
             },
         );
         self.dirty = true;

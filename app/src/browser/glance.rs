@@ -351,6 +351,7 @@ impl Browser {
                 can_forward: false,
                 uid: String::new(),
                 name: String::new(),
+                folder: String::new(),
             }),
             icon_png: None,
             parent: source,

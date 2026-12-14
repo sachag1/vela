@@ -50,6 +50,23 @@ pub struct SavedTab {
     /// Le nom choisi par l'utilisateur (vide : le titre de la page). Local : jamais envoyé au compte.
     #[serde(default)]
     pub name: String,
+    /// Le dossier où il range (vide : aucun). Local, comme le nom.
+    #[serde(default)]
+    pub folder: String,
+}
+
+/// Un dossier d'onglets : un seul niveau, dans un espace, pour des onglets
+/// épinglés ou ordinaires (jamais les deux).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedFolder {
+    pub id: String,
+    #[serde(default)]
+    pub space: String,
+    pub kind: Kind,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -78,6 +95,8 @@ pub struct Session {
     pub next_id: u64,
     #[serde(default)]
     pub sidebar_docked: bool,
+    #[serde(default)]
+    pub folders: Vec<SavedFolder>,
 }
 
 impl Session {
