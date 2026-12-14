@@ -990,6 +990,14 @@ impl Browser {
         .save();
     }
 
+    /// Écrit tout, tout de suite : la session, l'historique et les favoris.
+    pub fn save_all(&mut self) {
+        self.save();
+        if !self.private {
+            self.history.save_if_dirty();
+        }
+    }
+
     fn say(&mut self, text: impl Into<SharedString>) {
         self.toast = Some((text.into(), Instant::now()));
     }
@@ -1428,13 +1436,13 @@ impl Browser {
 
         let mut folder = Vec::new();
         if tab.kind != Kind::Essential {
-            folder.push(item("\u{E8F4}", "Nouveau dossier avec cet onglet", "New folder with this tab", MenuAction::NewFolder));
+            folder.push(item("\u{E8F4}", "Nouveau dossier", "New folder", MenuAction::NewFolder));
         }
         if !tab.folder.is_empty() {
             folder.push(item("\u{E7A8}", "Sortir du dossier", "Remove from folder", MenuAction::LeaveFolder));
             folder.push(item("\u{E70F}", "Renommer le dossier", "Rename folder", MenuAction::RenameFolder));
             folder.push(item("\u{E8B7}", "Dissoudre le dossier", "Dissolve folder", MenuAction::DissolveFolder));
-            folder.push(item("\u{E711}", "Fermer le dossier et ses onglets", "Close folder and its tabs", MenuAction::CloseFolder));
+            folder.push(item("\u{E711}", "Fermer tout le dossier", "Close whole folder", MenuAction::CloseFolder));
         }
         groups.push(folder);
 

@@ -678,7 +678,7 @@ impl Browser {
         // En bas : combien de pages, pour savoir où l'on en est.
         let footer = (!private && shown > 0).then(|| {
             let text = if shown == total {
-                format!("{shown} {}", t("pages", "pages"))
+                format!("{shown} {}", if shown == 1 { "page" } else { "pages" })
             } else {
                 format!("{shown} {} {total}", t("sur", "of"))
             };
