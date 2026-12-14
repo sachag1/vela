@@ -288,6 +288,9 @@ impl Browser {
                     ),
                     Self::setting(t("Langue", "Language"), t("La langue de l'interface de Vela.", "The language of Vela's interface."), languages),
                 ]
+                .into_iter()
+                .chain(self.tweaks_rows(cx))
+                .collect()
             }
             Section::Search => {
                 let engines = SEARCH_ENGINES

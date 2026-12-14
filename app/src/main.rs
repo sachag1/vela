@@ -25,6 +25,7 @@ mod settings;
 mod store;
 mod sync;
 mod translate;
+mod tweaks;
 mod text_input;
 mod tour;
 mod update;
@@ -114,6 +115,7 @@ fn main() {
         .unwrap_or_else(|| store::data_dir().join("Profile"));
     let (engine, events) = Engine::start(profile, arguments, false);
     engine.send(Cmd::TrackingPrevention { strict: settings.strict_tracking });
+    tweaks::startup(&engine);
     if let Some(tab) = session
         .active
         .and_then(|id| session.tabs.iter().find(|tab| tab.id == id))

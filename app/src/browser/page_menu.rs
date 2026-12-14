@@ -52,6 +52,7 @@ impl Browser {
         let translated = self.active_tab().is_some_and(|tab| crate::translate::is_translated(&tab.url));
         vec![
             item("\u{E721}", "Rechercher dans la page", "Find in page", MenuAction::Find),
+            item("\u{E790}", "Retouches du site", "Tweak this site", MenuAction::Tweaks),
             MenuRow::Zoom,
             item("\u{E749}", "Imprimer", "Print", MenuAction::Print),
             item("\u{E736}", "Mode lecture", "Reader mode", MenuAction::Reader),
