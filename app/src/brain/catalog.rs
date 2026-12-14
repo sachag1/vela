@@ -246,6 +246,27 @@ pub const PLACES: &[(&[&str], &str, &str)] = &[
     (&["lyon"], "à Lyon", "Lyon"),
     (&["marseille"], "à Marseille", "Marseille"),
     (&["bordeaux"], "à Bordeaux", "Bordeaux"),
+    (&["toulouse"], "à Toulouse", "Toulouse"),
+    (&["nantes"], "à Nantes", "Nantes"),
+    (&["lille"], "à Lille", "Lille"),
+    (&["strasbourg"], "à Strasbourg", "Strasbourg"),
+    (&["montpellier"], "à Montpellier", "Montpellier"),
+    (&["rennes"], "à Rennes", "Rennes"),
+    (&["grenoble"], "à Grenoble", "Grenoble"),
+    (&["geneve", "geneva"], "à Genève", "Geneva"),
+    (&["toronto"], "à Toronto", "Toronto"),
+    (&["chicago"], "à Chicago", "Chicago"),
+    (&["boston"], "à Boston", "Boston"),
+    (&["seattle"], "à Seattle", "Seattle"),
+    (&["manchester"], "à Manchester", "Manchester"),
+    (&["haifa", "חיפה"], "à Haïfa", "Haifa"),
+    (&["beer sheva", "beersheba", "באר שבע"], "à Beer-Sheva", "Beersheba"),
+    (&["ramat gan", "רמת גן"], "à Ramat Gan", "Ramat Gan"),
+    (&["givatayim", "גבעתיים"], "à Givatayim", "Givatayim"),
+    (&["herzliya", "הרצליה"], "à Herzliya", "Herzliya"),
+    (&["netanya", "נתניה"], "à Netanya", "Netanya"),
+    (&["ashdod", "אשדוד"], "à Ashdod", "Ashdod"),
+    (&["petah tikva", "פתח תקווה"], "à Petah Tikva", "Petah Tikva"),
     (&["italie", "italy", "איטליה"], "en Italie", "Italy"),
     (&["espagne", "spain", "ספרד"], "en Espagne", "Spain"),
     (&["portugal", "פורטוגל"], "au Portugal", "Portugal"),
@@ -286,6 +307,8 @@ pub const STOPWORDS: &[&str] = &[
     "quoi", "quel", "quelle", "tres", "bien", "aussi", "mais", "donc", "car", "depuis", "pendant", "avant", "apres", "comme", "meilleur",
     "meilleurs", "meilleure", "meilleures", "guide", "avis", "prix", "gratuit", "ligne", "site", "officiel", "accueil", "page", "nouveau",
     "nouvelle", "actualite", "actu", "infos", "info", "direct", "news", "live", "compte", "espace", "connexion", "inscription", "particulier", "recherche", "resultats", "facile", "complet", "conseils", "jours", "jour", "ans", "minutes", "tutoriel", "tuto", "explique",
+    "comparatif", "comparateur", "calendrier", "exemple", "exemples", "modele", "liste", "fiche", "idee", "idees", "astuces", "choisir", "dossier", "demande", "formulaire",
+    "simulateur", "simulation", "calcul", "date", "dates", "cle", "cles", "etape", "etapes", "classement", "tarif", "tarifs", "achat", "acheter", "vente", "vendre",
     // Anglais.
     "the", "and", "for", "with", "from", "that", "this", "what", "how", "why", "when", "where", "are", "was", "you", "your", "our", "can",
     "not", "all", "any", "has", "have", "into", "about", "more", "most", "best", "top", "new", "free", "online", "official", "home",
@@ -294,7 +317,37 @@ pub const STOPWORDS: &[&str] = &[
     "account", "dashboard", "settings", "profile", "inbox", "search", "results", "sign", "log", "login", "welcome", "untitled", "tab", "com", "www", "http", "https", "html", "php", "index",
     "watch", "video", "videos", "full", "minutes", "days", "day", "years", "year", "easy", "tips", "things", "every", "ever", "learn",
     "difference", "between", "essential", "latest", "today", "now", "here", "site", "app", "web", "docs", "reference", "wiki", "wikipedia",
+    "price", "prices", "buy", "sale", "list", "idea", "ideas", "example", "examples", "template", "calculator", "comparison", "compare", "compared", "complete",
+    "beginner", "beginners", "step", "steps", "schedule", "calendar", "start", "started", "getting", "need", "know", "make", "good", "better",
+    "pdf", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "png", "jpg", "jpeg", "zip", "txt", "mp4", "final", "copy", "copie",
     // Hébreu.
     "של", "על", "עם", "את", "זה", "זו", "לא", "כל", "או", "גם", "אם", "מה", "איך", "למה", "הוא", "היא", "אני", "אתה", "יש", "אין", "עד",
     "כמה", "הכי", "לפי", "אל", "כי", "רק", "עוד", "בין", "אחרי", "לפני", "מדריך", "חינם", "אתר", "חדש", "חדשה", "כניסה", "דף", "הבית",
+    "חדשות", "אזור", "האישי", "אישי", "לאזור", "מחיר", "מחירים", "מחשבון", "השוואת", "השוואה", "רשימת", "דוגמה", "דוגמאות", "טיפים", "שלב", "לוח", "לקנות", "לבחור", "כך",
+];
+
+/// Les mots d'adresse qui ne disent aucun sujet.
+pub const PATHWORDS: &[&str] = &[
+    "watch", "comments", "article", "articles", "product", "products", "produit", "produits", "html", "htm", "php", "asp", "aspx", "jsp", "pdf",
+    "forum", "forums", "topic", "thread", "threads", "read", "search", "recherche", "index", "default", "edit", "view", "item", "items", "document",
+    "spreadsheets", "presentation", "blog", "post", "posts", "page", "pages", "category", "tag", "docs", "doc", "wiki", "wikis", "latest", "main",
+    "master", "blob", "tree", "pull", "issues", "issue", "questions", "question", "home", "login", "account", "user", "users", "app", "apps", "www",
+    "com", "net", "org", "the", "and", "for", "les", "des", "une", "dans", "pour", "fiche", "fiches", "actualite", "actualites", "actu", "news",
+    "guide", "guides", "content", "static", "files", "file", "dp", "ref", "fr", "en", "he", "particulier", "particuliers", "detail", "details",
+    "listing", "listings", "groups", "channel", "playlist", "shorts", "feed", "web", "site", "pluginfile", "project", "projects", "story",
+    "vosdroits", "dossier", "dossiers", "conseils", "conseil", "tabs", "tab", "archive", "archives", "shop", "store", "boutique", "mail", "inbox",
+];
+
+/// Ce qui trahit une boîte de réception, quel que soit le site.
+pub const INBOXES: &[&str] = &["boite de reception", "inbox", "דואר נכנס", "תיבת דואר", "posteingang", "bandeja de entrada", "posta in arrivo", "webmail"];
+
+/// Les rubriques d'un journal ou d'un portail qui disent mieux que lui de quoi parle la page.
+pub const SECTIONS: &[(&[&str], &str)] = &[
+    (&["games", "jeux", "crosswords", "gaming"], "games"),
+    (&["food", "cuisine", "cooking", "recipes", "recettes", "gastronomie"], "food"),
+    (&["sport", "sports", "football", "tennis", "rugby", "basketball", "soccer"], "sport"),
+    (&["travel", "voyage", "voyages", "tourisme"], "travel"),
+    (&["sante", "health", "wellness", "bien"], "health"),
+    (&["auto", "autos", "automobile", "cars"], "cars"),
+    (&["immobilier", "realestate", "real"], "home"),
 ];

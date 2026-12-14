@@ -9,6 +9,8 @@
 //! - ce qui est déjà rangé ne bouge plus : un nouvel onglet rejoint un groupe
 //!   existant ou en fonde un avec d'autres onglets libres.
 
+use std::collections::HashMap;
+
 use super::catalog::{self, Topic};
 
 /// Un onglet à ranger.
@@ -107,13 +109,24 @@ pub struct Knobs {
     pub carried: f32,
     /// La ressemblance d'un onglet libre au sujet connu d'un groupe pour le rejoindre.
     pub pull: f32,
+    /// Le poids des mots de l'adresse et du nom du site dans le vecteur d'un onglet.
+    pub trail: f32,
+    /// La ressemblance d'un mot à un onglet qui ne l'écrit pas mais qui en parle.
+    pub about: f32,
+    /// La ressemblance d'un mot au centre de son groupe pour lui donner son nom.
+    pub central: f32,
+    /// La ressemblance moyenne des onglets restés libres qu'un même mot réunit.
+    pub sprout: f32,
 }
 
 impl Default for Knobs {
     fn default() -> Self {
-        Knobs { link: 0.28, shared: 0.10, opener: 0.08, topic: 0.42, category: 0.30, margin: 0.04, share: 0.6, join: 0.36, carried: 0.10, pull: 0.30 }
+        Knobs { link: 0.28, shared: 0.10, opener: 0.08, topic: 0.42, category: 0.30, margin: 0.04, share: 0.6, join: 0.36, carried: 0.10, pull: 0.30, trail: 0.6, about: 0.20, central: 0.36, sprout: 0.18 }
     }
 }
+
+/// Ce qu'on lit de chaque onglet : titre, description, extrait, mots de l'adresse.
+const PARTS: usize = 4;
 
 /// Le plan de rangement, ou rien si les vecteurs ne sont pas disponibles.
 pub fn plan(pages: &[Page], standing: &[Standing], french: bool, embed: &dyn Fn(&[String]) -> Option<Vec<Vec<f32>>>) -> Option<Vec<Group>> {
@@ -130,18 +143,40 @@ struct Seen {
     /// Le sujet connu le plus proche de son texte (sa clé), et de combien.
     topic: (&'static str, f32),
     keys: Vec<Word>,
+    /// Les mots que seuls son adresse et le nom de son site portent.
+    hints: Vec<String>,
     /// Son titre nettoyé, en mots comparables (voir `plain`).
     plain: String,
     title: String,
     places: Vec<usize>,
     /// Une page interne ou vide, qu'on ne range jamais.
     blank: bool,
+    /// L'accueil d'un service (« Netflix », une boîte de réception) : son titre
+    /// ne dit aucun sujet, il ne suit que la catégorie de son site.
+    hub: bool,
 }
+
+impl Seen {
+    /// Ce mot est-il dans son titre, son adresse ou le nom de son site ?
+    fn says(&self, key: &str) -> bool {
+        self.keys.iter().any(|word| word.key == key) || self.hints.iter().any(|hint| hint == key)
+    }
+}
+
+/// Un mot que deux onglets au moins partagent : son sens, et comment l'écrire.
+struct Entry {
+    vector: Vec<f32>,
+    shown: Option<String>,
+}
+
+type Lexicon = HashMap<String, Entry>;
 
 #[derive(Clone)]
 struct Word {
     key: String,
     shown: String,
+    /// Tel que le titre l'écrit, pluriel compris (« Adidas » n'est pas un pluriel).
+    written: String,
     /// Écrit comme un nom propre (majuscule ailleurs qu'en tête, chiffres).
     proper: bool,
     /// Son rang dans le titre (le sujet vient d'habitude en premier).
@@ -153,35 +188,39 @@ pub fn plan_with(knobs: &Knobs, pages: &[Page], standing: &[Standing], french: b
         return Some(Vec::new());
     }
     // Tous les textes en un seul appel : titres, descriptions, extraits, puis sujets connus.
-    let mut texts = Vec::with_capacity(pages.len() * 3 + catalog::TOPICS.len());
+    let mut texts = Vec::with_capacity(pages.len() * PARTS + catalog::TOPICS.len());
     for page in pages {
         let host = host(&page.url).unwrap_or_default();
-        texts.push(clean_title(&page.title, &host));
+        let (title, cut) = split_title(&page.title, &host);
+        texts.push(title);
         texts.push(page.about.clone());
         texts.push(page.excerpt.clone());
+        texts.push(trail(&page.url, &host, &cut));
     }
     texts.extend(catalog::TOPICS.iter().map(|topic| topic.words.to_string()));
     let vectors = embed(&texts)?;
     if vectors.len() != texts.len() {
         return None;
     }
-    let anchors = &vectors[pages.len() * 3..];
+    let anchors = &vectors[pages.len() * PARTS..];
     let seen: Vec<Seen> = pages
         .iter()
         .enumerate()
         .map(|(at, page)| {
             let host = host(&page.url);
-            let mut vector = vec![0.0; vectors[at * 3].len()];
-            for (part, weight) in [(0, 1.0), (1, 0.6), (2, 0.4)] {
-                add(&mut vector, &vectors[at * 3 + part], weight);
+            let mut vector = vec![0.0; vectors[at * PARTS].len()];
+            for (part, weight) in [(0, 1.0), (1, 0.6), (2, 0.4), (3, knobs.trail)] {
+                add(&mut vector, &vectors[at * PARTS + part], weight);
             }
             normalize(&mut vector);
-            let title = &texts[at * 3];
+            let title = &texts[at * PARTS];
             let folded = format!(" {} {} ", fold(title), fold(&slug(&page.url)));
             Seen {
                 sense: sense(knobs, &vector, anchors),
-                site: host.as_deref().and_then(site),
+                site: host.as_deref().and_then(|host| section(&page.url, site(host))),
                 topic: catalog::TOPICS.iter().zip(anchors).filter(|(topic, _)| !topic.french.is_empty()).map(|(topic, anchor)| (topic.key, dot(&vector, anchor))).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or(("", 0.0)),
+                hub: is_hub(title, host.as_deref().unwrap_or("")),
+                hints: words(&texts[at * PARTS + 3]).into_iter().map(|word| word.key).collect(),
                 keys: words(title),
                 plain: plain(title),
                 title: title.clone(),
@@ -192,15 +231,43 @@ pub fn plan_with(knobs: &Knobs, pages: &[Page], standing: &[Standing], french: b
         })
         .collect();
 
+    // Les mots que deux onglets au moins partagent, et ce qu'ils veulent dire.
+    let mut spread: HashMap<&str, (usize, &str)> = HashMap::new();
+    for tab in &seen {
+        for word in &tab.keys {
+            spread.entry(&word.key).or_insert((0, &word.written)).0 += 1;
+        }
+    }
+    for tab in &seen {
+        for hint in tab.hints.iter().filter(|hint| tab.keys.iter().all(|word| word.key != **hint)) {
+            if let Some(known) = spread.get_mut(hint.as_str()) {
+                known.0 += 1;
+            }
+        }
+    }
+    let mut common: Vec<(String, String)> = spread.iter().filter(|(_, (count, _))| *count >= 2).map(|(key, (_, shown))| (key.to_string(), shown.to_string())).collect();
+    common.sort_unstable();
+    let (common, shown): (Vec<String>, Vec<String>) = common.into_iter().unzip();
+    // En hébreu, « ובסטטיסטיקה » porte son « et » : on le retire si le reste garde le même sens.
+    let bare: Vec<String> = shown.iter().map(|word| if word.starts_with(['ו', 'ב', 'ל', 'ש']) && word.chars().count() >= 4 { word.chars().skip(1).collect() } else { String::new() }).collect();
+    let senses = embed(&shown)?.into_iter().zip(embed(&bare)?);
+    let lexicon: Lexicon = common.into_iter().zip(senses.zip(bare)).map(|(key, ((vector, rest), bare))| (key, Entry { shown: (dot(&vector, &rest) >= 0.6).then_some(bare), vector })).collect();
+    // Un mot partagé pèse selon sa rareté parmi ces onglets.
+    let rarity = |key: &str| spread.get(key).map_or(1.0, |(count, _)| (1.4 - 1.6 * *count as f32 / pages.len().max(8) as f32).clamp(0.2, 1.0));
+
     let index = |id: u64| pages.iter().position(|page| page.id == id);
     // Ce qui est déjà rangé ne bouge plus.
     let placed: Vec<Vec<usize>> = standing.iter().map(|group| group.members.iter().filter_map(|id| index(*id)).collect()).collect();
     let mut free: Vec<usize> = (0..pages.len()).filter(|at| !seen[*at].blank && !placed.iter().any(|members| members.contains(at))).collect();
     let likeness = |a: usize, b: usize| {
         let mut value = dot(&seen[a].vector, &seen[b].vector);
-        let shared = seen[a].keys.iter().filter(|word| seen[b].keys.iter().any(|other| other.key == word.key)).count()
-            + seen[a].places.iter().filter(|place| seen[b].places.contains(place)).count();
-        value += knobs.shared * shared.min(2) as f32;
+        if seen[a].hub || seen[b].hub {
+            return -1.0;
+        }
+        let words: f32 = seen[a].keys.iter().filter(|word| seen[b].says(&word.key)).map(|word| rarity(&word.key)).sum::<f32>()
+            + seen[b].keys.iter().filter(|word| seen[a].hints.contains(&word.key) && seen[a].keys.iter().all(|own| own.key != word.key)).map(|word| rarity(&word.key)).sum::<f32>();
+        let shared = words + seen[a].places.iter().filter(|place| seen[b].places.contains(place)).count() as f32;
+        value += knobs.shared * shared.min(2.0);
         if pages[a].opener == Some(pages[b].id) || pages[b].opener == Some(pages[a].id) {
             value += knobs.opener;
         }
@@ -234,13 +301,22 @@ pub fn plan_with(knobs: &Knobs, pages: &[Page], standing: &[Standing], french: b
             loose.extend(cluster);
             continue;
         }
-        match name(knobs, &cluster, &seen, anchors, french) {
+        match name(knobs, &cluster, &seen, anchors, &lexicon, french) {
             Some((key, name)) if !key.starts_with("cat:") => match created.iter_mut().find(|group| group.0 == key) {
                 Some(group) => group.2.extend(cluster),
                 None => created.push((key, name, cluster)),
             },
             // Sans nom sûr, ou une simple catégorie : chacun suit la sienne.
             _ => loose.extend(cluster),
+        }
+    }
+
+    // Un même mot réunit encore des onglets restés libres, s'ils parlent bien de lui.
+    while let Some((key, name, members)) = sprout(knobs, &loose, &seen, &lexicon, &likeness, &|members| name(knobs, members, &seen, anchors, &lexicon, french)) {
+        loose.retain(|at| !members.contains(at));
+        match created.iter_mut().find(|group| group.0 == key) {
+            Some(group) => group.2.extend(members),
+            None => created.push((key, name, members)),
         }
     }
 
@@ -301,6 +377,49 @@ pub fn plan_with(knobs: &Knobs, pages: &[Page], standing: &[Standing], french: b
     )
 }
 
+/// Le meilleur groupe qu'un mot partagé forme parmi des onglets restés libres.
+fn sprout(knobs: &Knobs, loose: &[usize], seen: &[Seen], lexicon: &Lexicon, likeness: &dyn Fn(usize, usize) -> f32, name: &dyn Fn(&[usize]) -> Option<(String, String)>) -> Option<(String, String, Vec<usize>)> {
+    let mut best: Option<(f32, Vec<usize>)> = None;
+    let mut tried: Vec<&str> = Vec::new();
+    for word in loose.iter().filter(|at| !seen[**at].hub).flat_map(|at| &seen[*at].keys) {
+        let Some(entry) = lexicon.get(&word.key) else { continue };
+        if tried.contains(&word.key.as_str()) || is_place(&word.key) {
+            continue;
+        }
+        tried.push(&word.key);
+        let mut members: Vec<usize> = loose.iter().copied().filter(|at| !seen[*at].hub && seen[*at].says(&word.key)).collect();
+        // Chacun doit parler de ce mot, pas seulement l'écrire au passage.
+        members.retain(|at| dot(&entry.vector, &seen[*at].vector) >= knobs.about);
+        if members.len() < 2 {
+            continue;
+        }
+        let pairs = (members.len() * (members.len() - 1) / 2) as f32;
+        let value = members.iter().enumerate().flat_map(|(rank, a)| members[..rank].iter().map(|b| likeness(*a, *b))).sum::<f32>() / pairs;
+        let score = value + 0.1 * members.len() as f32;
+        if value >= knobs.sprout && best.as_ref().is_none_or(|known| score > known.0) && name(&members).is_some_and(|(key, _)| !key.starts_with("cat:")) {
+            best = Some((score, members));
+        }
+    }
+    let (_, members) = best?;
+    let (key, shown) = name(&members)?;
+    Some((key, shown, members))
+}
+
+/// Le sens moyen d'un groupe.
+fn center(members: &[usize], seen: &[Seen]) -> Vec<f32> {
+    let mut center = vec![0.0; seen[members[0]].vector.len()];
+    for at in members {
+        add(&mut center, &seen[*at].vector, 1.0);
+    }
+    normalize(&mut center);
+    center
+}
+
+/// Un nom de lieu ne résume rien : « Lyon » ne réunit pas une boulangerie et la météo.
+fn is_place(key: &str) -> bool {
+    catalog::PLACES.iter().any(|(names, ..)| names.contains(&key))
+}
+
 /// Un groupe où deux lieux se partagent les titres (Rome et Tel-Aviv) en fait
 /// deux : chaque onglet suit son lieu, ou à défaut ceux qui lui ressemblent.
 fn by_place(cluster: Vec<usize>, seen: &[Seen], likeness: &dyn Fn(usize, usize) -> f32) -> Vec<Vec<usize>> {
@@ -343,7 +462,7 @@ fn kin(key: &str, category: Option<&str>) -> bool {
 fn carries(tab: &Seen, members: &[usize], seen: &[Seen]) -> bool {
     let most = (members.len() as f32 * 0.6).ceil() as usize;
     tab.places.iter().any(|place| members.iter().filter(|member| seen[**member].places.contains(place)).count() >= most)
-        || tab.keys.iter().any(|word| members.iter().filter(|member| seen[**member].keys.iter().any(|other| other.key == word.key)).count() >= most)
+        || tab.keys.iter().map(|word| &word.key).chain(&tab.hints).any(|key| members.iter().filter(|member| seen[**member].says(key)).count() >= most)
 }
 
 /// Regroupement ascendant à lien moyen : on réunit les deux groupes les plus
@@ -380,14 +499,10 @@ fn clusters(items: &[usize], threshold: f32, likeness: &dyn Fn(usize, usize) -> 
 }
 
 /// Le nom d'un groupe et sa clé, ou rien s'il n'en mérite pas.
-fn name(knobs: &Knobs, cluster: &[usize], seen: &[Seen], anchors: &[Vec<f32>], french: bool) -> Option<(String, String)> {
+fn name(knobs: &Knobs, cluster: &[usize], seen: &[Seen], anchors: &[Vec<f32>], lexicon: &Lexicon, french: bool) -> Option<(String, String)> {
     let size = cluster.len();
     let most = |share: f32| ((size as f32 * share).ceil() as usize).max(2);
-    let mut center = vec![0.0; seen[cluster[0]].vector.len()];
-    for at in cluster {
-        add(&mut center, &seen[*at].vector, 1.0);
-    }
-    normalize(&mut center);
+    let center = center(cluster, seen);
     let categories: Vec<Option<&str>> = cluster.iter().map(|at| category(&seen[*at])).collect();
     let votes = |wanted: &str| categories.iter().filter(|category| **category == Some(wanted)).count();
 
@@ -423,8 +538,6 @@ fn name(knobs: &Knobs, cluster: &[usize], seen: &[Seen], anchors: &[Vec<f32>], f
         word.proper = proper * 2 >= *count;
         word.rank = rank * 100 / *count;
     }
-    // (pas un nom de lieu : « Lyon » ne réunit pas une boulangerie et la météo)
-    let is_place = |key: &str| catalog::PLACES.iter().any(|(names, ..)| names.contains(&key));
     shared.retain(|(count, word)| *count >= most(knobs.share) && word.key.chars().all(|sign| sign.is_ascii_alphanumeric()) && !is_place(&word.key));
     shared.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.rank.cmp(&b.1.rank)));
     let word = shared.first().map(|(_, word)| word);
@@ -448,15 +561,26 @@ fn name(knobs: &Knobs, cluster: &[usize], seen: &[Seen], anchors: &[Vec<f32>], f
             return Some((format!("topic:travel-{}", fold(plain)), name));
         }
     }
+    // Le mot qui résume le groupe : écrit au moins deux fois, proche de son centre,
+    // et dont presque tous les onglets parlent, même sans l'écrire.
+    let summary = summary(knobs, cluster, seen, &center, lexicon);
     let topic_name = || (format!("topic:{}", topic.key), if french { topic.french } else { topic.english }.to_string());
     // Des outils de travail (dépôt, tickets, tableau de bord) : leurs titres parlent de tout, pas d'un sujet du quotidien.
     let tools = categories.iter().filter(|category| matches!(category, Some("code" | "work"))).count() * 2 >= size;
     let foreign = tools && !matches!(topic.category, "code" | "work" | "ai" | "study" | "games");
+    if let Some((name, true)) = &summary {
+        if !listed(topic) && !name.contains(|sign: char| ('א'..='ת').contains(&sign)) {
+            return Some((format!("topic:{}", fold(name)), name.clone()));
+        }
+    }
     if !foreign && (closeness >= knobs.topic + sure || listed(topic) && closeness >= knobs.topic - 0.12) {
         return Some(topic_name());
     }
     // Des pages d'une même sorte de site : leur catégorie suffit. Entre journaux, vidéos
     // ou réseaux, un mot partagé ne fait pas un sujet ; ailleurs (« Rust », « PS5 Pro ») si.
+    if let Some((name, _)) = summary {
+        return Some((format!("topic:{}", fold(&name)), name));
+    }
     let site = seen[cluster[0]].site.filter(|site| !site.is_empty() && cluster.iter().all(|at| seen[*at].site == Some(site)));
     let media = site.filter(|site| matches!(*site, "news" | "videos" | "social" | "music"));
     if let Some(site) = media {
@@ -474,7 +598,43 @@ fn name(knobs: &Knobs, cluster: &[usize], seen: &[Seen], anchors: &[Vec<f32>], f
         }
     }
     // À défaut, un mot ordinaire, s'il revient presque partout.
-    shared.first().filter(|(count, _)| *count >= most(0.75).max(3)).map(|(_, word)| (format!("topic:{}", word.key), word.shown.clone()))
+    shared.first().filter(|(count, _)| *count >= most(0.75).max(3)).map(|(_, word)| (format!("topic:{}", word.key), spelling(word, cluster, seen)))
+}
+
+/// Le mot qui résume un groupe, et s'il est écrit presque partout. Il faut qu'il
+/// soit dans deux onglets au moins, que son sens soit au centre du groupe, et que
+/// les autres en parlent : « Couture » pour un patron de robe et un tissu.
+fn summary(knobs: &Knobs, cluster: &[usize], seen: &[Seen], center: &[f32], lexicon: &Lexicon) -> Option<(String, bool)> {
+    let size = cluster.len() as f32;
+    let hebrew = cluster.iter().filter(|at| seen[**at].title.chars().any(|sign| ('א'..='ת').contains(&sign))).count() as f32 > size / 2.0;
+    let mut best: Option<(f32, &Word, bool)> = None;
+    for word in cluster.iter().flat_map(|at| &seen[*at].keys) {
+        let Some(Entry { vector, .. }) = lexicon.get(&word.key) else { continue };
+        if !hebrew && !word.key.is_ascii() || is_place(&word.key) || best.as_ref().is_some_and(|known| known.1.key == word.key) {
+            continue;
+        }
+        let written = cluster.iter().filter(|at| seen[**at].says(&word.key)).count();
+        let spoken = cluster.iter().filter(|at| seen[**at].says(&word.key) || dot(vector, &seen[**at].vector) >= knobs.about).count() as f32 / size;
+        let near = dot(vector, center);
+        if written < 2 || spoken < 0.75 || near < knobs.central {
+            continue;
+        }
+        let share = written as f32 / size;
+        let score = near + 0.6 * share + 0.3 * spoken;
+        if best.as_ref().is_none_or(|known| score > known.0) {
+            best = Some((score, word, share >= 0.6));
+        }
+    }
+    let (_, word, wide) = best?;
+    let need = ((size * knobs.share).ceil() as usize).max(2);
+    let shown = phrase(word, cluster, seen, need).unwrap_or_else(|| lexicon.get(&word.key).and_then(|entry| entry.shown.clone()).unwrap_or_else(|| spelling(word, cluster, seen)));
+    Some((shown, wide))
+}
+
+/// Le mot comme les titres l'écrivent : au singulier si l'un d'eux le montre ainsi.
+fn spelling(word: &Word, cluster: &[usize], seen: &[Seen]) -> String {
+    let forms: Vec<&Word> = cluster.iter().flat_map(|at| &seen[*at].keys).filter(|other| other.key == word.key).collect();
+    if forms.iter().any(|form| form.written == form.shown) { word.shown.clone() } else { word.written.clone() }
 }
 
 /// Un titre en mots comparables : minuscules, sans accents ni ponctuation, entouré d'espaces.
@@ -522,7 +682,7 @@ fn phrase(word: &Word, cluster: &[usize], seen: &[Seen], need: usize) -> Option<
     let (length, _, shown) = best?;
     let short = shown.chars().count() <= 3 && !shown.chars().any(|sign| sign.is_ascii_digit()) && shown.chars().any(char::is_lowercase);
     if length == 1 {
-        return (!short).then(|| word.shown.clone());
+        return (!short).then(|| spelling(word, cluster, seen));
     }
     // (un mot crié en capitales s'écrit normalement)
     Some(shown.split(' ').map(|token| if token.chars().count() > 4 && token.chars().all(|sign| !sign.is_lowercase()) && token.chars().all(char::is_alphabetic) { let mut signs = token.chars(); signs.next().map(|head| head.to_string() + &signs.as_str().to_lowercase()).unwrap_or_default() } else { token.to_string() }).collect::<Vec<_>>().join(" "))
@@ -566,7 +726,20 @@ fn host(url: &str) -> Option<String> {
 /// Le chemin d'une adresse, en mots.
 fn slug(url: &str) -> String {
     let path = url.split_once("://").map_or("", |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
-    path.split(['?', '#']).next().unwrap_or("").replace(['/', '-', '_', '+', '.'], " ")
+    unescape(path.split(['?', '#']).next().unwrap_or("")).replace(['/', '-', '_', '+', '.', ','], " ")
+}
+
+/// Une adresse en clair : « %D7%97 » redevient une lettre.
+fn unescape(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let code = (bytes[at] == b'%').then(|| path.get(at + 1..at + 3)).flatten().and_then(|code| u8::from_str_radix(code, 16).ok());
+        out.push(code.unwrap_or(bytes[at]));
+        at += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// La catégorie d'un site connu (vide pour un généraliste).
@@ -601,7 +774,13 @@ fn site(host: &str) -> Option<&'static str> {
 }
 
 /// Le titre sans compteur de notifications ni nom du site.
+#[cfg(test)]
 fn clean_title(title: &str, host: &str) -> String {
+    split_title(title, host).0
+}
+
+/// Le titre nettoyé, et le nom du site qu'on en a retiré.
+fn split_title(title: &str, host: &str) -> (String, String) {
     let mut title = title.trim();
     if let Some(rest) = title.strip_prefix('(').and_then(|rest| rest.split_once(") ")).filter(|(count, _)| count.chars().all(|sign| sign.is_ascii_digit() || sign == '+')) {
         title = rest.1.trim();
@@ -619,8 +798,60 @@ fn clean_title(title: &str, host: &str) -> String {
         rest = &rest[at + separator.len()..];
     }
     parts.push(rest);
-    let kept: Vec<&str> = parts.iter().copied().filter(|part| !is_site(part)).collect();
-    if kept.is_empty() { title.to_string() } else { kept.join(" - ") }
+    let (cut, kept): (Vec<&str>, Vec<&str>) = parts.iter().copied().partition(|part| is_site(part));
+    if kept.is_empty() { (title.to_string(), String::new()) } else { (kept.join(" - "), cut.join(" ")) }
+}
+
+/// Les mots d'une adresse qui disent un sujet : son chemin (« /r/espresso »,
+/// « /permis-moto/ ») et, pour un site inconnu, son nom.
+fn trail(url: &str, host: &str, cut: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    if site(host).is_none() {
+        out.push(cut.to_string());
+        let mut labels: Vec<&str> = host.split('.').collect();
+        labels.pop();
+        out.extend(labels.into_iter().flat_map(|label| label.split('-')).filter(|label| label.chars().count() >= 4).map(str::to_string));
+    }
+    for part in slug(url).split_whitespace() {
+        // Un identifiant ne dit rien ; « CampingAndHiking » dit trois mots.
+        if part.chars().any(|sign| sign.is_ascii_digit()) {
+            continue;
+        }
+        let mut word = String::new();
+        let mut before = ' ';
+        for sign in part.chars() {
+            if sign.is_uppercase() && before.is_lowercase() {
+                out.push(std::mem::take(&mut word));
+            }
+            word.push(sign);
+            before = sign;
+        }
+        out.push(word);
+    }
+    out.retain(|word| word.chars().count() >= 3 && !catalog::PATHWORDS.contains(&word.to_lowercase().as_str()));
+    out.dedup();
+    out.truncate(16);
+    out.join(" ")
+}
+
+/// Le titre d'un accueil de service ne dit que son nom, ou « boîte de réception ».
+fn is_hub(title: &str, host: &str) -> bool {
+    let labels: String = host.split('.').map(|label| label.replace('-', "")).collect::<Vec<_>>().join(" ");
+    let folded = plain(title);
+    catalog::INBOXES.iter().any(|name| folded.contains(&format!(" {name} ")))
+        || folded.split_whitespace().all(|word| word.chars().all(|sign| sign.is_ascii_digit()) || catalog::STOPWORDS.contains(&word) || labels.contains(word))
+}
+
+/// La catégorie d'un site, précisée par la rubrique d'un journal ou d'un portail
+/// (« nytimes.com/games », « mako.co.il/food »).
+fn section(url: &str, site: Option<&'static str>) -> Option<&'static str> {
+    if site != Some("news") {
+        return site;
+    }
+    let path = url.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map_or("", |(_, path)| path);
+    let path = fold(path.split(['?', '#']).next().unwrap_or(""));
+    let mut parts = path.split('/').take(2).flat_map(|part| part.split('-').take(1));
+    parts.find_map(|part| catalog::SECTIONS.iter().find(|section| section.0.contains(&part)).map(|section| section.1)).or(site)
 }
 
 /// Minuscules sans accents ni points-voyelles.
@@ -669,13 +900,21 @@ fn words(title: &str) -> Vec<Word> {
         let leading = first;
         // Après une ponctuation, une nouvelle phrase commence.
         first = raw.is_empty() && first || matches!(end, Some('-' | '|' | ':' | '–' | '—' | '·' | '?' | '!' | '.' | '('));
+        // « d'occasion » et « Kant's » valent « occasion » et « Kant ».
+        let raw = match raw.split_once(['\'', '’']) {
+            Some((head, tail)) if head.chars().count() <= 2 || head.eq_ignore_ascii_case("qu") => tail,
+            Some((head, "s" | "S")) => head,
+            _ => raw,
+        };
         if raw.is_empty() {
             continue;
         }
         let folded = fold(raw).replace(' ', "");
         let count = folded.chars().count();
         let latin = folded.is_ascii();
-        if count < if latin { 3 } else { 2 } || folded.chars().all(|sign| sign.is_ascii_digit()) || catalog::STOPWORDS.contains(&folded.as_str()) {
+        // (« F1 », « A2 » : deux signes suffisent s'il y a une lettre et un chiffre)
+        let code = latin && count == 2 && folded.starts_with(|sign: char| sign.is_ascii_alphabetic()) && folded.ends_with(|sign: char| sign.is_ascii_digit());
+        if count < if latin { 3 } else { 2 } && !code || folded.chars().all(|sign| sign.is_ascii_digit()) || catalog::STOPWORDS.contains(&folded.as_str()) {
             continue;
         }
         let key = stem(&folded);
@@ -691,12 +930,15 @@ fn words(title: &str) -> Vec<Word> {
         // Affiché avec une majuscule ; un mot tout en capitales de plus de quatre lettres est un cri, pas un sigle.
         let shout = capitals == raw.chars().count() && count > 4;
         let mut shown = if shout { raw.to_lowercase() } else { raw.to_string() };
+        let head = |text: &str| -> String {
+            let mut signs = text.chars();
+            signs.next().map(|first| first.to_uppercase().chain(signs).collect()).unwrap_or_default()
+        };
+        let written = head(&shown);
         if latin && key.len() < folded.len() && shown.ends_with(['s', 'S']) {
             shown.pop();
         }
-        let mut signs = shown.chars();
-        let shown = signs.next().map(|head| head.to_uppercase().chain(signs).collect()).unwrap_or_default();
-        out.push(Word { key, shown, proper, rank: out.len() });
+        out.push(Word { key, shown: head(&shown), written, proper, rank: out.len() });
     }
     out
 }
@@ -804,6 +1046,43 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_subject_is_named_after_the_word_its_pages_share() {
+        let pages = vec![
+            page(1, "Apiculture : installer sa première ruche - Rustica", "https://www.rustica.fr/apiculture/premiere-ruche.html"),
+            page(2, "Formation apiculture en Bretagne", "https://www.exemple-abeilles.fr/apiculture/formation"),
+            page(3, "Extracteur à miel apiculture inox", "https://www.exemple-ruches.fr/apiculture/extracteur"),
+            page(4, "Boîte de réception (12) - Exemple", "https://courrier.exemple.fr/apiculture"),
+            page(5, "Horaires de la piscine municipale", "https://www.exemple-ville.fr/piscine"),
+        ];
+        let groups = plan(&pages, &[], true, &fake).unwrap();
+        assert_eq!(groups, vec![Group { folder: None, key: "topic:apiculture".into(), name: "Apiculture".into(), members: vec![1, 2, 3] }]);
+    }
+
+    #[test]
+    fn a_service_home_page_has_no_subject() {
+        assert!(is_hub("Netflix", "www.netflix.com"));
+        assert!(is_hub("Boîte de réception (12) - Gmail", "mail.google.com"));
+        assert!(!is_hub("Severance - Netflix", "www.allocine.fr"));
+        assert!(!is_hub("Bose QuietComfort Ultra", "www.bose.fr"));
+    }
+
+    #[test]
+    fn an_address_tells_its_subject_and_its_section() {
+        assert_eq!(trail("https://www.reddit.com/r/CampingAndHiking/comments/1abc2/first_tent/", "www.reddit.com", "Reddit"), "Camping Hiking first tent");
+        assert_eq!(trail("https://he.wikipedia.org/wiki/%D7%97%D7%AA%D7%95%D7%9C", "he.wikipedia.org", ""), "חתול");
+        assert_eq!(unescape("100%-é%zz"), "100%-é%zz");
+        assert_eq!(section("https://www.nytimes.com/games/wordle/index.html", Some("news")), Some("games"));
+        assert_eq!(section("https://www.lemonde.fr/politique/", Some("news")), Some("news"));
+    }
+
+    #[test]
+    fn an_apostrophe_does_not_hide_a_word() {
+        let keys = |title: &str| words(title).into_iter().map(|word| word.key).collect::<Vec<_>>();
+        assert_eq!(keys("Voiture d'occasion"), ["voiture", "occasion"]);
+        assert_eq!(keys("Kant’s ethics"), ["kant", "ethic"]);
+    }
+
+    #[test]
     fn a_new_tab_joins_the_group_in_place_and_nothing_else_moves() {
         let mut pages = rome();
         pages.push(page(7, "Where to Eat in Rome: 21 Essential Restaurants - Eater", "https://www.eater.com/maps/best-restaurants-rome"));
@@ -827,7 +1106,7 @@ mod tests {
     fn two_places_in_one_cluster_make_two_groups() {
         let seen: Vec<Seen> = [vec![0], vec![0], vec![1], vec![1], vec![]]
             .into_iter()
-            .map(|places| Seen { vector: Vec::new(), site: None, sense: None, topic: ("", 0.0), keys: Vec::new(), plain: String::new(), title: String::new(), places, blank: false })
+            .map(|places| Seen { vector: Vec::new(), site: None, sense: None, topic: ("", 0.0), keys: Vec::new(), plain: String::new(), title: String::new(), places, blank: false, hints: Vec::new(), hub: false })
             .collect();
         let near = |a: usize, b: usize| if a.max(b) == 4 && a.min(b) >= 2 { 0.9 } else { 0.1 };
         assert_eq!(by_place(vec![0, 1, 2, 3, 4], &seen, &near), vec![vec![0, 1], vec![2, 3, 4]]);
