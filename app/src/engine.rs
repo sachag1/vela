@@ -157,8 +157,10 @@ pub enum Cmd {
     /// Règle le bloqueur : son niveau (2 standard, 3 maximal) et des listes
     /// à ajouter aux siennes.
     ConfigureBlocker { level: u8, lists: Vec<String> },
-    /// Efface cookies, cache et données des sites.
-    ClearData,
+    /// Efface ce qu'on a choisi (cookies et données des sites, cache, mots de
+    /// passe), depuis `since` (secondes Unix) ou depuis toujours. La fin revient
+    /// par [`Event::Cleared`].
+    ClearData { cookies: bool, cache: bool, passwords: bool, since: Option<u64> },
     /// Cherche dans la page : `step` 0 = nouvelle recherche, 1 = suivant,
     /// -1 = précédent. Le résultat revient par [`Event::Found`].
     Find { id: TabId, text: String, step: i8 },
@@ -260,6 +262,8 @@ pub enum Event {
     Found { id: TabId, active: i32, total: i32 },
     /// Le zoom de la page a changé (par nous, ou par la molette).
     Zoom { id: TabId, factor: f64 },
+    /// L'effacement demandé par `ClearData` est fini (`ok` faux : il a échoué).
+    Cleared { ok: bool },
     /// Le moteur est mort et redémarre : plus aucune page n'existe, celles
     /// qu'on regarde sont à redemander.
     Lost,
@@ -923,20 +927,55 @@ impl State {
                     }
                 }
             }
-            Cmd::ClearData => {
+            Cmd::ClearData { cookies, cache, passwords, since } => {
+                let mut kinds = 0i32;
+                if cookies {
+                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0;
+                }
+                if cache {
+                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0 | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE.0;
+                }
+                if passwords {
+                    kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE.0;
+                }
+                let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(kinds);
+                let state = self.clone();
                 let profile = self
                     .extensions
                     .borrow()
                     .as_ref()
-                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>().ok());
-                if let Some(profile) = profile {
-                    let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|result| {
-                        mark(&format!("données de navigation effacées : {result:?}"));
-                        Ok(())
-                    }));
-                    unsafe {
-                        let _ = profile.ClearBrowsingDataAll(&handler);
+                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>().ok())
+                    // (pas encore de profil d'extensions : celui de n'importe quelle page)
+                    .or_else(|| {
+                        self.tabs.borrow().values().find_map(|tab| unsafe {
+                            tab.webview
+                                .cast::<ICoreWebView2_13>()
+                                .and_then(|webview| webview.Profile())
+                                .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
+                                .ok()
+                        })
+                    });
+                if profile.is_none() && kinds.0 != 0 {
+                    mark("effacement impossible : aucun profil");
+                }
+                let Some(profile) = profile.filter(|_| kinds.0 != 0) else {
+                    // (rien à effacer côté moteur : l'historique se règle ailleurs)
+                    self.emit(Event::Cleared { ok: kinds.0 == 0 });
+                    return;
+                };
+                let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                    mark(&format!("données de navigation effacées : {result:?}"));
+                    state.emit(Event::Cleared { ok: result.is_ok() });
+                    Ok(())
+                }));
+                let started = unsafe {
+                    match since {
+                        Some(since) => profile.ClearBrowsingDataInTimeRange(kinds, since as f64, f64::from(u32::MAX), &handler),
+                        None => profile.ClearBrowsingData(kinds, &handler),
                     }
+                };
+                if started.is_err() {
+                    self.emit(Event::Cleared { ok: false });
                 }
             }
         }

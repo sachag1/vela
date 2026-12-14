@@ -12,6 +12,7 @@ mod downloads_view;
 mod devices_view;
 mod find_bar;
 mod zoom_view;
+mod clear_view;
 mod page_menu;
 mod history_panel;
 mod history_view;
@@ -447,6 +448,8 @@ pub struct Browser {
     find: find_bar::FindState,
     /// Le zoom de chaque site et de chaque page.
     zoom: crate::zoom::Zoom,
+    /// Ce que le réglage « Effacer les données » va effacer.
+    clearing: clear_view::Clearing,
     /// La synchronisation en direct entre les appareils du compte.
     live: devices_view::LiveState,
     /// Ce qui est partagé avec le compte en dehors des espaces : onglets
@@ -721,6 +724,7 @@ impl Browser {
             history_panel,
             find,
             zoom: crate::zoom::Zoom::load(!private),
+            clearing: clear_view::Clearing::default(),
             panel: None,
             whats_new: None,
             whats_new_pending,
@@ -1875,6 +1879,7 @@ impl Browser {
             Event::Command(command) => self.run(command, window, cx),
             Event::Found { id, active, total } => self.find_found(id, active, total, cx),
             Event::Zoom { id, factor } => self.zoom_reported(id, factor, cx),
+            Event::Cleared { ok } => self.clear_finished(ok, cx),
             Event::PageFocused => {
                 // Un clic dans la page referme la barre de commande.
                 if self.bar.is_some() {
@@ -2218,6 +2223,7 @@ impl Browser {
                     self.downloads_dev_action(name, argument, window, cx)
                 }
                 "print" => self.run(Command::Print, window, cx),
+                "clear-set" | "clear-ask" | "clear-confirm" => self.clear_dev_action(name, argument, window, cx),
                 "zoom-in" | "zoom-out" | "zoom-reset" => self.zoom_dev_action(name, window, cx),
                 "page-menu" => self.open_page_menu(point(px(150.), px(120.)), window, cx),
                 "find" | "find-next" | "find-prev" | "find-close" => self.find_dev_action(name, argument, window, cx),
