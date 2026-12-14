@@ -488,7 +488,7 @@ impl Browser {
                     .flex_col()
                     .child(
                         div()
-                            .truncate()
+                            .overflow_hidden().line_clamp(1).text_ellipsis()
                             .text_size(px(13.))
                             .text_color(if faded { rgb(th().dim) } else { rgb(th().text) })
                             .when(missing, |name| name.line_through())
@@ -497,7 +497,7 @@ impl Browser {
                     .child(
                         div()
                             .mt(px(2.))
-                            .truncate()
+                            .overflow_hidden().line_clamp(1).text_ellipsis()
                             .text_size(px(11.5))
                             .text_color(rgb(th().dim))
                             .child(detail(item, missing)),
@@ -738,7 +738,7 @@ impl Browser {
                                     ring(fraction, Hsla::from(rgb(th().text)), Hsla::from(rgba(0xffffff2e)))
                                 })),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(label))
                         .child(div().flex_none().text_size(px(11.5)).text_color(rgb(th().dim)).child(side)),
                 )
                 .into_any_element(),

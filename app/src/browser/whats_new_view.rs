@@ -210,7 +210,7 @@ impl Browser {
             div()
                 .id("whats-new-link")
                 .min_w_0()
-                .truncate()
+                .overflow_hidden().line_clamp(1).text_ellipsis()
                 .text_size(px(12.))
                 .text_color(rgb(th().dim))
                 .cursor_pointer()

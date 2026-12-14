@@ -496,7 +496,7 @@ impl Browser {
                                     .min_w_0()
                                     .max_w(px(190.))
                                     .flex_none()
-                                    .truncate()
+                                    .overflow_hidden().line_clamp(1).text_ellipsis()
                                     .text_size(px(11.5))
                                     .text_color(rgba(th().faint))
                                     .child(host),
@@ -547,7 +547,7 @@ impl Browser {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .overflow_hidden().line_clamp(1).text_ellipsis()
                     .text_size(px(15.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(t("Historique", "History")),

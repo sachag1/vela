@@ -703,7 +703,7 @@ impl Browser {
                         Some(icon) => img(icon.clone()).size(px(16.)).rounded(px(3.)).flex_none().into_any_element(),
                         None => div().size(px(16.)).flex_none().rounded(px(5.)).bg(rgba(0xffffff1f)).into_any_element(),
                     })
-                    .child(div().flex_1().min_w_0().truncate().child(ghost.title.clone())),
+                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(ghost.title.clone())),
             )
     }
 }

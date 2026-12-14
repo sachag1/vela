@@ -295,7 +295,7 @@ impl Render for DraggedTab {
             .text_size(px(13.))
             .text_color(rgb(th().text))
             .when_some(self.icon.clone(), |row, icon| row.child(img(icon).size(px(14.)).rounded(px(3.))))
-            .child(div().flex_1().min_w_0().truncate().child(self.title.clone()))
+            .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(self.title.clone()))
     }
 }
 
@@ -2861,7 +2861,7 @@ impl Browser {
                             .opacity(self.motion.icon(id) * if !active && !tab.loaded { 0.5 } else { 1.0 })
                             .child(Self::favicon(tab, 16.)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(tab.title.clone()))
+                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(tab.title.clone()))
                     // La croix : sur tout onglet ordinaire, même pas encore
                     // chargé ; sur un onglet épinglé, seulement s'il est
                     // chargé (elle le décharge, elle ne le retire pas).
@@ -2922,7 +2922,7 @@ impl Browser {
                             .text_color(rgb(th().dim))
                             .child(command_bar::ICON_SEARCH),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(host))
+                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(host))
                     // L'étoile : la page est-elle un favori ? Un clic la met ou la retire.
                     .when(self.active_tab().is_some_and(|tab| store::is_web_address(&tab.url, false)), |row| {
                         let marked = self.active.is_some_and(|id| self.tab_is_bookmark(id));
@@ -3087,7 +3087,7 @@ impl Browser {
                     .text_size(px(9.))
                     .child(if folded { "\u{E76C}" } else { "\u{E70D}" }),
             )
-            .child(div().flex_1().truncate().child(name));
+            .child(div().flex_1().overflow_hidden().line_clamp(1).text_ellipsis().child(name));
         // Après un changement d'espace, les deux listes arrivent en glissant.
         let (lane, lane_alpha) = self.motion.space();
         let mut pinned = div()
@@ -3406,7 +3406,7 @@ impl Browser {
                         .items_center()
                         .gap(px(10.))
                         .child(div().font_family(ICONS).text_size(px(12.)).child("\u{E774}"))
-                        .child(div().flex_1().truncate().child(t("Définir par défaut", "Set as default")))
+                        .child(div().flex_1().overflow_hidden().line_clamp(1).text_ellipsis().child(t("Définir par défaut", "Set as default")))
                         .child(
                             div()
                                 .id("dismiss-default")
@@ -3583,7 +3583,7 @@ impl Browser {
                                     .group_hover(group, |style| style.text_color(rgb(th().text)))
                                     .child(glyph),
                             )
-                            .child(div().flex_1().min_w_0().truncate().child(text)),
+                            .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(text)),
                     )
                 }
             };
@@ -3633,13 +3633,13 @@ impl Browser {
                             .text_color(rgb(th().dim))
                             .child(row.icon),
                     )
-                    .child(div().flex_shrink().min_w_0().truncate().text_size(px(14.)).child(row.title.clone()))
+                    .child(div().flex_shrink().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().text_size(px(14.)).child(row.title.clone()))
                     .when(!row.detail.is_empty(), |line| {
                         line.child(
                             div()
                                 .flex_shrink()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden().line_clamp(1).text_ellipsis()
                                 .text_size(px(12.))
                                 .text_color(rgba(th().faint))
                                 .child(row.detail.clone()),
@@ -3908,7 +3908,7 @@ impl Render for Browser {
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .truncate()
+                                                .overflow_hidden().line_clamp(1).text_ellipsis()
                                                 .text_size(px(12.))
                                                 .text_color(rgb(th().dim))
                                                 .child(title),

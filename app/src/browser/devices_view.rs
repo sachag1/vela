@@ -428,8 +428,8 @@ impl Browser {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().text_size(px(12.)).truncate().child(title))
-                    .child(div().text_size(px(11.)).text_color(rgb(th().dim)).truncate().child(detail)),
+                    .child(div().text_size(px(12.)).overflow_hidden().line_clamp(1).text_ellipsis().child(title))
+                    .child(div().text_size(px(11.)).text_color(rgb(th().dim)).overflow_hidden().line_clamp(1).text_ellipsis().child(detail)),
             )
             .child(div().flex_none().text_size(px(11.)).text_color(rgb(th().dim)).child(t("Reprendre ici", "Continue here")))
             .into_any_element()
