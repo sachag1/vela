@@ -2,7 +2,7 @@
 //! Tout est bloquant : c'est le fil de la synchronisation qui appelle.
 
 use std::{
-    sync::atomic::{AtomicI64, Ordering},
+    sync::atomic::{AtomicBool, AtomicI64, Ordering},
     time::Duration,
 };
 
@@ -162,12 +162,26 @@ pub fn doc_put(session: &Session, device: &str, kind: &str, data: &Value, seen: 
 /// L'historique du compte modifié après `cursor` (une date du service), par
 /// page de mille lignes.
 pub fn history_since(session: &Session, cursor: &str) -> Result<Vec<Value>, String> {
-    let mut path = "/rest/v1/history?select=url,title,visits,last,updated_at&order=updated_at&limit=1000".to_string();
-    if !cursor.is_empty() {
-        path.push_str(&format!("&updated_at=gt.{}", store::encode(cursor)));
+    let read = |columns: &str| {
+        let mut path = format!("/rest/v1/history?select={columns}&order=updated_at&limit=1000");
+        if !cursor.is_empty() {
+            path.push_str(&format!("&updated_at=gt.{}", store::encode(cursor)));
+        }
+        send(request("GET", &path, session))?.into_json().map_err(|error| error.to_string())
+    };
+    // La colonne des oublis n'existe qu'une fois la migration appliquée : sans
+    // elle, le service répond 400 et on lit comme avant (retenu jusqu'à la fermeture).
+    if !NO_FORGOTTEN.load(Ordering::Relaxed) {
+        match read("url,title,visits,last,updated_at,forgotten_at") {
+            Err(error) if error.starts_with("refus 400") => NO_FORGOTTEN.store(true, Ordering::Relaxed),
+            other => return other,
+        }
     }
-    send(request("GET", &path, session))?.into_json().map_err(|error| error.to_string())
+    read("url,title,visits,last,updated_at")
 }
+
+/// Le service ne connaît pas encore les pages oubliées.
+static NO_FORGOTTEN: AtomicBool = AtomicBool::new(false);
 
 /// Quand l'historique du compte a été effacé pour la dernière fois.
 pub fn history_cleared(session: &Session) -> Result<Option<String>, String> {
@@ -177,6 +191,13 @@ pub fn history_cleared(session: &Session) -> Result<Option<String>, String> {
 
 pub fn push_history(session: &Session, device: &str, rows: &[Value]) -> Result<(), String> {
     call(session, "push_history", json!({ "rows": rows, "device": device })).map(|_| ())
+}
+
+/// Retire ces pages de l'historique du compte (les autres ordinateurs les
+/// retirent à leur prochaine lecture). `at` : l'instant du clic, à l'horloge d'ici.
+pub fn forget_history(session: &Session, device: &str, urls: &[String], at: u64) -> Result<(), String> {
+    let clicked = (at > 0).then(|| super::model::iso_date(u64::try_from(at as i64 + clock_offset()).unwrap_or(0)));
+    call(session, "forget_history", json!({ "urls": urls, "device": device, "clicked_at": clicked })).map(|_| ())
 }
 
 /// Efface l'historique du compte : la date de l'effacement.

@@ -118,6 +118,8 @@ enum Command {
     PullHistory { cursor: String, overlap: bool },
     PushHistory(Vec<Value>),
     ClearHistory(u64),
+    /// Retirer ces pages de l'historique du compte (l'instant du clic).
+    ForgetHistory { urls: Vec<String>, at: u64 },
     /// Cet appareil quitte le compte (déconnexion).
     Leave,
 }
@@ -155,6 +157,19 @@ pub enum Event {
     HistoryPushed(bool),
     /// L'historique du compte a été effacé : la date.
     HistoryCleared(Option<String>),
+    /// Le sort d'un lot de pages oubliées.
+    HistoryForgotten { urls: Vec<String>, outcome: ForgetOutcome },
+}
+
+/// Ce qu'est devenu un lot d'oublis envoyé au compte.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ForgetOutcome {
+    /// Reçu (ou refusé pour de bon : le renvoyer ne changerait rien).
+    Done,
+    /// Pas parti (hors ligne, panne) : on réessaie bientôt.
+    Retry,
+    /// Le service n'a pas encore cette fonction : on réessaie rarement, sans bruit.
+    Missing,
 }
 
 /// La synchronisation en direct, vue de la fenêtre.
@@ -274,6 +289,10 @@ impl Live {
 
     pub fn clear_history(&self, at: u64) {
         self.send(Command::ClearHistory(at));
+    }
+
+    pub fn forget_history(&self, urls: Vec<String>, at: u64) {
+        self.send(Command::ForgetHistory { urls, at });
     }
 
     pub fn account_changed(&self) {
@@ -534,6 +553,26 @@ impl Worker {
                             self.transport_failed(error);
                         }
                     }
+                }
+            }
+            Command::ForgetHistory { urls, at } => {
+                let result = match &self.link {
+                    Some(link) => service::forget_history(&link.session, &self.prefs.device, &urls, at),
+                    None => Err("hors ligne".to_string()),
+                };
+                // (ni message ni `refused()` ici : une fonction absente ou un refus
+                // ne doit pas bloquer le reste de l'historique)
+                let outcome = match &result {
+                    Ok(()) => ForgetOutcome::Done,
+                    Err(error) if model::function_missing(error) => ForgetOutcome::Missing,
+                    Err(error) if model::is_refusal(error) => ForgetOutcome::Done,
+                    Err(_) => ForgetOutcome::Retry,
+                };
+                self.emit(Event::HistoryForgotten { urls, outcome });
+                if let Err(error) = result
+                    && outcome == ForgetOutcome::Retry
+                {
+                    self.transport_failed(error);
                 }
             }
             Command::Leave => {

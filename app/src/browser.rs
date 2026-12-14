@@ -10,6 +10,7 @@
 mod account_view;
 mod downloads_view;
 mod devices_view;
+mod history_panel;
 mod history_view;
 mod open_view;
 mod extensions_view;
@@ -431,6 +432,8 @@ pub struct Browser {
     account: account_view::AccountState,
     /// Les téléchargements et leur panneau.
     downloads: downloads_view::DownloadsState,
+    /// La page Historique (Ctrl+H).
+    history_panel: history_panel::HistoryPanel,
     /// La synchronisation en direct entre les appareils du compte.
     live: devices_view::LiveState,
     /// Ce qui est partagé avec le compte en dehors des espaces : onglets
@@ -650,6 +653,7 @@ impl Browser {
         }
         let extensions_panel = extensions_view::ExtensionsState::new(cx);
         let downloads = downloads_view::DownloadsState::new(private, window, cx);
+        let history_panel = history_panel::HistoryPanel::new(window, cx);
 
         Self {
             engine,
@@ -700,6 +704,7 @@ impl Browser {
             extensions: Vec::new(),
             extensions_panel,
             downloads,
+            history_panel,
             panel: None,
             whats_new: None,
             whats_new_pending,
@@ -824,6 +829,7 @@ impl Browser {
             || self.panel.is_some()
             || self.whats_new.is_some()
             || self.downloads.open
+            || self.history_panel.open
             || self.picker.is_some()
             || self.tab_menu.is_some()
     }
@@ -1682,12 +1688,18 @@ impl Browser {
             }
             Command::Downloads => {
                 self.whats_new = None;
+                self.history_panel.open = false;
                 self.toggle_downloads(window, cx)
+            }
+            Command::History => {
+                self.whats_new = None;
+                self.toggle_history_panel(window, cx)
             }
             Command::Settings => {
                 self.bar = None;
                 self.whats_new = None;
                 self.downloads.open = false;
+                self.history_panel.open = false;
                 if self.panel.is_some() {
                     self.close_panel(cx);
                 } else {
@@ -1828,6 +1840,7 @@ impl Browser {
                 self.panel = None;
                 self.whats_new = None;
                 self.downloads.open = false;
+                self.history_panel.open = false;
                 self.close_picker(window, cx);
             }
             // Seule la page affichée peut cacher l'interface ; une page qui
@@ -2161,6 +2174,9 @@ impl Browser {
                 | "download-cancel" | "download-retry" | "download-remove" => {
                     self.downloads_dev_action(name, argument, window, cx)
                 }
+                "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
+                    self.history_dev(&format!("{name}:{argument}"), window, cx)
+                }
                 "sign-in-test" | "sync" | "sign-out" | "first-sync" | "delete-account" | "oauth-test" => self.account_dev_action(name, cx),
                 "import" if !self.private => {
                     let source = crate::import::detected().into_iter().find(|source| source.name().eq_ignore_ascii_case(argument));
@@ -2184,6 +2200,7 @@ impl Browser {
         };
         self.input.update(cx, |input, cx| input.set_text(&text, true, cx));
         self.downloads.open = false;
+        self.history_panel.open = false;
         self.whats_new = None;
         self.bar = Some(Bar {
             rows: Vec::new(),
@@ -2392,6 +2409,9 @@ impl Browser {
         }
         if self.downloads.open && key == "escape" {
             return self.close_downloads(cx);
+        }
+        if self.history_panel.open && self.history_key(key, modifiers.control, window, cx) {
+            return;
         }
         if self.panel == Some(settings_view::Section::Account) && key == "enter" {
             return self.account_enter(window, cx);
@@ -3088,8 +3108,8 @@ impl Browser {
         // déborder du panneau.
         let count = self.spaces.len() + 1;
         let gap = 2.0;
-        // (trois boutons autour : réglages, téléchargements, bloqueur)
-        let room = SIDEBAR_WIDTH - 2. * 10. - 3. * 28. - 4. * 4.;
+        // (quatre boutons autour : réglages, téléchargements, historique, bloqueur)
+        let room = SIDEBAR_WIDTH - 2. * 10. - 4. * 28. - 5. * 4.;
         let tile = ((room - gap * (count as f32 - 1.)) / count as f32).clamp(14., 26.);
         let mut switcher = div().flex().flex_shrink().min_w_0().overflow_hidden().items_center().gap(px(gap));
         for (index, item) in self.spaces.iter().enumerate() {
@@ -3397,6 +3417,7 @@ impl Browser {
                     .gap(px(4.))
                     .child(self.icon_button("settings", "\u{E713}", true, Command::Settings, cx))
                     .child(self.downloads_button(cx))
+                    .child(self.history_button(cx))
                     .child(switcher)
                     .children(self.private.then(|| self.private_badge()))
                     .child(div().flex_1())
@@ -3629,6 +3650,7 @@ impl Render for Browser {
             || !self.load.done()
             || !self.load_alpha.done()
             || self.downloads_moving()
+            || self.history_panel_moving()
         {
             window.request_animation_frame();
         }
@@ -3667,6 +3689,7 @@ impl Render for Browser {
         let bar_bounds = bar_bounds.map(|rest| self.motion.bar_frame(rest).0);
         let panel_bounds = panel_bounds.map(|rest| self.motion.panel_frame(rest));
         let downloads_bounds = self.downloads.open.then(|| Self::downloads_bounds(view));
+        let history_bounds = self.history_panel.open.then(|| Self::history_bounds(view));
         let whats_bounds = self
             .whats_new
             .as_ref()
@@ -3679,7 +3702,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(whats_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(whats_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -3906,6 +3929,10 @@ impl Render for Browser {
 
         if let Some(bounds) = downloads_bounds {
             root = root.child(self.downloads_panel(bounds, cx));
+        }
+
+        if let Some(bounds) = history_bounds {
+            root = root.child(self.history_panel(bounds, cx));
         }
 
         if let (Some(releases), Some(bounds)) = (&self.whats_new, whats_bounds) {

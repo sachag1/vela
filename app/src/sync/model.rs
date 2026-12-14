@@ -342,6 +342,12 @@ pub fn is_refusal(error: &str) -> bool {
         && !["jwt", "device revoked", "refresh token", "refresh_token", "user from sub claim"].iter().any(|sign| lower.contains(sign))
 }
 
+/// Le service répond que la fonction demandée n'existe pas (404, ou
+/// PGRST202 dans le corps) : la migration n'est pas encore appliquée.
+pub fn function_missing(error: &str) -> bool {
+    error.starts_with("refus 404") || error.contains("PGRST202")
+}
+
 /// Les signaux du service regroupés : au plus une lecture par clé toutes les
 /// deux secondes, la dernière demande n'étant pas perdue.
 #[derive(Default)]

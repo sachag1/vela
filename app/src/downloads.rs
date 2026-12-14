@@ -318,7 +318,7 @@ pub fn date_text(started: u64, now: u64, french: bool) -> String {
 }
 
 /// L'année, le mois et le jour d'un nombre de jours depuis 1970.
-fn civil(days: u64) -> (u64, u64, u64) {
+pub(crate) fn civil(days: u64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z / 146_097;
     let doe = z % 146_097;

@@ -171,6 +171,13 @@ pub struct History {
     pending: HashSet<String>,
     /// Combien en contenait le fichier `history-pending.txt` la dernière fois.
     pending_saved: usize,
+    /// Les pages oubliées ici, pas encore annoncées au compte : (instant du
+    /// clic, adresse). Gardées sur le disque tant que le compte ne les a pas reçues.
+    forgets: Vec<(u64, String)>,
+    forgets_dirty: bool,
+    /// Change à chaque modification de ce qu'on voit (le panneau d'historique
+    /// ne recalcule sa liste que si ce nombre a bougé).
+    generation: u64,
 }
 
 impl History {
@@ -216,8 +223,27 @@ impl History {
             }
         }
         history.pending_saved = history.pending.len();
+        // Les oublis pas encore annoncés au compte.
+        if let Ok(text) = fs::read_to_string(dir.join("history-forget.txt")) {
+            for line in text.lines() {
+                if let Some((at, url)) = line.split_once('\t') {
+                    if let Ok(at) = at.parse() {
+                        history.forgets.push((at, url.to_string()));
+                    }
+                }
+            }
+        }
         history.dirty = false;
         history
+    }
+
+    fn touch(&mut self) {
+        self.dirty = true;
+        self.generation += 1;
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn insert(&mut self, visit: Visit) {
@@ -248,7 +274,7 @@ impl History {
                 None => self.insert(Visit::new(url, title, 1, now(), true)),
             }
         }
-        self.dirty = true;
+        self.touch();
     }
 
     /// Une page de l'historique du compte : on garde le plus grand nombre de
@@ -257,6 +283,11 @@ impl History {
     pub fn merge_remote(&mut self, url: &str, title: &str, visits: u32, last: u64) -> bool {
         // (une adresse qui donne un accès n'entre pas ici, même venue du compte)
         if !crate::sync::model::shareable(url) || url.len() > 2000 {
+            return false;
+        }
+        // Une page qu'on vient de retirer d'ici, et que le compte a encore :
+        // elle ne revient pas (sauf si elle a été visitée après le clic).
+        if self.forgets.iter().any(|(at, known)| known == url && last <= *at) {
             return false;
         }
         match self.by_url.get(url) {
@@ -274,12 +305,14 @@ impl History {
                 let changed = known.visits < visits || known.last < last;
                 known.visits = known.visits.max(visits);
                 known.last = known.last.max(last);
-                self.dirty |= changed || title_changed;
+                if changed || title_changed {
+                    self.touch();
+                }
                 false
             }
             None => {
                 self.insert(Visit::new(url.to_string(), title.to_string(), visits.max(1), last, false));
-                self.dirty = true;
+                self.touch();
                 true
             }
         }
@@ -304,7 +337,10 @@ impl History {
 
     /// Un lot qui n'est pas parti : à renvoyer.
     pub fn requeue(&mut self, rows: &[(String, String, u32, u64)]) {
-        self.pending.extend(rows.iter().map(|row| row.0.clone()));
+        // (une page retirée entre-temps ne repart pas)
+        let known = |url: &String| self.by_url.get(url).is_some_and(|&index| self.visits[index].last > 0);
+        let again: Vec<String> = rows.iter().map(|row| row.0.clone()).filter(known).collect();
+        self.pending.extend(again);
     }
 
     pub fn has_pending(&self) -> bool {
@@ -331,7 +367,7 @@ impl History {
         if self.visits.len() != before {
             self.by_url = self.visits.iter().enumerate().map(|(index, visit)| (visit.url.clone(), index)).collect();
             self.pending.retain(|url| self.by_url.contains_key(url));
-            self.dirty = true;
+            self.touch();
         }
     }
 
@@ -354,7 +390,7 @@ impl History {
             None if on => self.insert(Visit::new(url.to_string(), title.to_string(), 1, 0, true)),
             None => {}
         }
-        self.dirty = true;
+        self.touch();
     }
 
     /// Oublie tout l'historique, sur le disque aussi (sauf les favoris).
@@ -367,8 +403,121 @@ impl History {
         }
         self.by_url = self.visits.iter().enumerate().map(|(index, visit)| (visit.url.clone(), index)).collect();
         self.pending.clear();
+        // (l'effacement du compte couvre aussi ce qui attendait d'être oublié)
+        self.forgets.clear();
+        self.forgets_dirty = false;
+        let _ = fs::remove_file(data_dir().join("history-forget.txt"));
         let _ = fs::remove_file(data_dir().join("history.tsv"));
         self.dirty = false;
+        self.generation += 1;
+    }
+
+    /// Les pages visitées (une visite au moins), la plus récente d'abord,
+    /// dont l'adresse ou le titre contient tous les mots (sans tenir compte
+    /// des majuscules) : (adresse, titre, dernière visite).
+    pub fn timeline(&self, query: &str) -> Vec<(String, String, u64)> {
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut rows: Vec<&Visit> = self
+            .visits
+            .iter()
+            .filter(|visit| visit.last > 0 && visit.visits > 0)
+            .filter(|visit| words.iter().all(|word| visit.haystack.contains(word)))
+            .collect();
+        rows.sort_by_key(|visit| std::cmp::Reverse(visit.last));
+        rows.into_iter().map(|visit| (visit.url.clone(), visit.title.clone(), visit.last)).collect()
+    }
+
+    /// Retire une page de la liste : un favori reste, sans visite ; le reste disparaît.
+    fn remove_visit(&mut self, index: usize) {
+        if self.visits[index].bookmark {
+            self.visits[index].visits = 1;
+            self.visits[index].last = 0;
+            return;
+        }
+        let gone = self.visits.swap_remove(index);
+        self.by_url.remove(&gone.url);
+        // (la page qui a pris sa place change d'index)
+        if let Some(moved) = self.visits.get(index) {
+            self.by_url.insert(moved.url.clone(), index);
+        }
+    }
+
+    /// L'utilisateur retire ces pages de l'historique. Les favoris restent
+    /// (sans visite). L'oubli est mis en file pour le compte, et le tout est
+    /// écrit tout de suite : un arrêt brutal ne le défait pas.
+    pub fn forget(&mut self, urls: &[String]) {
+        let at = now();
+        for url in urls {
+            let Some(&index) = self.by_url.get(url) else { continue };
+            if self.visits[index].last == 0 {
+                continue;
+            }
+            self.remove_visit(index);
+            self.pending.remove(url);
+            if crate::sync::model::shareable(url) && url.len() <= 2000 {
+                // (déjà en file, puis revisitée : c'est ce clic-ci qui compte)
+                self.forgets.retain(|(_, known)| known != url);
+                self.forgets.push((at, url.clone()));
+            }
+        }
+        // (la file ne grossit pas sans fin si le compte ne répond jamais)
+        if self.forgets.len() > 20_000 {
+            let extra = self.forgets.len() - 20_000;
+            self.forgets.drain(..extra);
+        }
+        self.forgets_dirty = true;
+        self.touch();
+        self.save_if_dirty();
+    }
+
+    pub fn has_forgets(&self) -> bool {
+        !self.forgets.is_empty()
+    }
+
+    /// Le prochain lot d'oublis à annoncer : les adresses retirées par un même
+    /// clic, et son instant (le compte garde une page visitée après le clic :
+    /// deux clics ne peuvent pas partager une date). Une page revisitée depuis le clic n'est plus à
+    /// oublier : elle sort de la file (la visite repart avec le reste).
+    pub fn forgets_batch(&mut self, max: usize) -> Option<(Vec<String>, u64)> {
+        let before = self.forgets.len();
+        let by_url = &self.by_url;
+        let visits = &self.visits;
+        self.forgets.retain(|(at, url)| by_url.get(url).is_none_or(|&index| visits[index].last <= *at));
+        if self.forgets.len() != before {
+            self.forgets_dirty = true;
+        }
+        let at = self.forgets.first()?.0;
+        let urls = self.forgets.iter().filter(|(clicked, _)| *clicked == at).take(max).map(|(_, url)| url.clone()).collect();
+        Some((urls, at))
+    }
+
+    /// Ces oublis sont arrivés au compte.
+    pub fn forgets_sent(&mut self, urls: &[String]) {
+        let before = self.forgets.len();
+        self.forgets.retain(|(_, url)| !urls.contains(url));
+        if self.forgets.len() != before {
+            self.forgets_dirty = true;
+            self.save_if_dirty();
+        }
+    }
+
+    /// Le compte dit qu'une page a été oubliée ailleurs à cet instant : on
+    /// l'oublie ici aussi, sauf si on l'a visitée depuis (elle repart alors
+    /// vers le compte, qui la reprend). Rend vrai si elle a disparu d'ici.
+    pub fn apply_forgotten(&mut self, url: &str, at: u64) -> bool {
+        let Some(&index) = self.by_url.get(url) else { return false };
+        if self.visits[index].last == 0 {
+            return false;
+        }
+        if self.visits[index].last > at {
+            self.pending.insert(url.to_string());
+            return false;
+        }
+        self.remove_visit(index);
+        self.pending.remove(url);
+        self.touch();
+        true
     }
 
     /// Note une visite (ou seulement le titre d'une page déjà notée).
@@ -376,7 +525,7 @@ impl History {
         if !url.starts_with("http") {
             return;
         }
-        self.dirty = true;
+        self.touch();
         match self.by_url.get(url) {
             Some(&index) => {
                 self.pending.insert(url.to_string());
@@ -448,6 +597,25 @@ impl History {
                 let temporary = dir.join("history-pending.txt.tmp");
                 if fs::write(&temporary, text).is_ok() {
                     let _ = fs::rename(&temporary, dir.join("history-pending.txt"));
+                }
+            }
+        }
+        if self.forgets_dirty {
+            self.forgets_dirty = false;
+            let dir = data_dir();
+            if self.forgets.is_empty() {
+                let _ = fs::remove_file(dir.join("history-forget.txt"));
+            } else {
+                let _ = fs::create_dir_all(&dir);
+                let text: String = self
+                    .forgets
+                    .iter()
+                    .filter(|(_, url)| !url.contains(['\n', '\r', '\t']))
+                    .map(|(at, url)| format!("{at}\t{url}\n"))
+                    .collect();
+                let temporary = dir.join("history-forget.txt.tmp");
+                if fs::write(&temporary, text).is_ok() {
+                    let _ = fs::rename(&temporary, dir.join("history-forget.txt"));
                 }
             }
         }
@@ -746,6 +914,11 @@ mod address_tests {
     }
 }
 
+/// Les essais qui écrivent sur le disque passent un par un (la variable
+/// d'environnement est la même pour tous).
+#[cfg(test)]
+static DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod history_sync_tests {
     use super::*;
@@ -769,6 +942,7 @@ mod history_sync_tests {
 
     #[test]
     fn visits_not_yet_sent_survive_a_restart() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vela-pending-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -810,6 +984,113 @@ mod history_sync_tests {
             assert!(!history.merge_remote(url, "Secret", 1, 10), "{url}");
         }
         assert_eq!(history.recent(100).len(), 1, "nothing came in from the account");
+    }
+
+    /// Un dossier d'essai neuf, désigné par `VELA_DATA_DIR` le temps du test.
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("vela-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        unsafe { std::env::set_var("VELA_DATA_DIR", &dir) };
+        dir
+    }
+
+    #[test]
+    fn a_forgotten_page_stays_forgotten_after_a_crash_and_is_queued() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch_dir("forget");
+        let mut history = History::default();
+        history.record("https://a.example/", "A", true);
+        history.record("https://b.example/", "B", true);
+        history.save_if_dirty();
+        history.forget(&["https://a.example/".to_string()]);
+        // (aucun autre enregistrement : comme après un arrêt brutal)
+        let mut again = History::load();
+        let urls: Vec<String> = again.timeline("").into_iter().map(|row| row.0).collect();
+        assert_eq!(urls, vec!["https://b.example/".to_string()]);
+        let sent: Vec<String> = again.take_pending(10).into_iter().map(|row| row.0).collect();
+        assert!(!sent.contains(&"https://a.example/".to_string()), "no longer waiting to be sent");
+        // L'oubli attend d'être annoncé au compte, et survit aussi.
+        let (batch, _) = again.forgets_batch(10).expect("queued");
+        assert_eq!(batch, vec!["https://a.example/".to_string()]);
+        again.forgets_sent(&batch);
+        assert!(!History::load().has_forgets());
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forgetting_keeps_a_bookmark_and_drops_a_revisited_page_from_the_queue() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch_dir("forget-mark");
+        let mut history = History::default();
+        history.record("https://a.example/", "A", true);
+        history.set_bookmark("https://a.example/", "A", true);
+        history.record("https://b.example/", "B", true);
+        history.forget(&["https://a.example/".to_string(), "https://b.example/".to_string()]);
+        assert!(history.timeline("").is_empty());
+        assert_eq!(history.bookmarks().len(), 1, "the bookmark stays");
+        assert!(history.search("a.example", 5).iter().any(|visit| visit.bookmark));
+        // Revisitée après le clic : plus à oublier côté compte.
+        for entry in &mut history.forgets {
+            entry.0 = 0;
+        }
+        history.record("https://a.example/", "A", true);
+        history.record("https://b.example/", "B", true);
+        assert!(history.forgets_batch(10).is_none(), "revisited pages leave the queue");
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_batch_of_forgotten_pages_carries_its_own_click() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch_dir("forget-batch");
+        let mut history = History::default();
+        history.forgets = vec![(100, "https://a.example/".into()), (200, "https://b.example/".into())];
+        let (urls, at) = history.forgets_batch(10).expect("queued");
+        assert_eq!((urls.len(), at), (1, 100), "a later click is announced on its own");
+        history.forgets_sent(&urls);
+        assert_eq!(history.forgets_batch(10).expect("queued").1, 200);
+        // Revisitée puis retirée à nouveau : la date du dernier clic l'emporte.
+        history.record("https://b.example/", "B", true);
+        history.forget(&["https://b.example/".to_string()]);
+        let (urls, at) = history.forgets_batch(10).expect("queued");
+        assert_eq!(urls.len(), 1);
+        assert!(at > 200);
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_received_mark_removes_an_older_visit_and_spares_a_newer_one() {
+        let mut history = History::default();
+        history.merge_remote("https://old.example/", "Old", 1, 100);
+        history.merge_remote("https://new.example/", "New", 1, 300);
+        history.take_pending(10);
+        assert!(history.apply_forgotten("https://old.example/", 200));
+        assert!(!history.apply_forgotten("https://new.example/", 200));
+        let urls: Vec<String> = history.timeline("").into_iter().map(|row| row.0).collect();
+        assert_eq!(urls, vec!["https://new.example/".to_string()]);
+        // La visite plus récente repart vers le compte, qui la reprendra.
+        assert_eq!(history.take_pending(10).len(), 1);
+        // (l'index de la page déplacée reste juste)
+        assert_eq!(history.search("new.example", 5).len(), 1);
+        assert!(!history.apply_forgotten("https://unknown.example/", 200));
+    }
+
+    #[test]
+    fn the_timeline_is_newest_first_and_filters_on_every_word() {
+        let mut history = History::default();
+        history.merge_remote("https://a.example/rust", "Learning Rust", 1, 100);
+        history.merge_remote("https://b.example/", "Cooking pasta", 1, 300);
+        history.merge_remote("https://c.example/", "Rust Cookbook", 1, 200);
+        history.set_bookmark("https://never.example/", "Never visited", true);
+        let all: Vec<u64> = history.timeline("").into_iter().map(|row| row.2).collect();
+        assert_eq!(all, vec![300, 200, 100], "never-visited bookmarks are left out");
+        assert_eq!(history.timeline("RUST cook").len(), 1);
+        assert_eq!(history.timeline("rust").len(), 2);
+        assert!(history.timeline("zzz").is_empty());
     }
 
     #[test]

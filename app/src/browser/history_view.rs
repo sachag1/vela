@@ -17,6 +17,8 @@ const RETRY: Duration = Duration::from_secs(5);
 const BATCH: usize = 500;
 const FIRST: usize = 5000;
 const PAGE: usize = 1000;
+/// Un service qui n'a pas encore la fonction des oublis : on ne redemande que rarement.
+const FORGET_MISSING: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
 pub(super) struct HistState {
@@ -36,6 +38,10 @@ pub(super) struct HistState {
     discard: bool,
     /// Le service refuse l'historique : dit une fois.
     refused: bool,
+    /// Un lot d'oublis est parti, sa réponse n'est pas revenue.
+    forgetting: bool,
+    /// Pas avant : le prochain essai d'envoi des oublis.
+    forget_at: Option<Instant>,
 }
 
 impl Browser {
@@ -81,6 +87,15 @@ impl Browser {
             let cursor = self.docs.state.as_ref().map(|state| state.history_cursor.clone()).unwrap_or_default();
             let overlap = !std::mem::take(&mut flow.more);
             self.live.live.pull_history(&cursor, overlap);
+        }
+        // Les pages retirées d'ici partent vers le compte, par lots. Sans
+        // réseau ou sans la fonction du service, la file reste sur le disque.
+        let flow = &mut self.docs.history;
+        if !flow.forgetting && flow.forget_at.is_none_or(|at| now >= at) && self.history.has_forgets() {
+            if let Some((urls, at)) = self.history.forgets_batch(BATCH) {
+                flow.forgetting = true;
+                self.live.live.forget_history(urls, at);
+            }
         }
         let flow = &mut self.docs.history;
         if !flow.pushing && flow.next_push.is_none_or(|at| now >= at) && self.history.has_pending() {
@@ -135,6 +150,14 @@ impl Browser {
                     let title = row["title"].as_str().unwrap_or_default();
                     let visits = row["visits"].as_u64().unwrap_or(1).min(u32::MAX as u64) as u32;
                     let last = row["last"].as_u64().unwrap_or(0);
+                    // Une marque d'oubli : la page disparaît d'ici si on ne l'a
+                    // pas visitée depuis (l'heure du service est ramenée à la nôtre).
+                    if let Some(forgotten) = row["forgotten_at"].as_str() {
+                        if let Some(seconds) = model::seconds(forgotten) {
+                            self.history.apply_forgotten(url, seconds.saturating_add_signed(-offset));
+                        }
+                        continue;
+                    }
                     self.history.merge_remote(url, title, visits, last);
                 }
                 if !cursor.is_empty() {
@@ -163,6 +186,20 @@ impl Browser {
                 } else if let Some(state) = self.docs.state.as_mut().filter(|state| !state.history_uploaded) {
                     state.history_uploaded = true;
                     state.save();
+                }
+            }
+            sync::Event::HistoryForgotten { urls, outcome } => {
+                let flow = &mut self.docs.history;
+                flow.forgetting = false;
+                match outcome {
+                    sync::ForgetOutcome::Done => {
+                        flow.forget_at = None;
+                        self.history.forgets_sent(&urls);
+                    }
+                    sync::ForgetOutcome::Retry => flow.forget_at = Some(Instant::now() + PUSH_EVERY),
+                    // (la fonction n'est pas encore sur le service : rien n'est dit,
+                    // la file attend sur le disque)
+                    sync::ForgetOutcome::Missing => flow.forget_at = Some(Instant::now() + FORGET_MISSING),
                 }
             }
             sync::Event::HistoryCleared(Some(at)) => {

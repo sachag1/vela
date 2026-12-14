@@ -425,6 +425,14 @@ impl Browser {
                     Vec::new(),
                 ));
                 rows.push(Self::setting(
+                    t("Historique", "History"),
+                    t("Les pages visitées, à chercher, à retirer ou à effacer.", "Visited pages, to search, remove or clear."),
+                    vec![self.pill("open-history", t("Ouvrir", "Open"), false, cx, |this, window, cx| {
+                        this.panel = None;
+                        this.toggle_history_panel(window, cx);
+                    })],
+                ));
+                rows.push(Self::setting(
                     t("Vos données", "Your data"),
                     t("Tout reste sur cet ordinateur, dans un seul dossier.", "Everything stays on this computer, in one folder."),
                     vec![self.pill("open-data", t("Ouvrir le dossier", "Open folder"), false, cx, |_, _, _| {
