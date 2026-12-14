@@ -6,6 +6,8 @@ members = [
     "spikes/wv2",
     "spikes/cef",
 ]
+# (une dépendance modifiée, pas un membre)
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.9.0"
@@ -38,3 +40,7 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# gpui 0.2.2, corrigé pour les écritures de droite à gauche (NOTICE.md).
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }

@@ -11,6 +11,16 @@ Vela is licensed under the GNU General Public License, version 3 (see
 Changes: a constructor, `set_text`, an inline-completion helper, a change
 event, key bindings for Windows, and Vela's colours.
 
+## gpui
+
+`vendor/gpui` is a modified copy of gpui 0.2.2 (<https://github.com/zed-industries/zed>,
+Zed Industries), licensed under the Apache License, Version 2.0 (a copy is in
+`vendor/gpui/LICENSE-APACHE`).
+Changes: right-to-left text (Hebrew, Arabic) is drawn in its reading direction on
+Windows, carets and clicks follow it, and so does the "…" of a cut line (`src/platform/windows/direct_write.rs`,
+`src/text_system/line_layout.rs`, `src/text_system/line_wrapper.rs`; the other `ShapedRun` constructors are adapted).
+The examples and integration tests are left out.
+
 ## liquid-glass-js
 
 The refraction in `crates/vela-shell/src/glass.rs` is a Rust port of the

@@ -499,6 +499,7 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(cursor);
+        let (from, to) = (line.x_for_index(selected_range.start), line.x_for_index(selected_range.end));
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -512,16 +513,11 @@ impl Element for TextElement {
             )
         } else {
             (
+                // (de droite à gauche, la fin est avant le début)
                 Some(fill(
                     Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected_range.end),
-                            bounds.bottom(),
-                        ),
+                        point(bounds.left() + from.min(to), bounds.top()),
+                        point(bounds.left() + from.max(to), bounds.bottom()),
                     ),
                     rgba(0xffffff33),
                 )),
