@@ -145,12 +145,13 @@ fn passage_address_is_exact() {
 #[test]
 fn private_pages_never_enter() {
     let excluded = vec!["exemple.fr".to_string()];
-    let yes = ["https://fr.wikipedia.org/wiki/Banque", "https://news.example.com/2026/login-pages-are-broken", "http://example.com/recette?id=3", "https://monexemple.fr/a", "https://example.com:8443/a", "https://8.8.8.8/a"];
+    let yes = ["https://fr.wikipedia.org/wiki/Banque", "https://news.example.com/2026/login-pages-are-broken", "http://example.com/recette?id=3", "https://monexemple.fr/a", "https://example.com:8443/a", "https://8.8.8.8/a", "https://blog.google.com/ideas", "https://example.com/search?q=a"];
     let no = [
         "https://exemple.fr/", "https://blog.exemple.fr/a", "http://localhost:3000/", "http://app.localhost/", "http://127.0.0.1:80/", "http://192.168.1.1/admin", "http://10.0.0.4/", "http://172.20.0.1/", "http://100.90.1.2/",
         "http://[::1]:8080/", "http://routeur/", "https://wiki.corp/", "https://nas.local/", "vela://settings", "file:///C:/a.html", "about:blank", "https://mabanque.bnpparibas/fr", "https://www.paypal.com/myaccount",
         "https://www.bankhapoalim.co.il/", "https://login.example.com/", "https://example.com/login", "https://example.com/fr/Connexion", "https://example.com/login.php?next=/", "https://shop.example/checkout/step-2", "https://shop.example/panier",
         "https://mail.google.com/mail/u/0/#inbox", "https://web.whatsapp.com/", "https://example.com/a?token=1", "https://user:pass@example.com/", "https://example.com/#/login",
+        "https://www.google.com/search?q=sauce+tahini", "https://www.google.co.il/search?q=a", "https://duckduckgo.com/?q=a", "https://www.bing.com/search?q=a", "https://search.brave.com/search?q=a",
     ];
     for url in yes {
         assert!(allowed(url, &excluded), "{url}");
@@ -261,6 +262,18 @@ fn oldest_pages_leave_first() {
 }
 
 /// Un faux modèle : chaque mot connu désigne un sujet, une dimension par sujet.
+/// Sans modèle : les mots seuls.
+struct NoEncoder;
+
+impl Encoder for NoEncoder {
+    fn ready(&self) -> bool {
+        false
+    }
+    fn embed(&self, _texts: &[String]) -> Option<Vec<Vec<f32>>> {
+        None
+    }
+}
+
 struct Subjects;
 
 impl Encoder for Subjects {
@@ -376,4 +389,33 @@ fn speed() {
     let start = Instant::now();
     index.forget(&[format!("{}/0", PAGES[0].0)]).unwrap();
     println!("oublier une page : {:?}", start.elapsed());
+}
+
+/// Le vrai modèle, pour régler `NEAR` : `VELA_DATA_DIR` doit contenir
+/// `brain/vela-brain-1.bin`. À la main, comme `speed`.
+#[test]
+#[ignore]
+fn calibrate() {
+    assert!(crate::brain::ready(), "modèle absent");
+    let questions = [
+        "apprendre à faire du pain", "how to sleep better", "réparer son vélo", "dessert avec des fruits", "plat israélien aux oeufs", "vacances au Portugal", "bees disappearing",
+        "droits du locataire", "space exploration", "מתכון לסלט", "טיול במדבר", "hausse des prix", "jardinage", "database indexes", "musique classique", "football", "assurance voiture", "recette avec du tahini",
+    ];
+    let mut owners = Vec::new();
+    let mut texts = Vec::new();
+    for (url, title, text) in &PAGES {
+        for part in super::index::parts(title, text) {
+            owners.push(*url);
+            texts.push(part.text);
+        }
+    }
+    let vectors = crate::brain::embed(&texts).unwrap();
+    for question in questions {
+        let asked = crate::brain::embed(&[super::words::gist(question)]).unwrap().remove(0);
+        let mut near: Vec<(f32, &str)> = vectors.iter().zip(&owners).map(|(part, url)| (part.iter().zip(&asked).map(|(a, b)| a * b).sum(), *url)).collect();
+        near.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut seen = std::collections::HashSet::new();
+        near.retain(|(_, url)| seen.insert(*url));
+        println!("{question} : {}", near.iter().take(5).map(|(score, url)| format!("{score:.2} {}", url.rsplit('/').next().unwrap())).collect::<Vec<_>>().join(", "));
+    }
 }

@@ -2427,7 +2427,7 @@ impl Browser {
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
-                "recall-on" | "recall-off" | "recall-wipe" | "recall-exclude" | "recall-info" => self.recall_dev(name, argument, cx),
+                "recall-on" | "recall-off" | "recall-wipe" | "recall-exclude" | "recall-pick" | "recall-info" => self.recall_dev(name, argument, cx),
                 "tab-rename" | "tab-rename-start" | "tab-rename-cancel" => self.tab_rename_dev(&format!("{name}:{argument}"), window, cx),
                 "folder-new" | "folder-name" | "folder-toggle" | "folder-dissolve" | "folder-close" | "folder-confirm" | "folder-leave" => {
                     self.folders_dev(&format!("{name}:{argument}"), window, cx)

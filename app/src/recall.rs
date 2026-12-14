@@ -47,15 +47,15 @@ pub trait Encoder: Send + Sync {
     fn embed(&self, texts: &[String]) -> Option<Vec<Vec<f32>>>;
 }
 
-/// Pas de modèle dans cette version.
-struct NoEncoder;
+/// Le modèle de Vela, s'il a été téléchargé (jamais demandé d'ici).
+struct Brain;
 
-impl Encoder for NoEncoder {
+impl Encoder for Brain {
     fn ready(&self) -> bool {
-        false
+        crate::brain::ready()
     }
-    fn embed(&self, _texts: &[String]) -> Option<Vec<Vec<f32>>> {
-        None
+    fn embed(&self, texts: &[String]) -> Option<Vec<Vec<f32>>> {
+        crate::brain::embed(texts)
     }
 }
 
@@ -121,7 +121,7 @@ static RECALL: OnceLock<Recall> = OnceLock::new();
 /// Met l'index en service : la fenêtre ordinaire seulement. Une fenêtre privée
 /// et les essais unitaires n'en ont pas : tout ce qui suit n'y fait rien.
 pub fn start() {
-    RECALL.get_or_init(|| Recall::new(crate::store::data_dir().join("recall.db"), Arc::new(NoEncoder)));
+    RECALL.get_or_init(|| Recall::new(crate::store::data_dir().join("recall.db"), Arc::new(Brain)));
 }
 
 pub fn put(page: Page) {
@@ -350,7 +350,7 @@ fn ponder(encoder: &dyn Encoder, inbox: &Receiver<Thought>, back: &Sender<Job>) 
                 if reply.is_closed() {
                     continue; // on a déjà tapé autre chose
                 }
-                let Some(question) = encoder.embed(std::slice::from_ref(&query)).and_then(|mut vectors| vectors.pop()) else { continue };
+                let Some(question) = encoder.embed(&[words::gist(&query)]).and_then(|mut vectors| vectors.pop()) else { continue };
                 Job::Meant { query, question, limit, loose, reply }
             }
             Thought::Page { page, print, parts } => {
@@ -418,7 +418,17 @@ pub fn allowed(url: &str, excluded: &[String]) -> bool {
     }
     let private = PRIVATE_SITES.iter().any(|site| under(host, site))
         || host.split('.').any(|label| PRIVATE_LABELS.contains(&label) || label.contains("bank") || label.contains("banque"));
-    !private && !private_path(url)
+    !private && !private_path(url) && !answers(host, url)
+}
+
+/// Une page de résultats d'un moteur de recherche : elle contient toujours les
+/// mots cherchés, et passerait devant les vraies pages.
+fn answers(host: &str, url: &str) -> bool {
+    const ENGINES: &[&str] = &["google", "bing", "duckduckgo", "qwant", "ecosia", "brave", "startpage", "yahoo", "yandex", "kagi", "baidu"];
+    let engine = host.rsplit('.').skip(1).take(2).any(|label| ENGINES.contains(&label));
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let path = rest.find(['/', '?']).map_or("", |at| &rest[at..]);
+    engine && (["/search", "/sorry", "/sp/search", "/do/", "/s?", "/images/search"].iter().any(|start| path.starts_with(start)) || path.starts_with("/?q=") || path.starts_with("?q="))
 }
 
 fn private_path(url: &str) -> bool {

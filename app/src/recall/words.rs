@@ -242,6 +242,19 @@ pub fn terms(query: &str) -> Vec<Term> {
         .collect()
 }
 
+/// Une question sans ses mots passe-partout, pour le modèle : il fait la
+/// moyenne des mots, et « à faire du » y noierait « pain ».
+pub fn gist(query: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    tokens(query, |word, place| {
+        if !COMMON.contains(&format!(" {word} ")) {
+            kept.push(&query[place]);
+        }
+        true
+    });
+    if kept.is_empty() { query.to_string() } else { kept.join(" ") }
+}
+
 /// La requête FTS5 : tous les mots, ou au moins `least` d'entre eux.
 pub fn expression(terms: &[Term], least: usize) -> String {
     let parts: Vec<String> = terms.iter().map(Term::expression).collect();

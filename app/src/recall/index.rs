@@ -19,11 +19,13 @@ use super::{vault, words};
 pub const TEXT_MAX: usize = 40_000;
 pub const BASE_MAX: u64 = 250 * 1024 * 1024;
 /// Passages par page pour la recherche par le sens.
-const PARTS: usize = 8;
+const PARTS: usize = 16;
 const PART: usize = 700;
-/// En dessous, deux textes n'ont pas assez à voir l'un avec l'autre. Se règle
-/// avec le modèle.
-pub const NEAR: f32 = 0.45;
+/// En dessous, deux textes n'ont pas assez à voir l'un avec l'autre ; et un
+/// passage bien moins proche que le meilleur n'est que du bruit. Réglé sur le
+/// modèle de Vela (essai `calibrate`).
+const NEAR: f32 = 0.34;
+const BESIDE: f32 = 0.75;
 
 #[derive(Clone, Debug)]
 pub struct Page {
@@ -291,7 +293,8 @@ impl Index {
                 *known = (score, *place);
             }
         }
-        let least = (NEAR * 127.0 * 127.0) as i32;
+        let top = best.values().map(|(score, _)| *score).max().unwrap_or(0);
+        let least = ((NEAR * 127.0 * 127.0) as i32).max((top as f32 * BESIDE) as i32);
         let mut near: Vec<(i64, (i32, u32))> = best.into_iter().filter(|(_, (score, _))| *score >= least).collect();
         near.sort_by_key(|(page, (score, _))| (std::cmp::Reverse(*score), *page));
         near.truncate(40);
@@ -432,7 +435,7 @@ fn squeeze(vector: &[f32]) -> Vec<i8> {
 }
 
 /// Découpe une page en passages, répartis sur toute sa longueur.
-fn parts(title: &str, text: &str) -> Vec<Part> {
+pub(super) fn parts(title: &str, text: &str) -> Vec<Part> {
     let mut all: Vec<Part> = Vec::new();
     let mut at = 0;
     for block in text.split_inclusive('\n') {
@@ -459,8 +462,7 @@ fn parts(title: &str, text: &str) -> Vec<Part> {
             chosen.contains(&(index - 1))
         });
     }
-    if let Some(first) = all.first_mut() {
-        first.text = format!("{title}\n{}", first.text);
-    }
+    // Le titre seul dit souvent le sujet mieux que tout un passage.
+    all.push(Part { place: 0, text: title.to_string() });
     all
 }

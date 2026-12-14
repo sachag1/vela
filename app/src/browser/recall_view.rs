@@ -113,19 +113,38 @@ fn number(value: u64) -> String {
     out
 }
 
-/// Pour la barre, une seule ligne : l'extrait commence peu avant le premier
-/// mot trouvé.
-fn short(hit: &Hit) -> String {
+/// Sur une seule ligne, l'extrait commence peu avant le premier mot trouvé.
+/// Rend aussi les mots trouvés, à leur nouvelle place.
+fn one_line(hit: &Hit) -> (String, Vec<std::ops::Range<usize>>) {
     let text = hit.excerpt.text.replace('\n', " ");
-    let Some(mark) = hit.excerpt.marks.first() else { return text };
-    let before = text.get(..mark.start).unwrap_or_default();
-    match before.char_indices().rev().nth(24) {
-        Some((at, _)) => {
-            let word = before[at..].find(' ').map_or(at, |space| at + space + 1);
-            format!("…{}", &text[word..])
-        }
-        None => text,
+    let marks = hit.excerpt.marks.clone();
+    let before = marks.first().and_then(|mark| text.get(..mark.start)).unwrap_or_default();
+    let Some((at, _)) = before.char_indices().rev().nth(24) else { return (text, marks) };
+    let word = before[at..].find(' ').map_or(at, |space| at + space + 1);
+    let moved = |place: usize| place - word + '…'.len_utf8();
+    (format!("…{}", &text[word..]), marks.into_iter().map(|mark| moved(mark.start)..moved(mark.end)).collect())
+}
+
+/// Coupe une ligne entre deux mots, à `room` caractères au plus.
+fn cut(line: String, room: usize) -> String {
+    match line.char_indices().nth(room) {
+        Some((end, _)) => format!("{}…", line[..line[..end].rfind(' ').unwrap_or(end)].trim_end_matches([' ', ',', '.', ';', ':'])),
+        None => line,
     }
+}
+
+/// Pour la barre : l'extrait prend la place que laisse le titre.
+fn short(hit: &Hit, title: &str) -> String {
+    let line = one_line(hit).0;
+    // (un début de page répète souvent son titre)
+    let line = line.strip_prefix(title).map(|rest| rest.trim_start_matches([' ', '·']).to_string()).filter(|rest| !rest.is_empty()).unwrap_or(line);
+    cut(line, 78usize.saturating_sub(title.chars().count() * 5 / 4).max(22))
+}
+
+/// De l'hébreu ou de l'arabe : gpui n'en renverse le sens que sur une ligne
+/// qui ne va pas à la suivante.
+fn right_to_left(text: &str) -> bool {
+    text.chars().any(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'))
 }
 
 impl Browser {
@@ -301,8 +320,17 @@ impl Browser {
                 .into_any_element(),
         };
         let relief = HighlightStyle { color: Some(rgb(th().text).into()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
-        let marks: Vec<_> = found.excerpt.marks.iter().map(|mark| (mark.clone(), relief)).collect();
-        let excerpt = StyledText::new(found.excerpt.text.replace('\n', " ")).with_highlights(marks);
+        let alone = right_to_left(&found.excerpt.text);
+        let (line, marks) = if alone {
+            let (line, mut marks) = one_line(found);
+            let line = cut(line, 96);
+            let kept = line.trim_end_matches('…').len();
+            marks.retain(|mark| mark.end <= kept);
+            (line, marks)
+        } else {
+            (found.excerpt.text.replace('\n', " "), found.excerpt.marks.clone())
+        };
+        let excerpt = StyledText::new(line).with_highlights(marks.into_iter().map(|mark| (mark, relief)).collect::<Vec<_>>());
         let (open_url, background_url, remove_url) = (found.url.clone(), found.url.clone(), found.url.clone());
         div()
             .h(px(height))
@@ -361,7 +389,7 @@ impl Browser {
                                             .child(host),
                                     ),
                             )
-                            .child(div().w_full().overflow_hidden().line_clamp(2).text_ellipsis().text_size(px(12.)).line_height(px(16.)).text_color(rgb(th().dim)).child(excerpt)),
+                            .child(div().w_full().overflow_hidden().map(|line| if alone { line.whitespace_nowrap() } else { line.line_clamp(2) }).text_ellipsis().text_size(px(12.)).line_height(px(16.)).text_color(rgb(th().dim)).child(excerpt)),
                     )
                     .child(
                         div()
@@ -438,10 +466,11 @@ impl Browser {
                 continue;
             }
             self.recall.aims.insert(hit.url.clone(), hit.target());
+            let title = if hit.title.trim().is_empty() { store::display_host(&hit.url).to_string() } else { hit.title.clone() };
             found.push(Row {
                 icon: command_bar::ICON_HISTORY,
-                title: if hit.title.trim().is_empty() { store::display_host(&hit.url).to_string() } else { hit.title.clone() },
-                detail: short(hit),
+                detail: short(hit, &title),
+                title,
                 hint: t("Dans vos pages", "In your pages").into(),
                 action: Action::Go(hit.url.clone()),
                 new_tab: false,
@@ -588,12 +617,19 @@ impl Browser {
     }
 
     /// Essais : `recall-off`, `recall-on`, `recall-wipe`, `recall-exclude:site`,
+    /// `recall-pick` (choisit le premier résultat de contenu de la barre),
     /// `recall-info`.
     pub(super) fn recall_dev(&mut self, name: &str, argument: &str, cx: &mut Context<Self>) {
         match name {
             "recall-on" | "recall-off" => {
                 self.settings.recall = name == "recall-on";
                 self.settings.save();
+            }
+            "recall-pick" => {
+                let aims = &self.recall.aims;
+                if let Some(bar) = &mut self.bar {
+                    bar.selected = bar.rows.iter().position(|row| matches!(&row.action, Action::Go(url) if aims.contains_key(url))).unwrap_or(bar.selected);
+                }
             }
             "recall-wipe" if argument == "ask" => self.recall.confirm = true,
             "recall-wipe" => self.recall_wipe(),
@@ -624,10 +660,13 @@ mod tests {
         let text = "Une très longue introduction sans intérêt qui précède enfin le tahini dans la sauce".to_string();
         let at = text.find("tahini").unwrap();
         let mut hit = Hit { excerpt: recall::Excerpt { text, marks: vec![at..at + 6], anchor: String::new() }, url: String::new(), title: String::new(), at: 0 };
-        let line = short(&hit);
+        let (line, marks) = one_line(&hit);
         assert!(line.starts_with('…') && line.contains("tahini dans la sauce") && line.chars().count() < 55, "{line}");
+        assert_eq!(&line[marks[0].clone()], "tahini");
+        let tight = short(&hit, "Un titre de page plutôt long, comme souvent");
+        assert!(tight.chars().count() <= 26 && tight.ends_with('…'), "{tight}");
         hit.excerpt.text = "L'eau, été\ncomme hiver".into();
         hit.excerpt.marks = vec![2..5];
-        assert_eq!(short(&hit), "L'eau, été comme hiver");
+        assert_eq!(short(&hit, "Saisons"), "L'eau, été comme hiver");
     }
 }
