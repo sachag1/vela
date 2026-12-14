@@ -89,7 +89,10 @@ dossier `locales` de `.cef\<version>\cef_windows_x86_64`.
 ## Variables pour les essais
 
 Les variables `VELA_DEBUG_PORT`, `VELA_DEV_ACTIONS`, `VELA_FAKE_VERSION`,
-`VELA_UPDATE_REPO`, `VELA_EXTENSIONS_DIR` et `VELA_DOWNLOAD_DIR` n'existent que dans un programme
+`VELA_UPDATE_REPO`, `VELA_EXTENSIONS_DIR`, `VELA_DOWNLOAD_DIR`, `VELA_DEV_FEED`,
+`VELA_MOTION_SLOW`, `VELA_MOTION_OFF`, `VELA_CAPTURE_DIR`, `VELA_CLIPBOARD_FILE`,
+`VELA_UPDATE_EVERY`, `VELA_BRAIN_URL`, `VELA_RECALL_LOCAL` et `VELA_TOUR_ALL`
+n'existent que dans un programme
 compilé avec `cargo build --release -p vela --features dev-tools` (c'est ce
 que demandent les outils de `bench/`). Une version publiée les ignore.
 
@@ -98,6 +101,15 @@ que demandent les outils de `bench/`). Une version publiée les ignore.
 | `VELA_DEV_BACKGROUND=1` | La fenêtre s'ouvre hors de l'écran, sans prendre le focus. **À mettre pour tout essai automatique** : sans elle, chaque lancement passe devant ce que fait l'utilisateur. |
 | `VELA_DATA_DIR` | Dossier de données (session, historique, profil). Sinon `%LOCALAPPDATA%\Vela`. **À mettre pour tout essai**, sur une copie. |
 | `VELA_DEV_ACTIONS` | Actions jouées au démarrage, pour les essais : `peek;bar;type:you;enter;select:1;space:1;dock;close`. |
+| `VELA_DEV_FEED` | Fichier lu en continu : chaque ligne ajoutée est une action, jouée pendant que Vela tourne. |
+| `VELA_MOTION_SLOW=8` | Ralentit les animations d'autant, pour les regarder image par image. |
+| `VELA_MOTION_OFF=1` | Comme si Windows demandait de réduire les animations. |
+| `VELA_CAPTURE_DIR` | Dossier des captures de page, à la place de `Images\Vela`. |
+| `VELA_CLIPBOARD_FILE` | Fichier qui reçoit ce qu'une capture aurait mis dans le presse-papiers. **À mettre pour tout essai de capture.** |
+| `VELA_UPDATE_EVERY` | Délai entre deux recherches de mise à jour, en secondes. |
+| `VELA_BRAIN_URL` | Autre adresse pour le modèle qui range les onglets. |
+| `VELA_RECALL_LOCAL=1` | Laisse l'index de recherche lire les pages servies par ce PC, qu'il ignore sinon. |
+| `VELA_TOUR_ALL=1` | Montre toutes les étapes du tour de bienvenue. |
 | `VELA_PROFILE_DIR` | Dossier du profil WebView2 seul. |
 | `VELA_DEBUG_PORT` | Ouvre le protocole DevTools sur ce port. Essais seulement : tout programme local pourrait alors piloter le navigateur. |
 | `VELA_EAGER=1` | Charge tous les onglets au démarrage. |
@@ -396,3 +408,112 @@ ouvertures, photographie, page seule), `app/src/click.js` (script injecté),
   `download-resume`, `download-cancel`, `download-retry`, `download-remove`
   (le plus récent à chaque fois). Servir des fichiers depuis un petit serveur
   local, dont un lent pour voir l'avancée.
+
+## Rangement des onglets par sujet (1.0)
+
+- `app/src/brain.rs` : le modèle (potion-multilingual-128M de Minish, licence
+  MIT, réduit à 4 bits par valeur, 72 Mo). Il n'est pas dans le programme : il
+  se télécharge une fois, sur accord, dans `brain\`, et son empreinte SHA-256
+  est vérifiée avant tout usage. Il tourne sur le processeur ; rien n'est
+  envoyé. La mémoire est rendue après une minute et demie de repos.
+- `app/src/brain/tidy.rs` : le choix des groupes et de leurs noms, sans
+  interface. Un groupe réunit au moins deux onglets et porte un nom sûr ; un
+  onglet qui ne va nulle part reste seul, il n'y a pas de fourre-tout.
+- `app/src/browser/tidy.rs` : le bouton, la proposition, le mode automatique,
+  l'annulation. Les groupes sont des dossiers ordinaires ; ceux que le
+  rangement a faits sont notés dans `tidy.json`. Un dossier renommé à la main
+  ou un onglet sorti à la main n'est plus jamais touché.
+- Mine : les seuils ont été réglés sur un jeu d'onglets (score 0,97) ; sur un
+  jeu jamais vu, le score tombait à 0,68. Toujours mesurer sur des onglets
+  qui n'ont pas servi au réglage, et ne pas promettre un tri exact.
+- Essais : copier le modèle dans `<VELA_DATA_DIR>\brain\`, puis `tidy`,
+  `tidy-yes`, `tidy-no`, `tidy-undo`, `tidy-mode:<n>`.
+
+## Vue d'ensemble (1.0)
+
+- `app/src/browser/overview.rs` : la page recule et les onglets de l'espace
+  apparaissent autour d'elle, par groupes. `app/src/browser/thumbs.rs` : les
+  miniatures, compressées, 16 Mo au plus en mémoire.
+- Les miniatures sont des photographies rafraîchies, pas des pages en direct.
+  Un onglet en veille n'est pas réveillé pour être photographié.
+- Mine : la page est une fenêtre native, que gpui ne sait pas déplacer. Sa
+  photographie est peinte par-dessus avant que le cadre ne soit caché, et
+  s'efface après son retour ; sans cet ordre, une image vide passe.
+- Essais : `overview`, `overview-type:`, `overview-key:`, `overview-space:`,
+  `overview-open:`, `overview-close:`, `overview-scroll:`.
+
+## Vidéo flottante (1.0)
+
+- `app/src/pip.rs` (un fil à part, une demande après l'autre), `pip.js` (choisit
+  la vidéo dans la page), `app/src/browser/pip_view.rs` (le lien avec les
+  onglets). La petite fenêtre est celle du moteur.
+- Une vidéo muette partie toute seule ne flotte jamais.
+- Mine : la petite fenêtre est une fenêtre de premier niveau, que le moteur
+  place lui-même sur l'écran. `VELA_DEV_BACKGROUND` ne la retient pas : tout
+  essai doit tourner sur un bureau Windows invisible (`CreateDesktopW`).
+- Essai : `float`.
+
+## Captures de page (1.0)
+
+- `app/src/capture.rs` (bloque : hors du fil de l'interface), `capture.js`,
+  `app/src/browser/capture_view.rs`. L'image vient du moteur, par tranches
+  recollées, puis va dans le presse-papiers et dans `Images\Vela`.
+- Au-delà de 100 millions de pixels, la capture s'arrête là et le dit. Une
+  page qui défile dans un cadre intérieur ne donne que sa partie visible.
+- Essais : `VELA_CAPTURE_DIR` et `VELA_CLIPBOARD_FILE`, puis `capture`,
+  `capture-full`, `capture-visible`, `capture-zone`, `capture-copy`,
+  `capture-save`, `capture-close`.
+
+## Retouches d'un site (1.0)
+
+- « Tweaks » en anglais, `Ctrl+Maj+B`. `app/src/tweaks.rs` : le format et les
+  contrôles, gardés par domaine dans `tweaks.json` ; `app/src/engine/tweaks.rs`
+  pose `tweaks.js` dans un monde isolé de la page ;
+  `app/src/browser/tweaks_panel.rs` : le panneau.
+- La feuille de style est en place avant la première image. Une fenêtre privée
+  lit les retouches et n'en écrit aucune.
+- Mine : un élément sans nom ni contenu stable est désigné par sa position ;
+  la retouche peut tomber à côté quand le site change.
+- Essais : `tweaks`, `tweaks-pick`, `tweaks-hide:<sélecteur>`, `tweaks-undo`,
+  `tweaks-off`, `tweaks-on`, `tweaks-clear`, `tweaks-close`.
+
+## Recherche dans les pages lues (1.0)
+
+- `app/src/recall.rs` (un seul fil tient la base), `recall/index.rs` (SQLite et
+  FTS5), `recall/vault.rs` (chaque page de la base chiffrée en AES-256-XTS, clé
+  dans `recall.key`, scellée par Windows pour la session), `recall/words.rs`
+  (les mots, dans toutes les écritures), `app/src/browser/recall_view.rs`.
+- Active par défaut, se coupe ou exclut un site dans les réglages. Une page
+  n'entre qu'après quelques secondes de lecture. Jamais de fenêtre privée, de
+  page de connexion, ni des sites sensibles connus (liste forcément incomplète).
+- Ce que l'historique oublie est oublié ici aussi, et vraiment retiré du
+  fichier (`secure_delete`, pas de journal WAL).
+- Quand le modèle du rangement est là, la recherche s'en sert aussi pour le
+  sens ; l'ordre des résultats reste approximatif.
+- Essais : `VELA_RECALL_LOCAL=1` pour des pages locales, puis `recall-on`,
+  `recall-off`, `recall-wipe`, `recall-exclude:<site>`, `recall-info`,
+  `history-search:<texte>`.
+
+## Arrivée d'Arc et règles de liens (1.0)
+
+- `app/src/import_arc.rs` lit `StorableSidebar.json` ou l'export `.md` d'Arc.
+  Aucun des deux n'a de description officielle : ce qui ne se comprend pas est
+  compté comme laissé de côté, jamais une erreur. Un deuxième import ne double
+  rien. `app/src/browser/arc_import.rs` : l'interface.
+- `app/src/link_rules.rs` et `app/src/browser/rules_view.rs` : « les liens de
+  ce site s'ouvrent dans cet espace ». La première règle qui correspond
+  l'emporte ; naviguer dans un onglet déjà ouvert n'en applique aucune.
+- Pas encore vérifié sur un vrai fichier d'Arc, seulement sur des fichiers
+  fabriqués d'après les projets publics qui les lisent.
+- Essais : `import-file:`, `link:<adresse>`, `rule-to:`, `rule-remove:`,
+  `settings:links`.
+
+## Tour de bienvenue (1.0)
+
+- `app/src/tour.rs` : les étapes et la règle de lancement (`tour.json`) ;
+  `app/src/browser/tour_view.rs` et `tour_art.rs` : la carte et ses dessins.
+- Il démarre seul au tout premier lancement, jamais sur un profil qui existait
+  déjà : la fenêtre des nouveautés le propose. Il se relance depuis Réglages >
+  À propos.
+- Essais : `tour`, `tour:step:<étape>`, `tour:next`, `tour:back`, `tour:skip`,
+  `tour:done`, `tour:all`.

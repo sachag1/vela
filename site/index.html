@@ -116,6 +116,72 @@
           </figcaption>
         </figure>
 
+        <!-- Vela 1.0. Images refaites par out/v10/site/shots.py -->
+        <div class="tidy" data-reveal>
+          <div class="tidy__text">
+            <p class="eyebrow">New in 1.0</p>
+            <h3>One click, and the tabs sort themselves.</h3>
+            <p>Vela reads the subject of each tab and puts the ones that belong together in a folder. Undo puts everything back. The sorting runs on your computer and sends nothing online.</p>
+          </div>
+          <video class="bar__shot--wide bar__clip tidy__film" width="1280" height="808" muted loop playsinline preload="none"
+                 poster="img/tidy.webp" data-src="img/tidy.mp4"
+                 aria-label="Twelve mixed tabs in the sidebar move into four coloured folders named Lisbon trip, Web development, Space Telescope and Cookbook. One tab stays on its own."></video>
+        </div>
+
+        <div class="bar" data-reveal>
+          <div class="bar__text">
+            <h3>Every tab, at a glance.</h3>
+            <p><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> lays your tabs out as pictures, folder by folder. Type a few letters to find one, drag it somewhere else, or close it there.</p>
+          </div>
+          <img class="bar__shot bar__shot--wide" src="img/overview.webp" width="1600" height="1010" loading="lazy" decoding="async"
+               alt="The overview of a space: thirteen tabs shown as small pictures of their pages, grouped by folder.">
+        </div>
+
+        <div class="pair">
+          <figure class="pair__item" data-reveal>
+            <img src="img/float.webp" width="1280" height="808" loading="lazy" decoding="async"
+                 alt="A Wikipedia article about the Hubble Space Telescope, with the film Big Buck Bunny playing in a small window in the corner.">
+            <figcaption>
+              <h3>The video comes along.</h3>
+              <p>Change tabs while a video plays and it moves to a small window above the rest. Go back to its tab and it returns to its place. You can turn this off.</p>
+            </figcaption>
+          </figure>
+          <figure class="pair__item pair__item--low" data-reveal>
+            <img src="img/search.webp" width="840" height="440" loading="lazy" decoding="async"
+                 alt="The history panel. The words orbit around the earth find three pages, each with the sentence that matches.">
+            <figcaption>
+              <h3>Find a page by what it said.</h3>
+              <p>Forgot the title? Type what you remember of the text, in the history or the command bar. The index is encrypted and stays on your computer. Private windows and the banking, mail and health sites Vela knows are left out.</p>
+            </figcaption>
+          </figure>
+        </div>
+
+        <div class="pair pair--page">
+          <figure class="pair__item page-strip" data-reveal>
+            <img src="img/capture.webp" width="720" height="2778" loading="lazy" decoding="async"
+                 alt="A whole Wikipedia article captured as one tall image.">
+            <figcaption>
+              <h3>The whole page, in one image.</h3>
+              <p><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>S</kbd> captures what you see, an area, or the page from top to bottom. It is copied and saved in your Pictures.</p>
+            </figcaption>
+          </figure>
+          <div class="pair__item pair__item--low">
+            <figure data-reveal>
+              <img src="img/hide.webp" width="1280" height="808" loading="lazy" decoding="async"
+                   alt="The Tweaks panel open on a Wikipedia article. The table of contents is outlined in blue, ready to be hidden.">
+              <figcaption>
+                <h3>Hide what bothers you.</h3>
+                <p><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>B</kbd>, then click a banner, a column, a button. It stays hidden on that site, and one click brings it back.</p>
+              </figcaption>
+            </figure>
+            <dl class="also" data-reveal>
+              <div><dt>Coming from Arc</dt><dd>Your spaces, folders and tabs come with you.</dd></div>
+              <div><dt>Link rules</dt><dd>A site can always open in the space you choose.</dd></div>
+              <div><dt>First time</dt><dd>A tour of about a minute, which you can skip or start again from Settings.</dd></div>
+            </dl>
+          </div>
+        </div>
+
         <div class="bar" data-reveal>
           <div class="bar__text">
             <h3>One bar for everything.</h3>
@@ -183,7 +249,7 @@
         <div class="log">
           <article data-reveal>
             <h3>Bring your browser with you.</h3>
-            <p>History and bookmarks, with their folders, from Chrome, Edge, Brave and Vivaldi. Tabs too from Firefox. Spaces, Essentials and pinned tabs from Zen. Passwords are never read.</p>
+            <p>History and bookmarks, with their folders, from Chrome, Edge, Brave and Vivaldi. Tabs too from Firefox. Spaces, Essentials and pinned tabs from Zen. Spaces, folders, tabs and history from Arc. Passwords are never read.</p>
           </article>
           <article data-reveal>
             <h3>An account, only if you want one.</h3>
@@ -260,6 +326,7 @@
           </div>
           <div data-reveal>
             <dt>Weight</dt>
+            <!-- TODO-POIDS : reprendre le poids de l'exécutable et du zip de la 1.0 -->
             <dd>One 18 MB executable. A download of about 7 MB.</dd>
           </div>
           <div data-reveal>
@@ -282,6 +349,10 @@
           <h2 id="limits-title">What it does not do yet.</h2>
         </header>
         <ul class="limits__list">
+          <li data-reveal>Sorting tabs is approximate. Common subjects work well; a rare one may land in a broad folder, or be left where it was.</li>
+          <li data-reveal>Sorting by subject needs a 72 MB language model, downloaded once, the first time, if you agree. You can delete it in Settings.</li>
+          <li data-reveal>The text of the pages you read is indexed on your computer by default. You can turn it off or exclude a site. The search is approximate too: the best match is not always first, and meaning is only guessed at when the model is there.</li>
+          <li data-reveal>The Arc import follows Arc's file format, but has only been tried on test files so far. Arc is left untouched.</li>
           <li data-reveal>Bookmark folders sync. Folders of ordinary tabs and tab names stay on the computer where you made them.</li>
           <li data-reveal>No extension toolbar: an extension's window opens in a tab, and only recent (Manifest V3) extensions load.</li>
           <li data-reveal>Saved passwords cannot be listed or imported, a limit of WebView2.</li>
@@ -324,7 +395,7 @@
         <a href="https://github.com/sachag1/vela/blob/main/CODE_SIGNING.md">Code signing policy</a>
       </nav>
     </div>
-    <p class="foot__small">No cookies and no trackers on this site. The ship is a scanned model from Poly Haven (CC0). The screenshots show Wikipedia (CC BY-SA 4.0). Vela is not affiliated with Orbit, Zen, Arc or Microsoft. Details in <a href="legal">Legal and privacy</a>. Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a>.</p>
+    <p class="foot__small">No cookies and no trackers on this site. The ship is a scanned model from Poly Haven (CC0). The screenshots show Wikipedia, Wikivoyage and Wikibooks (CC BY-SA 4.0), MDN, NASA and the film Big Buck Bunny (CC BY, Blender Foundation). Vela is not affiliated with Orbit, Zen, Arc or Microsoft. Details in <a href="legal">Legal and privacy</a>. Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a>.</p>
   </footer>
 
   <script src="js/main.js" defer></script>

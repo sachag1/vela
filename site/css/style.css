@@ -342,6 +342,25 @@ section[id] { scroll-margin-top: 4.5rem; }
 .pair__item figcaption { margin-top: clamp(1.4rem, 3vh, 2.2rem); max-width: 27rem; }
 .pair__item h3 { margin-bottom: 0.75rem; }
 
+/* Vela 1.0 : le rangement en grand, puis la page capturée en hauteur. */
+.tidy { margin-top: clamp(7rem, 20vh, 13rem); }
+.tidy__text { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: clamp(2rem, 5vw, 6rem); align-items: end; margin-bottom: clamp(2.5rem, 6vh, 4rem); }
+.tidy__text .eyebrow { grid-column: 1 / -1; }
+.tidy__text h3 { font-size: clamp(1.9rem, 3.4vw, 3rem); line-height: 1.08; letter-spacing: -0.025em; max-width: 15ch; }
+.tidy__film {
+  width: 100%; max-width: 80rem; height: auto; margin-inline: auto;
+  box-shadow: 0 0 0 1px var(--hair-strong), 0 50px 110px -34px oklch(0.06 0.03 262 / 0.95), 0 0 90px -30px oklch(0.6 0.08 250 / 0.3);
+}
+.pair--page { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); }
+.page-strip img {
+  aspect-ratio: 1 / 2.1; object-fit: cover; object-position: top; border-radius: 0.6rem 0.6rem 0 0; box-shadow: none;
+  -webkit-mask-image: linear-gradient(to bottom, oklch(0 0 0) 62%, transparent); mask-image: linear-gradient(to bottom, oklch(0 0 0) 62%, transparent);
+}
+.also { margin: clamp(3rem, 8vh, 5rem) 0 0; }
+.also > div { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); gap: 1.5rem; padding: 1rem 0; border-top: 1px solid var(--hair); }
+.also dt { color: var(--moon-100); font-weight: 500; }
+.also dd { margin: 0; }
+
 .log {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: clamp(2rem, 4vw, 4.5rem); margin-top: clamp(6rem, 18vh, 12rem);
@@ -440,6 +459,8 @@ section[id] { scroll-margin-top: 4.5rem; }
   .browser > .wrap > .head .lead { grid-column: 1; grid-row: auto; margin-top: 1.5rem; }
   .bar, .pair, .hood__grid, .limits__grid { grid-template-columns: minmax(0, 1fr); }
   .bar__shot { justify-self: start; }
+  .tidy__text { grid-template-columns: minmax(0, 1fr); row-gap: 1rem; }
+  .page-strip img { aspect-ratio: 1 / 1.35; }
   .pair__item--low { margin-top: 0; }
   .log { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
   .head--side { position: static; }
@@ -461,6 +482,9 @@ section[id] { scroll-margin-top: 4.5rem; }
   .arrival__line { font-size: var(--text-base); line-height: 1.5; max-width: 21.5rem; }
   .arrival__actions { flex-direction: column; align-items: flex-start; gap: 0.1rem; margin-top: 1rem; }
   .arrival__note { margin-top: 0.35rem; }
+  /* La barre latérale reste lisible : on garde la gauche de la fenêtre. */
+  .tidy__film { aspect-ratio: 4 / 5; object-fit: cover; object-position: left top; }
+  .also > div { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
   .spec > div { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
   .departure { min-height: 0; display: grid; }
   .film--departure { position: relative; aspect-ratio: 3 / 4; order: 2; margin-top: -3rem; -webkit-mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 30%); mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 30%); }
