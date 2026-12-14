@@ -620,7 +620,9 @@ fn summary(knobs: &Knobs, cluster: &[usize], seen: &[Seen], center: &[f32], lexi
             continue;
         }
         let share = written as f32 / size;
-        let score = near + 0.6 * share + 0.3 * spoken;
+        // Un nom de forum collé (« SeveranceAppleTVPlus ») ne passe qu'à défaut d'un vrai mot.
+        let glued = word.key.len() > 8 && word.written.chars().zip(word.written.chars().skip(1)).any(|(a, b)| a.is_lowercase() && b.is_uppercase());
+        let score = near + 0.6 * share + 0.3 * spoken - if glued { 0.5 } else { 0.0 };
         if best.as_ref().is_none_or(|known| score > known.0) {
             best = Some((score, word, share >= 0.6));
         }
