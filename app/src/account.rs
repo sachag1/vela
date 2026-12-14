@@ -153,7 +153,7 @@ pub(crate) fn random(count: usize) -> Vec<u8> {
 
 /// Chiffre (ou déchiffre) pour le compte Windows courant : le fichier n'est
 /// lisible que dans cette session Windows, sur cet ordinateur.
-fn protect(data: &[u8], seal: bool) -> Option<Vec<u8>> {
+pub(crate) fn protect(data: &[u8], seal: bool) -> Option<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: data.len() as u32,
         pbData: data.as_ptr() as *mut u8,

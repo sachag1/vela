@@ -231,6 +231,10 @@ pub struct Settings {
     pub last_version: Option<String>,
     /// Les sites qui s'ouvrent toujours dans le même espace.
     pub link_rules: Vec<crate::link_rules::LinkRule>,
+    /// Retrouver une page par son texte : l'index local (`recall`), et les
+    /// sites qu'il ne lit jamais. Propre à cet ordinateur.
+    pub recall: bool,
+    pub recall_excluded: Vec<String>,
     /// Fenêtre privée : les réglages n'y sont jamais écrits.
     #[serde(skip)]
     pub private: bool,
@@ -253,6 +257,8 @@ impl Default for Settings {
             float_video: true,
             last_version: None,
             link_rules: Vec::new(),
+            recall: true,
+            recall_excluded: Vec::new(),
             private: false,
         }
     }

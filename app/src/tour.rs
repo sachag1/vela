@@ -120,7 +120,7 @@ pub static GEMS: [Feature; 4] = [
         keys: &["Ctrl", "Maj", "A"],
     },
     Feature {
-        link: Link::Missing,
+        link: Link::Ready,
         art: Art::PageSearch,
         name: ("Recherche dans les pages lues", "Search inside pages you read"),
         text: (

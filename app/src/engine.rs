@@ -184,6 +184,8 @@ pub enum Cmd {
     /// Ouvre (ou ferme) le mode lecture de la page ; `probe` : noter ce que la
     /// copie propre contient (essais).
     Reader { id: TabId, dark: bool, french: bool, probe: bool },
+    /// Le texte affiché, pour l'index local (réponse : `Event::PageText`).
+    PageText { id: TabId },
     /// Relit les autorisations de sites qui ne sont pas « demander ».
     ListPermissions,
     /// Règle une autorisation (`None` : la remettre à « demander »), puis relit la liste.
@@ -249,6 +251,8 @@ pub enum Event {
     Visible { id: TabId },
     Title { id: TabId, title: String },
     Url { id: TabId, url: String },
+    /// Le texte de la page, en JSON (`null` : page à ne pas garder).
+    PageText { id: TabId, json: String },
     Loading { id: TabId, loading: bool },
     History { id: TabId, back: bool, forward: bool },
     Favicon { id: TabId, png: Vec<u8> },
@@ -1033,6 +1037,15 @@ impl State {
                     if probe {
                         mark(&format!("lecture : {result}"));
                     }
+                    Ok(())
+                }));
+                let _ = tab.webview.ExecuteScript(&HSTRING::from(script), &handler);
+            }),
+            Cmd::PageText { id } => self.with(id, |tab| unsafe {
+                let script = format!("window.__velaReaderOptions={{extract:true}};{READER_SCRIPT}");
+                let state = self.clone();
+                let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_, json| {
+                    state.emit(Event::PageText { id, json });
                     Ok(())
                 }));
                 let _ = tab.webview.ExecuteScript(&HSTRING::from(script), &handler);

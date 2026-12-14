@@ -417,6 +417,7 @@ impl Browser {
                     ),
                 ];
                 rows.extend(self.clear_rows(cx));
+                rows.extend(self.recall_rows(cx));
                 rows
             }
             Section::Data => {

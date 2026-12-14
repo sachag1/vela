@@ -9,7 +9,7 @@
     const options = window.__velaReaderOptions || {};
     delete window.__velaReaderOptions;
     if (window !== window.top) return;
-    if (window.__velaReader) {
+    if (window.__velaReader && options.extract !== true) {
       window.__velaReader.close();
       return;
     }
@@ -59,6 +59,65 @@
     // ---------- 2. la copie propre ----------
     const KEEP = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'EM', 'STRONG', 'B', 'I', 'A', 'IMG', 'FIGURE', 'FIGCAPTION', 'BR', 'HR', 'SUB', 'SUP', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH']);
     const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'FORM', 'INPUT', 'BUTTON', 'SELECT', 'TEXTAREA', 'NAV', 'ASIDE', 'FOOTER', 'SVG', 'CANVAS', 'NOSCRIPT', 'TEMPLATE', 'OBJECT', 'EMBED', 'VIDEO', 'AUDIO', 'LINK', 'META', 'DIALOG', 'MATH']);
+
+    // ---------- le texte seul, pour « Dans vos pages » ----------
+    // Rien n'est ajouté ni changé dans la page : on lit ce qui est affiché, et
+    // jamais ce qui est saisi. Une page de connexion ou de paiement rend null.
+    if (options.extract === true) {
+      const seen = (element) => (element.checkVisibility ? element.checkVisibility({ visibilityProperty: true }) : element.offsetParent !== null);
+      for (const field of document.querySelectorAll('input[type=password],[autocomplete^=cc-],[autocomplete*=" cc-"],[autocomplete=one-time-code]')) {
+        if (seen(field)) return null;
+      }
+      for (const frame of document.querySelectorAll('iframe[src]')) {
+        if (/^https:\/\/([^/]*\.)?(js\.stripe\.com\/v3\/(elements|embedded-checkout)|checkout\.|payments?\.|adyen\.com|braintreegateway\.com)/i.test(frame.src) && seen(frame)) return null;
+      }
+      const article = best && (best.closest('article,[itemprop=articleBody],main') || best);
+      const from = article || document.querySelector('main,[role=main]') || document.body;
+      if (!from) return null;
+      const total = (from.textContent || '').length || 1;
+      const deadline = performance.now() + 40;
+      const FIELDS = '[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only],[role=textbox],[role=searchbox],[role=combobox]';
+      const blocks = [];
+      let line = '';
+      let size = 0;
+      let nodes = 0;
+      const flush = () => {
+        const text = line.replace(/\s+/g, ' ').trim();
+        line = '';
+        if (!text) return;
+        blocks.push(text);
+        size += text.length + 1;
+      };
+      const full = () => size + line.length > 60000 || nodes > 20000 || performance.now() > deadline;
+      const walk = (parent, depth) => {
+        for (let child = parent.firstChild; child && !full(); child = child.nextSibling) {
+          nodes++;
+          if (child.nodeType === 3) {
+            line += child.nodeValue.slice(0, 60000);
+            continue;
+          }
+          if (child.nodeType !== 1 || depth > 60) continue;
+          const tag = child.tagName.toUpperCase();
+          if (tag === 'BR') {
+            line += ' ';
+            continue;
+          }
+          if (DROP.has(tag) || child.matches(SKIPPED) || child.matches(FIELDS)) continue;
+          // (un bloc nommé « sidebar » ou « share », sauf s'il tient toute la page)
+          if (named(child) && !KEEP.has(tag) && (child.textContent || '').length < total * 0.4) continue;
+          const display = getComputedStyle(child).display;
+          if (display === 'none' || !seen(child) && display !== 'contents') continue;
+          const inline = display.startsWith('inline') || display === 'contents';
+          if (!inline) flush();
+          walk(child, depth + 1);
+          if (!inline) flush();
+        }
+      };
+      walk(from, 0);
+      flush();
+      return { url: location.href, title: (document.title || '').slice(0, 500), text: blocks.join('\n').slice(0, 60000) };
+    }
+
     let budget = 6000; // nombre de nœuds, pour borner une page démesurée
     let characters = 400000;
     const web = (value) => {

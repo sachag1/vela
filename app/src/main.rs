@@ -7,6 +7,7 @@
 
 mod account;
 mod blocker;
+mod brain;
 mod browser;
 mod capture;
 mod command_bar;
@@ -23,6 +24,7 @@ mod link_rules;
 mod markdown;
 mod pip;
 mod private;
+mod recall;
 mod settings;
 mod store;
 mod sync;

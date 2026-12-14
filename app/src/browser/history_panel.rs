@@ -31,6 +31,17 @@ const ROW: f32 = 36.0;
 pub(super) enum Row {
     Day(String),
     Page { url: String, title: String, time: String },
+    /// Une page trouvée par son texte (`recall`) prend deux lignes : la
+    /// première la dessine en entier, la seconde lui laisse la place.
+    Passage(usize),
+    PassageRest(usize),
+}
+
+impl Row {
+    /// Se choisit-elle au clavier ?
+    fn selectable(&self) -> bool {
+        matches!(self, Row::Page { .. } | Row::Passage(_))
+    }
 }
 
 /// Où en est le menu « Effacer… » qui se déplie dans le panneau.
@@ -50,8 +61,9 @@ pub(super) struct HistoryPanel {
     /// Combien de pages dans la liste, et combien dans tout l'historique.
     shown: usize,
     total: usize,
-    /// Ce pour quoi la liste a été calculée : (historique, recherche).
-    stamp: Option<(u64, String)>,
+    /// Ce pour quoi la liste a été calculée : (historique, recherche, réponse
+    /// de l'index du texte).
+    stamp: Option<(u64, String, u64)>,
     /// La ligne choisie au clavier (toujours une page).
     selected: Option<usize>,
     scroll: UniformListScrollHandle,
@@ -63,7 +75,7 @@ pub(super) struct HistoryPanel {
 
 impl HistoryPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Browser>) -> Self {
-        let search = cx.new(|cx| TextInput::new(t("Rechercher dans l'historique", "Search history"), cx));
+        let search = cx.new(|cx| TextInput::new(t("Un mot du titre ou de la page", "Words in title or page"), cx));
         cx.subscribe_in(&search, window, |this, _, _: &InputChanged, _, cx| {
             this.history_panel.selected = None;
             cx.notify();
@@ -192,6 +204,18 @@ fn group(pages: &[(String, String, u64)], now: u64, french: bool, offset: &dyn F
     rows
 }
 
+/// L'heure si c'est aujourd'hui, sinon la date en court : « 11 déc. », « Dec 11 ».
+fn short_time(time: u64, now: u64, french: bool, offset: &dyn Fn(u64) -> i64) -> String {
+    const FR: [&str; 12] = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+    let day = day_number(time, offset);
+    if day == day_number(now, offset) {
+        return clock_text(time, offset);
+    }
+    let (_, month, date) = crate::downloads::civil(day.max(0) as u64);
+    let month = (month as usize).saturating_sub(1).min(11);
+    if french { format!("{date} {}", FR[month]) } else { format!("{} {date}", &MONTHS_EN[month][..3]) }
+}
+
 /// Le début du jour local qui contient cet instant.
 fn start_of_day(time: u64, offset: &dyn Fn(u64) -> i64) -> u64 {
     let local_midnight = day_number(time, offset) * 86_400;
@@ -246,21 +270,29 @@ impl Browser {
     /// Recalcule la liste si la recherche ou l'historique a changé depuis.
     fn history_refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.history_panel.search.read(cx).text().trim().to_string();
-        let stamp = (self.history.generation(), query);
+        self.recall_history_ask(&query, cx);
+        let stamp = (self.history.generation(), query, self.recall.version);
         if self.history_panel.stamp.as_ref() == Some(&stamp) {
             return;
         }
-        let pages = self.history.timeline(&stamp.1);
+        let mut pages = self.history.timeline(&stamp.1);
+        // (une page trouvée par son texte n'est pas montrée deux fois)
+        let hits = &self.recall.hits;
+        pages.retain(|(url, _, _)| !hits.iter().any(|hit| hit.url == *url));
         let french = t("fr", "en") == "fr";
-        let rows = group(&pages, store::now(), french, &local_offset_at);
+        let mut rows = group(&pages, store::now(), french, &local_offset_at);
+        if !hits.is_empty() {
+            let found = (0..hits.len()).flat_map(|hit| [Row::Passage(hit), Row::PassageRest(hit)]);
+            rows = std::iter::once(Row::Day(t("Dans le texte des pages", "In page text").into())).chain(found).chain(rows).collect();
+        }
         let state = &mut self.history_panel;
-        state.shown = pages.len();
+        state.shown = pages.len() + self.recall.hits.len();
         state.total = if stamp.1.is_empty() { pages.len() } else { self.history.timeline("").len() };
         state.rows = rows;
         state.stamp = Some(stamp);
         // La ligne choisie reste sur une page (ou disparaît s'il n'y en a plus).
         let rows = &self.history_panel.rows;
-        let page = |ix: usize| matches!(rows.get(ix), Some(Row::Page { .. }));
+        let page = |ix: usize| rows.get(ix).is_some_and(Row::selectable);
         self.history_panel.selected = self.history_panel.selected.and_then(|ix| {
             (ix..rows.len()).find(|&at| page(at)).or_else(|| (0..ix.min(rows.len())).rev().find(|&at| page(at)))
         });
@@ -269,9 +301,10 @@ impl Browser {
     /// La ligne choisie, ou la première page si rien n'est choisi.
     fn history_target(&self) -> Option<String> {
         let rows = &self.history_panel.rows;
-        let ix = self.history_panel.selected.or_else(|| rows.iter().position(|row| matches!(row, Row::Page { .. })))?;
+        let ix = self.history_panel.selected.or_else(|| rows.iter().position(Row::selectable))?;
         match rows.get(ix) {
             Some(Row::Page { url, .. }) => Some(url.clone()),
+            Some(Row::Passage(hit)) => self.recall.hits.get(*hit).map(|hit| hit.url.clone()),
             _ => None,
         }
     }
@@ -280,7 +313,7 @@ impl Browser {
     fn history_step(&mut self, down: bool, cx: &mut Context<Self>) {
         self.history_refresh(cx);
         let rows = &self.history_panel.rows;
-        let page = |ix: &usize| matches!(rows.get(*ix), Some(Row::Page { .. }));
+        let page = |ix: &usize| rows.get(*ix).is_some_and(Row::selectable);
         let next = match self.history_panel.selected {
             None => (0..rows.len()).find(page),
             Some(ix) if down => (ix + 1..rows.len()).find(page),
@@ -329,7 +362,8 @@ impl Browser {
 
     /// Ouvre une page de la liste : dans un nouvel onglet (et le panneau se
     /// ferme), ou en arrière-plan (et il reste).
-    fn history_activate(&mut self, url: String, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn history_activate(&mut self, url: String, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.recall_aim_history();
         if background {
             self.open_background(url, cx);
         } else {
@@ -339,8 +373,13 @@ impl Browser {
         cx.notify();
     }
 
+    /// Ce clic est-il celui de la croix d'une ligne, et pas de la ligne ?
+    pub(super) fn history_just_removed(&self) -> bool {
+        self.history_panel.removed.is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+    }
+
     /// Retire une page de l'historique (et du compte, au prochain envoi).
-    fn history_remove(&mut self, url: &str, cx: &mut Context<Self>) {
+    pub(super) fn history_remove(&mut self, url: &str, cx: &mut Context<Self>) {
         self.history.forget(&[url.to_string()]);
         self.closed.retain(|tab| tab.url != url);
         self.closed_save();
@@ -425,11 +464,20 @@ impl Browser {
         icons
     }
 
-    fn history_row(&self, ix: usize, icons: &HashMap<String, Arc<RenderImage>>, cx: &mut Context<Self>) -> AnyElement {
+    fn history_row(&self, ix: usize, first: bool, icons: &HashMap<String, Arc<RenderImage>>, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.history_panel.rows.get(ix) else {
             return div().h(px(ROW)).into_any_element();
         };
         match row {
+            Row::PassageRest(_) if !first => div().h(px(ROW)).into_any_element(),
+            Row::Passage(hit) | Row::PassageRest(hit) => {
+                let rest = matches!(row, Row::PassageRest(_));
+                let selected = self.history_panel.selected == Some(ix - rest as usize);
+                let found = self.recall.hits.get(*hit);
+                let icon = found.and_then(|hit| icons.get(store::display_host(&hit.url)).cloned());
+                let time = found.map_or(String::new(), |hit| short_time(hit.at, store::now(), t("fr", "en") == "fr", &local_offset_at));
+                self.recall_hit(*hit, rest, selected, ROW, icon, time, cx)
+            }
             Row::Day(label) => div()
                 .h(px(ROW))
                 .px(px(12.))
@@ -625,7 +673,10 @@ impl Browser {
             }
         });
 
-        let content = if count == 0 {
+        let content = if count == 0 && self.recall.waiting() {
+            // (le texte des pages répond dans un instant : pas de faux « Aucun résultat »)
+            div().flex_1().into_any_element()
+        } else if count == 0 {
             let (title, hint) = if private {
                 (
                     t("Pas d'historique en navigation privée", "No history in private browsing"),
@@ -668,7 +719,7 @@ impl Browser {
                         count,
                         cx.processor(|this, range: Range<usize>, _window, cx| {
                             let icons = this.history_icons();
-                            range.map(|ix| this.history_row(ix, &icons, cx)).collect::<Vec<_>>()
+                            range.clone().map(|ix| this.history_row(ix, ix == range.start, &icons, cx)).collect::<Vec<_>>()
                         }),
                     )
                     .track_scroll(self.history_panel.scroll.clone())
