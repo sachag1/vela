@@ -241,8 +241,10 @@ fn download(id: &str) -> Result<Vec<u8>, String> {
     let url = format!(
         "https://clients2.google.com/service/update2/crx?response=redirect&acceptformat=crx2,crx3&prodversion=131.0.0.0&x=id%3D{id}%26uc"
     );
+    // (le silence est limité, pas la durée : la connexion peut être lente)
     let response = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(30))
+        .timeout_connect(Duration::from_secs(30))
+        .timeout_read(Duration::from_secs(30))
         .user_agent("vela-browser")
         .build()
         .get(&url)

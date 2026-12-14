@@ -13,6 +13,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
@@ -67,6 +68,89 @@ fn get(url: &str) -> Result<ureq::Response, String> {
         .timeout(Duration::from_secs(20))
         .call()
         .map_err(|error| error.to_string())
+}
+
+/// Le téléchargement en cours, en pour cent.
+static PROGRESS: AtomicU32 = AtomicU32::new(0);
+
+pub fn progress() -> u32 {
+    PROGRESS.load(Ordering::Relaxed)
+}
+
+/// Au-delà de ce silence, le serveur ne répond plus.
+const SILENCE: Duration = Duration::from_secs(30);
+/// Les essais de suite qui n'apportent rien avant d'abandonner.
+const ATTEMPTS: u32 = 3;
+
+/// Télécharge un fichier, aussi lente que soit la connexion : seul le silence
+/// du serveur est limité, pas la durée totale. Une coupure reprend où elle
+/// s'est produite. Rien n'est cru sur parole : la signature est vérifiée après.
+fn download(url: &str, most: u64, silence: Duration, pause: Duration) -> Result<Vec<u8>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(silence)
+        .timeout_read(silence)
+        .user_agent("vela-browser")
+        .build();
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut failures = 0;
+    loop {
+        let before = bytes.len();
+        let error = match download_rest(&agent, url, most, &mut bytes) {
+            Ok(()) => return Ok(bytes),
+            Err(error) => error,
+        };
+        failures = if bytes.len() > before { 1 } else { failures + 1 };
+        if failures >= ATTEMPTS || bytes.len() as u64 > most {
+            return Err(error);
+        }
+        std::thread::sleep(pause);
+    }
+}
+
+/// La suite du fichier, à partir de ce qui est déjà là.
+fn download_rest(agent: &ureq::Agent, url: &str, most: u64, bytes: &mut Vec<u8>) -> Result<(), String> {
+    let mut request = agent.get(url);
+    if !bytes.is_empty() {
+        request = request.set("Range", &format!("bytes={}-", bytes.len()));
+    }
+    let response = match request.call() {
+        Ok(response) => response,
+        Err(error) => {
+            // Une reprise refusée : l'essai suivant repart du début.
+            if matches!(error, ureq::Error::Status(416, _)) {
+                bytes.clear();
+            }
+            return Err(error.to_string());
+        }
+    };
+    // Le serveur a ignoré la reprise et renvoie tout.
+    if response.status() != 206 {
+        bytes.clear();
+    }
+    let total = response
+        .header("Content-Length")
+        .and_then(|length| length.parse::<u64>().ok())
+        .map(|length| length + bytes.len() as u64);
+    let mut body = response.into_reader();
+    let mut piece = vec![0; 64 * 1024];
+    loop {
+        match body.read(&mut piece) {
+            Ok(0) => break,
+            Ok(read) => bytes.extend_from_slice(&piece[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+        if bytes.len() as u64 > most {
+            return Err(crate::dev::t("fichier trop volumineux", "file too large").into());
+        }
+        if let Some(total) = total.filter(|total| *total > 0) {
+            PROGRESS.store((bytes.len() as u64 * 100 / total).min(100) as u32, Ordering::Relaxed);
+        }
+    }
+    if total.is_some_and(|total| (bytes.len() as u64) < total) {
+        return Err(crate::dev::t("téléchargement interrompu", "download interrupted").into());
+    }
+    Ok(())
 }
 
 /// La dernière version publiée, si elle est plus récente que celle-ci.
@@ -170,18 +254,13 @@ pub fn install(release: &Release) -> Result<PathBuf, String> {
         return Err(crate::dev::t("cette version n'est pas plus récente", "this version is not newer").into());
     }
 
-    let mut signature = String::new();
-    get(&format!("{}/vela.exe.sig", release.base))?
-        .into_reader()
-        .take(1024)
-        .read_to_string(&mut signature)
-        .map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    get(&format!("{}/vela.exe", release.base))?
-        .into_reader()
-        .take(200 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+    // (`VELA_UPDATE_BASE` : le dossier d'un serveur d'essai)
+    let base = crate::dev::var("VELA_UPDATE_BASE").unwrap_or_else(|| release.base.clone());
+    let pause = Duration::from_secs(2);
+    let signature = download(&format!("{base}/vela.exe.sig"), 1024, SILENCE, pause)?;
+    let signature = String::from_utf8_lossy(&signature).into_owned();
+    PROGRESS.store(0, Ordering::Relaxed);
+    let bytes = download(&format!("{base}/vela.exe"), 200 * 1024 * 1024, SILENCE, pause)?;
     if !verify(&bytes, &release.version, &signature, &public_key()) {
         return Err(crate::dev::t(
             "le fichier téléchargé ne porte pas la signature de Vela : rien n'a été installé",
@@ -251,6 +330,66 @@ mod tests {
         assert!(!verify(b"essai", "0.0.0", &"00".repeat(64), PUBLIC_KEY));
         assert!(!verify(b"essai", "0.0.0", SIGNATURE, &"00".repeat(32)));
         assert!(!verify(b"essai", "0.0.0", SIGNATURE, ""));
+    }
+
+    /// Un serveur d'essai : à chaque demande, `answer` reçoit l'octet de
+    /// départ et rend le morceau à envoyer, puis la connexion se ferme.
+    fn serve(size: usize, answer: impl Fn(usize) -> std::ops::Range<usize> + Send + 'static) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/vela.exe", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut start = None;
+                for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+                    let line = line.unwrap().to_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(from) = line.strip_prefix("range: bytes=") {
+                        start = from.trim_end_matches('-').parse::<usize>().ok();
+                    }
+                }
+                let from = start.unwrap_or(0);
+                let status = if start.is_some() { "206 Partial Content" } else { "200 OK" };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", size - from);
+                for at in answer(from) {
+                    if stream.write_all(&[at as u8]).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        address
+    }
+
+    fn expected(size: usize) -> Vec<u8> {
+        (0..size).map(|at| at as u8).collect()
+    }
+
+    const SHORT: Duration = Duration::from_millis(400);
+    const NOW: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_slow_download_still_arrives() {
+        // Une seconde et demie en tout, avec 0,4 s de silence toléré.
+        let url = serve(30, |from| from..30);
+        assert_eq!(download(&url, 1000, SHORT, NOW).unwrap(), expected(30));
+    }
+
+    #[test]
+    fn a_cut_download_resumes() {
+        // Cinq octets à la fois : plus de coupures que d'essais permis sans progrès.
+        let url = serve(30, |from| from..(from + 5).min(30));
+        assert_eq!(download(&url, 1000, SHORT, NOW).unwrap(), expected(30));
+    }
+
+    #[test]
+    fn a_dead_or_oversized_download_fails() {
+        assert!(download(&serve(30, |_| 0..0), 1000, SHORT, NOW).is_err());
+        assert!(download(&serve(30, |from| from..30), 10, SHORT, NOW).is_err());
     }
 
     #[test]

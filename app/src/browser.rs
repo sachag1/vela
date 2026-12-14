@@ -412,6 +412,8 @@ pub struct Browser {
     /// Une version plus récente publiée, s'il y en a une.
     update: Option<update::Release>,
     updating: bool,
+    /// La dernière tentative a échoué : le bouton le dit, le message s'efface trop vite.
+    update_failed: bool,
     /// La barre de chargement : son avancement, son opacité, et pour quel
     /// onglet (et quel état) elle a été réglée.
     load: Anim,
@@ -704,6 +706,7 @@ impl Browser {
             working: false,
             update: None,
             updating: false,
+            update_failed: false,
             load: Anim::at(0.0),
             load_alpha: Anim::at(0.0),
             motion: motion::Motion::new(),
@@ -2524,8 +2527,28 @@ impl Browser {
             return;
         }
         self.updating = true;
+        self.update_failed = false;
         self.say(t("Téléchargement de la mise à jour…", "Downloading the update…"));
         let installing = cx.background_spawn(async move { update::install(&release) });
+        // L'avancement, redessiné tant que le téléchargement dure.
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut shown = 0;
+            loop {
+                executor.timer(Duration::from_millis(300)).await;
+                let going = this.update(cx, |this, cx| {
+                    if shown != update::progress() {
+                        shown = update::progress();
+                        cx.notify();
+                    }
+                    this.updating
+                });
+                if !going.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let result = installing.await;
             let _ = this.update(cx, |this, cx| match result {
@@ -2539,6 +2562,7 @@ impl Browser {
                 Err(error) => {
                     mark(&format!("ECHEC mise à jour : {error}"));
                     this.updating = false;
+                    this.update_failed = true;
                     this.say(format!("{} : {error}", t("Mise à jour impossible", "Update failed")));
                     cx.notify();
                 }
@@ -3257,7 +3281,13 @@ impl Browser {
                         .items_center()
                         .gap(px(10.))
                         .child(div().font_family(ICONS).text_size(px(12.)).child("\u{E896}"))
-                        .child(if self.updating { t("Mise à jour en cours…", "Updating…") } else { t("Mettre à jour", "Update") })
+                        .child(if self.updating {
+                            SharedString::from(format!("{} {} %", t("Mise à jour…", "Updating…"), update::progress()))
+                        } else if self.update_failed {
+                            t("Échec, réessayer", "Failed, try again").into()
+                        } else {
+                            t("Mettre à jour", "Update").into()
+                        })
                         .child(div().flex_1())
                         .child(
                             div()
