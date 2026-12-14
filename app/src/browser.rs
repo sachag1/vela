@@ -3057,6 +3057,19 @@ impl Browser {
             .when(!active, |row| {
                 row.hover(|style| style.bg(rgba(th().hover))).active(|style| style.bg(rgba(0xffffff24)))
             })
+            // Les deux onglets affichés côte à côte portent un petit trait.
+            .when(self.split_pair().is_some_and(|pair| pair.contains(id)), |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left(px(3.))
+                        .top(px(11.))
+                        .w(px(2.))
+                        .h(px(ROW_HEIGHT - 22.))
+                        .rounded(px(1.))
+                        .bg(rgba(th().faint)),
+                )
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {
                     this.start_tab_rename(id, window, cx);
