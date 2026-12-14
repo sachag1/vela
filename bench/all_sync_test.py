@@ -217,6 +217,11 @@ def select_url(instance, url):
     instance.act(f"select:{[tab['url'] for tab in shown].index(url)}")
 
 
+def synced(snap):
+    """The tabs the account knows (a bookmark is a pinned tab without a uid)."""
+    return [tab for tab in snap["tabs"] if tab["uid"]]
+
+
 def open_tab(instance, url):
     instance.act("bar", f"type:{url}", "enter")
 
@@ -541,6 +546,7 @@ try:
     a.act(f"docs:visit={V4}")
     b.until("the visit reaches B", lambda s: V4 in s["history"], 90)
     call("/mock/down", {"seconds": 45})
+    clicked = int(time.time())
     a.act("live:clear-history")
     time.sleep(3)
     a.kill()
@@ -548,10 +554,15 @@ try:
     time.sleep(8)
     check("down: the account still holds the visit", V4 in [row["url"] for row in call("/mock/state")["history"]])
     begun = time.monotonic()
-    while time.monotonic() - begun < 120 and call("/mock/state")["history"]:
+    # (A reopens its visible page when it starts again: that visit is newer than
+    # the click, and stays)
+    older = lambda: [row for row in call("/mock/state")["history"] if row["last"] < clicked]
+    while time.monotonic() - begun < 120 and older():
         guard()
         time.sleep(3)
-    check("back: the account was cleared", not call("/mock/state")["history"], call("/mock/state")["history"][:2])
+    check("back: the account was cleared", not older(), older()[:2])
+    newer = [(row["url"], row["last"] - clicked) for row in call("/mock/state")["history"]]
+    check(f"... only the page A reopened afterwards is there: {newer}", all(url == P_BG2 for url, _ in newer), newer)
     b.until("... and B too", lambda s: V4 not in s["history"], 60)
 
     # ---- a real 0.7 client beside the two ----
@@ -609,7 +620,7 @@ try:
         counts = []
         for instance in (a, b):
             s = instance.snap()
-            counts.append((len(s["tabs"]), len(s["bookmarks"]), len(s["history"])))
+            counts.append((len(synced(s)), len(s["bookmarks"]), len(s["history"])))
         if all(c[0] >= 300 and c[1] >= 2000 and c[2] >= 5000 for c in counts):
             break
         time.sleep(3)
@@ -632,12 +643,12 @@ try:
     for instance in (a, b):
         instance.until(f"{instance.name}: mass removal asks the user", lambda s: s["ask"] == "mass", 60)
     for instance in (a, b):
-        instance.holds(f"... {instance.name} keeps its tabs while the question is open", lambda s: len(s["tabs"]) >= 300 and s["ask"] == "mass", 8)
+        instance.holds(f"... {instance.name} keeps its tabs while the question is open", lambda s: len(synced(s)) >= 300 and s["ask"] == "mass", 8)
     b.act("docs:answer=close")
-    b.until("answer 'close here too': B closes them", lambda s: len(s["tabs"]) <= 20, 60)
+    b.until("answer 'close here too': B closes them", lambda s: len(synced(s)) <= 20 and len(s["bookmarks"]) >= 2000, 60)
     check("... without writing anything to the account", len(document("open")["data"]) == 3, len(document("open")["data"]))
     a.act("docs:answer=keep")
-    a.until("answer 'keep': A keeps its tabs", lambda s: len(s["tabs"]) >= 300 and s["ask"] == "none", 60)
+    a.until("answer 'keep': A keeps its tabs", lambda s: len(synced(s)) >= 300 and s["ask"] == "none", 60)
     begun = time.monotonic()
     while time.monotonic() - begun < 60 and len(document("open")["data"]) < 300:
         time.sleep(2)
