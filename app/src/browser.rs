@@ -11,6 +11,7 @@ mod account_view;
 mod downloads_view;
 mod devices_view;
 mod bookmarks_panel;
+mod closed_panel;
 mod history_panel;
 mod history_view;
 mod open_view;
@@ -360,7 +361,8 @@ pub struct Browser {
     active: Option<TabId>,
     next_id: TabId,
     last_active: HashMap<String, TabId>,
-    closed: Vec<(String, String, String)>,
+    closed: Vec<closed_panel::ClosedTab>,
+    closed_panel: closed_panel::ClosedPanel,
     /// Les pages déjà montrées une fois dans le cadre.
     ready: HashSet<TabId>,
     /// Dernier onglet ouvert en arrière-plan, avec l'onglet qui l'a demandé.
@@ -679,7 +681,8 @@ impl Browser {
             active,
             next_id: session.next_id,
             last_active: HashMap::new(),
-            closed: Vec::new(),
+            closed: closed_panel::load(private),
+            closed_panel: closed_panel::ClosedPanel::new(),
             ready: HashSet::new(),
             last_background: None,
             shown: None,
@@ -836,6 +839,7 @@ impl Browser {
             || self.downloads.open
             || self.history_panel.open
             || self.bookmarks_panel.open
+            || self.closed_panel.open
             || self.picker.is_some()
             || self.tab_menu.is_some()
     }
@@ -1052,8 +1056,8 @@ impl Browser {
         if self.tabs[index].kind == Kind::Normal {
             let tab = self.tabs.remove(index);
             self.motion.remember(tab.id, &tab.title, tab.icon.clone());
-            self.closed.push((tab.url, tab.title, tab.space));
-            self.closed.truncate(30);
+            closed_panel::push(&mut self.closed, closed_panel::ClosedTab { url: tab.url, title: tab.title, space: tab.space, at: store::now() });
+            self.closed_save();
         } else {
             // Un onglet épinglé ne disparaît pas : il s'endort et revient chez lui.
             let tab = &mut self.tabs[index];
@@ -1607,12 +1611,7 @@ impl Browser {
                 }
             }
             Command::ReopenTab => {
-                if let Some((url, _, space)) = self.closed.pop() {
-                    if let Some(index) = self.spaces.iter().position(|s| s.id == space) {
-                        self.current_space = index;
-                    }
-                    self.open(url, window, cx);
-                }
+                self.reopen_closed(0, window, cx);
             }
             Command::TogglePin => {
                 if let Some(id) = active {
@@ -1704,6 +1703,7 @@ impl Browser {
                 self.whats_new = None;
                 self.history_panel.open = false;
                 self.bookmarks_panel.open = false;
+                self.closed_panel.open = false;
                 self.toggle_downloads(window, cx)
             }
             Command::History => {
@@ -1711,6 +1711,7 @@ impl Browser {
                 self.toggle_history_panel(window, cx)
             }
             Command::Bookmarks => self.toggle_bookmarks_panel(window, cx),
+            Command::ClosedTabs => self.toggle_closed_panel(window, cx),
             Command::ToggleBookmark => {
                 if let Some(id) = self.active {
                     self.toggle_bookmark_tab(id, cx);
@@ -1722,6 +1723,7 @@ impl Browser {
                 self.downloads.open = false;
                 self.history_panel.open = false;
                 self.bookmarks_panel.open = false;
+                self.closed_panel.open = false;
                 if self.panel.is_some() {
                     self.close_panel(cx);
                 } else {
@@ -1864,6 +1866,7 @@ impl Browser {
                 self.downloads.open = false;
                 self.history_panel.open = false;
                 self.bookmarks_panel.open = false;
+                self.closed_panel.open = false;
                 self.close_picker(window, cx);
             }
             // Seule la page affichée peut cacher l'interface ; une page qui
@@ -2200,6 +2203,7 @@ impl Browser {
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
+                "closed" | "closed-reopen" => self.closed_dev(&format!("{name}:{argument}"), window, cx),
                 "star" | "marks" | "marks-search" | "marks-down" | "marks-remove" | "marks-rename" | "marks-validate" | "marks-cancel" => {
                     self.bookmarks_dev(&format!("{name}:{argument}"), window, cx)
                 }
@@ -2228,6 +2232,7 @@ impl Browser {
         self.downloads.open = false;
         self.history_panel.open = false;
         self.bookmarks_panel.open = false;
+        self.closed_panel.open = false;
         self.whats_new = None;
         self.bar = Some(Bar {
             rows: Vec::new(),
@@ -2441,6 +2446,9 @@ impl Browser {
             return;
         }
         if self.bookmarks_panel.open && self.bookmarks_key(key, modifiers.control, window, cx) {
+            return;
+        }
+        if self.closed_panel.open && self.closed_key(key, window, cx) {
             return;
         }
         if self.panel == Some(settings_view::Section::Account) && key == "enter" {
@@ -3717,6 +3725,7 @@ impl Render for Browser {
             || self.downloads_moving()
             || self.history_panel_moving()
             || self.bookmarks_panel_moving()
+            || self.closed_panel_moving()
         {
             window.request_animation_frame();
         }
@@ -3757,6 +3766,7 @@ impl Render for Browser {
         let downloads_bounds = self.downloads.open.then(|| Self::downloads_bounds(view));
         let history_bounds = self.history_panel.open.then(|| Self::history_bounds(view));
         let bookmarks_bounds = self.bookmarks_panel.open.then(|| Self::bookmarks_bounds(view));
+        let closed_bounds = self.closed_panel.open.then(|| Self::closed_bounds(view));
         let whats_bounds = self
             .whats_new
             .as_ref()
@@ -3769,7 +3779,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(whats_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(closed_bounds).or(whats_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -4004,6 +4014,10 @@ impl Render for Browser {
 
         if let Some(bounds) = bookmarks_bounds {
             root = root.child(self.bookmarks_panel(bounds, cx));
+        }
+
+        if let Some(bounds) = closed_bounds {
+            root = root.child(self.closed_panel(bounds, cx));
         }
 
         if let (Some(releases), Some(bounds)) = (&self.whats_new, whats_bounds) {

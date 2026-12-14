@@ -43,6 +43,7 @@ pub enum Command {
     ToggleBookmark,
     /// La page des favoris.
     Bookmarks,
+    ClosedTabs,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -146,6 +147,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::History, "Historique", "History", "Ctrl+H"),
     (Command::ToggleBookmark, "Ajouter aux favoris / Retirer des favoris", "Add to Bookmarks / Remove from Bookmarks", "Ctrl+Maj+D"),
     (Command::Bookmarks, "Favoris", "Bookmarks", "Ctrl+Maj+O"),
+    (Command::ClosedTabs, "Onglets fermés récemment", "Recently Closed Tabs", ""),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 

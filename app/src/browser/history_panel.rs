@@ -341,6 +341,8 @@ impl Browser {
     /// Retire une page de l'historique (et du compte, au prochain envoi).
     fn history_remove(&mut self, url: &str, cx: &mut Context<Self>) {
         self.history.forget(&[url.to_string()]);
+        self.closed.retain(|tab| tab.url != url);
+        self.closed_save();
         self.history_panel.removed = Some(Instant::now());
         cx.notify();
     }
@@ -350,6 +352,9 @@ impl Browser {
         let urls: Vec<String> = self.history.timeline("").into_iter().filter(|(_, _, last)| *last >= since).map(|(url, _, _)| url).collect();
         let count = urls.len();
         self.history.forget(&urls);
+        // (les onglets fermés de la période partent avec elle)
+        super::closed_panel::forget_since(&mut self.closed, since);
+        self.closed_save();
         self.history_panel.menu = Menu::Closed;
         self.say(if count == 0 {
             t("Rien à effacer sur cette période", "Nothing to clear in that period").to_string()
