@@ -286,6 +286,17 @@ impl Browser {
                             this.settings.save();
                         }),
                     ),
+                    Self::setting(
+                        t("Aperçu des onglets", "Tab previews"),
+                        t(
+                            "Une miniature de la page quand la souris s'attarde sur un onglet de la barre latérale.",
+                            "A small picture of the page when the mouse rests on a tab in the sidebar.",
+                        ),
+                        self.on_off("tab-preview", self.settings.tab_preview, cx, |this, on| {
+                            this.settings.tab_preview = on;
+                            this.settings.save();
+                        }),
+                    ),
                     Self::setting(t("Langue", "Language"), t("La langue de l'interface de Vela.", "The language of Vela's interface."), languages),
                 ]
                 .into_iter()

@@ -60,6 +60,8 @@ pub enum Command {
     /// Les réglages, à la section Données, puis Liens.
     ImportBrowser,
     LinkRules,
+    /// La vue d'ensemble des onglets.
+    Overview,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -108,6 +110,7 @@ pub fn command_for(ctrl: bool, shift: bool, alt: bool, key: &str) -> Option<Comm
         (true, false, false, "p") => Print,
         (true, true, false, "l") => Reader,
         (true, true, false, "e") => SplitToggle,
+        (true, true, false, "a") => Overview,
         _ => return None,
     })
 }
@@ -125,6 +128,7 @@ pub fn key_name(vk: u32) -> Option<&'static str> {
         0x28 => "down",
         0x30..=0x39 => ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"][(vk - 0x30) as usize],
         0x42 => "b",
+        0x41 => "a",
         0x43 => "c",
         0x44 => "d",
         0x45 => "e",
@@ -192,6 +196,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::Reader, "Mode lecture", "Reader Mode", "Ctrl+Maj+L"),
     (Command::Translate, "Traduire avec Google", "Translate with Google", ""),
     (Command::SplitToggle, "Pages côte à côte", "Side by Side", "Ctrl+Maj+E"),
+    (Command::Overview, "Vue d'ensemble des onglets", "Tab Overview", "Ctrl+Maj+A"),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
     (Command::Tour, "Tour de bienvenue", "Welcome Tour", ""),
     (Command::ImportBrowser, "Importer depuis Arc ou un autre navigateur", "Import from Arc or Another Browser", ""),
@@ -251,6 +256,7 @@ mod tests {
     fn reader_shortcut_from_both_paths() {
         assert_eq!(command_for(true, true, false, "l"), Some(Command::Reader));
         assert_eq!(key_name(0x45).and_then(|name| command_for(true, true, false, name)), Some(Command::SplitToggle));
+        assert_eq!(key_name(0x41).and_then(|name| command_for(true, true, false, name)), Some(Command::Overview));
         assert_eq!(key_name(0x4C).and_then(|name| command_for(true, true, false, name)), Some(Command::Reader));
         // (sans Maj, Ctrl+L reste la barre d'adresse)
         assert_eq!(command_for(true, false, false, "l"), Some(Command::FocusAddress));

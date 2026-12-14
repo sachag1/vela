@@ -80,7 +80,8 @@ pub(super) fn reduced() -> bool {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
     };
-    let value = asked.is_ok() && !enabled.as_bool();
+    // (`VELA_MOTION_OFF` : le même réglage, pour les essais)
+    let value = (asked.is_ok() && !enabled.as_bool()) || crate::dev::var("VELA_MOTION_OFF").is_some();
     *last = Some((Instant::now(), value));
     value
 }

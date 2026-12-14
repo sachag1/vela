@@ -37,6 +37,8 @@ mod settings_view;
 mod tour_art;
 mod tour_view;
 mod whats_new_view;
+mod overview;
+mod thumbs;
 
 use spaces::{Leaving, SPACE_ICONS};
 use std::{
@@ -560,6 +562,8 @@ pub struct Browser {
     glance_stale: Vec<Arc<gpui::RenderImage>>,
     /// Les onglets tout juste ouverts derrière, à faire remarquer.
     arrivals: glance::Arrivals,
+    thumbs: thumbs::Thumbs,
+    overview: Option<overview::Overview>,
     dirty: bool,
     ticks: u64,
     dev_actions: Vec<String>,
@@ -861,6 +865,8 @@ impl Browser {
             glance: None,
             glance_stale: Vec::new(),
             arrivals: glance::Arrivals::default(),
+            thumbs: Default::default(),
+            overview: None,
             dirty: false,
             ticks: 0,
             dev_actions,
@@ -988,6 +994,7 @@ impl Browser {
             || self.tweaks.open
             || self.tab_menu.is_some()
             || self.tour_keys()
+            || self.overview.is_some()
     }
 
     /// Rend le clavier à la page s'il est resté sur la fenêtre de Vela alors
@@ -1118,11 +1125,12 @@ impl Browser {
             self.docs_page_created(id, &url);
             self.engine.send(Cmd::Create { id, url });
         }
+        self.thumb_leaving(id);
         self.engine.send(Cmd::Show { id: Some(id) });
         self.split_ready(cx);
         // Une page déjà montrée revient tout de suite : pas d'image vide.
         self.shown = self.ready.contains(&id).then_some(id);
-        if self.bar.is_none() && self.whats_new.is_none() {
+        if self.bar.is_none() && self.whats_new.is_none() && self.overview.is_none() {
             self.engine.send(Cmd::Focus { id });
         }
         self.update_title(window);
@@ -1273,6 +1281,7 @@ impl Browser {
             self.leave_page_fullscreen(window);
         }
         self.glance_drop();
+        self.overview_drop();
         self.ready.clear();
         self.tweaks_resend();
         self.shown = None;
@@ -1760,7 +1769,7 @@ impl Browser {
     // ---------- commandes ----------
 
     pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if self.glance_command(command, window, cx) {
+        if self.overview_command(command, window, cx) || self.glance_command(command, window, cx) {
             return;
         }
         self.tour_saw(command, cx);
@@ -1897,6 +1906,8 @@ impl Browser {
             Command::ZoomReset => self.zoom_by(None, cx),
             Command::Reader => self.toggle_reader(false),
             Command::SplitToggle => self.split_toggle(window, cx),
+            // (déjà prise par overview_command)
+            Command::Overview => {}
             Command::Translate => self.toggle_translate(),
             Command::Print => {
                 if let Some(id) = self.active {
@@ -1937,13 +1948,14 @@ impl Browser {
         let Some(event) = self.glance_event(event, window, cx) else {
             return cx.notify();
         };
+        let Some(event) = self.thumb_event(event, cx) else { return };
         self.live_event(&event);
         match event {
             Event::Visible { id } => {
                 self.ready.insert(id);
                 if self.active == Some(id) && self.shown != Some(id) {
                     self.shown = Some(id);
-                    if self.bar.is_none() && self.whats_new.is_none() {
+                    if self.bar.is_none() && self.whats_new.is_none() && self.overview.is_none() {
                         self.engine.send(Cmd::Focus { id });
                     }
                 }
@@ -2039,7 +2051,7 @@ impl Browser {
             // s'ouvre derrière, sans quitter la page ni lui prendre le clavier.
             Event::NewTab { url } => self.open_background(url, cx),
             // (pris plus haut par l'aperçu flottant)
-            Event::Glance { .. } | Event::Snapshot { .. } | Event::Escape { .. } => {}
+            Event::Glance { .. } | Event::Snapshot { .. } | Event::Thumbnail { .. } | Event::Escape { .. } => {}
             Event::Closed { id } => self.close(id, window, cx),
             Event::Lost => self.engine_lost(window, cx),
             Event::Tweak { id, payload } => self.tweaks_event(id, &payload, cx),
@@ -2120,6 +2132,8 @@ impl Browser {
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ticks += 1;
         self.glance_tick(window, cx);
+        self.thumbs_tick(window, cx);
+        self.overview_tick(window, cx);
         self.arrivals_tick(cx);
         self.split_ready(cx);
         // Le bouton lâché hors de la fenêtre : la poignée est lâchée aussi.
@@ -2297,6 +2311,7 @@ impl Browser {
                 "glance" | "glance-close" | "glance-expand" | "glance-background" | "background" => {
                     self.glance_dev_action(name, argument, window, cx)
                 }
+                name if name.starts_with("overview") => self.overview_dev(name, argument, window, cx),
                 "peek" => {
                     self.hold_peek = true;
                     self.peek_open = true;
@@ -2681,6 +2696,9 @@ impl Browser {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let key = keystroke.key.as_str();
+        if self.overview_key(event, window, cx) {
+            return;
+        }
         if key == "escape" && self.glance.is_some() && !self.interface_has_keyboard() {
             return self.glance_close(glance::After::Close, window, cx);
         }
@@ -3100,6 +3118,7 @@ impl Browser {
         div()
             .id(("tab", id as usize))
             .group(group.clone())
+            .on_hover(cx.listener(move |this, inside: &bool, window, cx| this.row_hovered(id, *inside, window, cx)))
             .relative()
             .h(px(row_height))
             .flex_none()
@@ -3784,6 +3803,7 @@ impl Browser {
                 cx,
             ))
             .child(div().flex_1())
+            .child(self.icon_button("overview", "\u{E8A9}", true, Command::Overview, cx))
             .child(self.icon_button("dock", "\u{E8A0}", true, Command::ToggleSidebar, cx));
 
         div()
@@ -4064,12 +4084,16 @@ impl Render for Browser {
             window.request_animation_frame();
         }
         let chrome = !self.fullscreen;
-        let page_visible = self.active.is_some() && self.shown == self.active;
+        let page_visible = self.active.is_some() && self.shown == self.active && !self.overview_hides_page();
         let reveal = if self.docked { 1.0 } else { self.peek.value() };
         let slide = -(1.0 - reveal) * SIDEBAR_WIDTH;
         // Sans page à montrer, le bandeau du haut reste là : c'est lui qui
         // porte les boutons de la fenêtre.
-        let top_reveal = if page_visible { self.top.value() } else { 1.0 };
+        let top_reveal = match self.overview_reveal() {
+            Some(part) => part.max(self.top.value()),
+            None if page_visible => self.top.value(),
+            None => 1.0,
+        };
 
         // La page occupe toute la fenêtre (à droite de la barre latérale
         // quand elle est fixée). La barre latérale et le bandeau du haut
@@ -4213,7 +4237,10 @@ impl Render for Browser {
         if let Some(layer) = self.glance_layer(page, hole, scale, window, cx) {
             root = root.child(layer);
         }
-        if let Some(layout) = split {
+        if let Some(layer) = self.overview_layer(page, hole_left, hole_top, window, cx) {
+            root = root.child(layer);
+        }
+        if let Some(layout) = split.filter(|_| self.overview.is_none()) {
             for element in self.split_chrome(layout, page_left, cx) {
                 root = root.child(element);
             }
@@ -4223,7 +4250,10 @@ impl Render for Browser {
             // Le bandeau du haut : il descend quand la souris touche le haut
             // de la fenêtre. Il sert à la déplacer et porte ses trois boutons.
             if top_reveal > 0.001 {
-                let title = self.active_tab().map(|tab| tab.title.clone()).unwrap_or_default();
+                let title = match self.overview_open() {
+                    true => t("Vue d'ensemble", "Overview").to_string(),
+                    false => self.active_tab().map(|tab| tab.title.clone()).unwrap_or_default(),
+                };
                 // Les trois boutons de la fenêtre : de simples boutons, que
                 // Vela exécute lui-même plutôt que de les déclarer à Windows
                 // comme zones de barre de titre.
@@ -4318,7 +4348,7 @@ impl Render for Browser {
             }
 
             // Pas de page à montrer : son nom, ou comment en ouvrir une.
-            if !page_visible {
+            if !page_visible && self.overview.is_none() {
                 let message = match self.active_tab() {
                     Some(tab) => tab.title.clone(),
                     None => t("Ctrl+T pour ouvrir un onglet", "Ctrl+T to open a tab").to_string(),
@@ -4403,6 +4433,10 @@ impl Render for Browser {
 
         if let Some(ask) = self.docs_ask_view(cx) {
             root = root.child(ask);
+        }
+
+        if let Some(card) = self.hover_card(window) {
+            root = root.child(card);
         }
 
         if let Some(pill) = self.arrival_pill(window) {

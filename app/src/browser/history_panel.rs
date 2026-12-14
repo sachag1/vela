@@ -345,6 +345,7 @@ impl Browser {
         self.closed.retain(|tab| tab.url != url);
         self.closed_save();
         self.history_panel.removed = Some(Instant::now());
+        self.thumbs_forget_page(url);
         cx.notify();
     }
 
@@ -355,6 +356,7 @@ impl Browser {
         self.history.forget(&urls);
         // (les onglets fermés de la période partent avec elle)
         super::closed_panel::forget_since(&mut self.closed, since);
+        self.thumbs_forget(Some(since));
         self.closed_save();
         self.history_panel.menu = Menu::Closed;
         self.say(if count == 0 {
