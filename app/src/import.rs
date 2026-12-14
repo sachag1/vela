@@ -305,6 +305,7 @@ fn session(file: &Path, work: &Path) -> Result<(Vec<SavedSpace>, Vec<SavedTab>),
             home: home.to_string(),
             icon: save_icon(image, &format!("import-{number}")),
             uid: String::new(),
+            name: String::new(),
         });
     }
     Ok((spaces, tabs))

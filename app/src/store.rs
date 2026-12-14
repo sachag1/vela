@@ -47,6 +47,9 @@ pub struct SavedTab {
     /// n'a pas été tirée.
     #[serde(default)]
     pub uid: String,
+    /// Le nom choisi par l'utilisateur (vide : le titre de la page). Local : jamais envoyé au compte.
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

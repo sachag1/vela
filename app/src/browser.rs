@@ -12,6 +12,7 @@ mod downloads_view;
 mod devices_view;
 mod bookmarks_panel;
 mod closed_panel;
+mod tab_rename;
 mod history_panel;
 mod history_view;
 mod open_view;
@@ -31,7 +32,7 @@ use std::{
 
 use futures::{channel::mpsc::UnboundedReceiver, StreamExt};
 use gpui::{
-    canvas, deferred, div, img, point, prelude::*, px, rgb, rgba, size, App, Bounds, ClipboardItem,
+    canvas, deferred, div, img, ClickEvent, point, prelude::*, px, rgb, rgba, size, App, Bounds, ClipboardItem,
     Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
     RenderImage, SharedString, Size, Window, WindowControlArea,
 };
@@ -221,6 +222,8 @@ pub struct Tab {
     /// Son identité d'un ordinateur à l'autre (voir `sync/open.rs`) : vide
     /// tant qu'elle n'a pas été tirée.
     uid: String,
+    /// Le nom choisi (vide : le titre de la page).
+    name: String,
 }
 
 /// Ce que joue la page source du lecteur de la barre latérale.
@@ -243,6 +246,7 @@ struct TabMenu {
 /// Ce que fait une entrée du menu d'un onglet.
 #[derive(Clone)]
 enum MenuAction {
+    Rename,
     Reload,
     Duplicate,
     CopyUrl,
@@ -363,6 +367,7 @@ pub struct Browser {
     last_active: HashMap<String, TabId>,
     closed: Vec<closed_panel::ClosedTab>,
     closed_panel: closed_panel::ClosedPanel,
+    tab_rename: tab_rename::TabRename,
     /// Les pages déjà montrées une fois dans le cadre.
     ready: HashSet<TabId>,
     /// Dernier onglet ouvert en arrière-plan, avec l'onglet qui l'a demandé.
@@ -644,6 +649,7 @@ impl Browser {
                 can_back: false,
                 can_forward: false,
                 uid: tab.uid,
+                name: tab.name,
             })
             .collect();
         // (une fenêtre privée a ses propres actions, sinon elle rejouerait celles de l'autre)
@@ -683,6 +689,7 @@ impl Browser {
             last_active: HashMap::new(),
             closed: closed_panel::load(private),
             closed_panel: closed_panel::ClosedPanel::new(),
+            tab_rename: tab_rename::TabRename::new(cx),
             ready: HashSet::new(),
             last_background: None,
             shown: None,
@@ -805,6 +812,7 @@ impl Browser {
                 can_back: false,
                 can_forward: false,
                 uid: String::new(),
+                name: String::new(),
             });
             added += 1;
         }
@@ -840,6 +848,7 @@ impl Browser {
             || self.history_panel.open
             || self.bookmarks_panel.open
             || self.closed_panel.open
+            || self.tab_rename.id.is_some()
             || self.picker.is_some()
             || self.tab_menu.is_some()
     }
@@ -922,6 +931,7 @@ impl Browser {
                     home: tab.home.clone(),
                     icon: tab.icon_file.clone(),
                     uid: tab.uid.clone(),
+                    name: tab.name.clone(),
                 })
                 .collect(),
             active: self.active,
@@ -983,6 +993,7 @@ impl Browser {
             can_back: false,
             can_forward: false,
             uid: String::new(),
+            name: String::new(),
         });
         self.select(id, window, cx);
         id
@@ -1027,6 +1038,7 @@ impl Browser {
                 can_back: false,
                 can_forward: false,
                 uid: String::new(),
+                name: String::new(),
             },
         );
         self.last_background = self.active.map(|active| (active, id));
@@ -1056,7 +1068,7 @@ impl Browser {
         if self.tabs[index].kind == Kind::Normal {
             let tab = self.tabs.remove(index);
             self.motion.remember(tab.id, &tab.title, tab.icon.clone());
-            closed_panel::push(&mut self.closed, closed_panel::ClosedTab { url: tab.url, title: tab.title, space: tab.space, at: store::now() });
+            closed_panel::push(&mut self.closed, closed_panel::ClosedTab { url: tab.url, title: if tab.name.is_empty() { tab.title } else { tab.name }, space: tab.space, at: store::now() });
             self.closed_save();
         } else {
             // Un onglet épinglé ne disparaît pas : il s'endort et revient chez lui.
@@ -1311,6 +1323,7 @@ impl Browser {
         let mut groups: Vec<Vec<MenuRow>> = Vec::new();
 
         let mut page = Vec::new();
+        page.push(item("\u{E70F}", "Renommer", "Rename", MenuAction::Rename));
         if tab.loaded {
             page.push(item("\u{E72C}", "Recharger", "Reload", MenuAction::Reload));
         }
@@ -1396,6 +1409,7 @@ impl Browser {
         // Le menu se referme avant l'action : elle peut changer d'onglet.
         self.tab_menu = None;
         match action {
+            MenuAction::Rename => self.start_tab_rename(id, window, cx),
             MenuAction::Reload => self.reload_tab(id, false),
             MenuAction::Duplicate => self.duplicate_tab(id, window, cx),
             MenuAction::CopyUrl => self.copy_tab_url(id, cx),
@@ -2203,6 +2217,7 @@ impl Browser {
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
+                "tab-rename" | "tab-rename-start" | "tab-rename-cancel" => self.tab_rename_dev(&format!("{name}:{argument}"), window, cx),
                 "closed" | "closed-reopen" => self.closed_dev(&format!("{name}:{argument}"), window, cx),
                 "star" | "marks" | "marks-search" | "marks-down" | "marks-remove" | "marks-rename" | "marks-validate" | "marks-cancel" => {
                     self.bookmarks_dev(&format!("{name}:{argument}"), window, cx)
@@ -2449,6 +2464,9 @@ impl Browser {
             return;
         }
         if self.closed_panel.open && self.closed_key(key, window, cx) {
+            return;
+        }
+        if self.tab_rename.id.is_some() && self.tab_rename_key(key, cx) {
             return;
         }
         if self.panel == Some(settings_view::Section::Account) && key == "enter" {
@@ -2836,7 +2854,13 @@ impl Browser {
             .when(!active, |row| {
                 row.hover(|style| style.bg(rgba(th().hover))).active(|style| style.bg(rgba(0xffffff24)))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.click_count() >= 2 {
+                    this.start_tab_rename(id, window, cx);
+                } else {
+                    this.select(id, window, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -2844,7 +2868,7 @@ impl Browser {
                 }),
             )
             .on_drag(
-                DraggedTab { id, title: tab.title.clone().into(), icon: tab.icon.clone() },
+                DraggedTab { id, title: tab.label().to_string().into(), icon: tab.icon.clone() },
                 |dragged, _offset, _window, cx| cx.new(|_| dragged.clone()),
             )
             .drag_over::<DraggedTab>(move |style, dragged, _window, _cx| {
@@ -2869,7 +2893,11 @@ impl Browser {
                             .opacity(self.motion.icon(id) * if !active && !tab.loaded { 0.5 } else { 1.0 })
                             .child(Self::favicon(tab, 16.)),
                     )
-                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(tab.title.clone()))
+                    .child(if self.tab_rename.id == Some(id) {
+                        self.tab_rename_field()
+                    } else {
+                        div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(tab.label().to_string()).into_any_element()
+                    })
                     // La croix : sur tout onglet ordinaire, même pas encore
                     // chargé ; sur un onglet épinglé, seulement s'il est
                     // chargé (elle le décharge, elle ne le retire pas).
@@ -3041,7 +3069,7 @@ impl Browser {
                         }),
                     )
                     .on_drag(
-                        DraggedTab { id, title: tab.title.clone().into(), icon: tab.icon.clone() },
+                        DraggedTab { id, title: tab.label().to_string().into(), icon: tab.icon.clone() },
                         |dragged, _offset, _window, cx| cx.new(|_| dragged.clone()),
                     )
                     .drag_over::<DraggedTab>(move |style, dragged, _window, _cx| {

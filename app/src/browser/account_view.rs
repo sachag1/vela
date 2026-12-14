@@ -223,6 +223,7 @@ impl Browser {
                         can_back: false,
                         can_forward: false,
                         uid,
+                        name: String::new(),
                     }
                 }
             };

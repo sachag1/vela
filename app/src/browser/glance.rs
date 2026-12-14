@@ -350,6 +350,7 @@ impl Browser {
                 can_back: false,
                 can_forward: false,
                 uid: String::new(),
+                name: String::new(),
             }),
             icon_png: None,
             parent: source,

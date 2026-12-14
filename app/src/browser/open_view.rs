@@ -976,6 +976,7 @@ impl Browser {
                 can_back: false,
                 can_forward: false,
                 uid: entry.uid,
+                name: String::new(),
             },
         );
         self.dirty = true;
