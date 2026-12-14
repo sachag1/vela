@@ -19,6 +19,7 @@ mod instance;
 mod keys;
 mod markdown;
 mod private;
+mod recall;
 mod settings;
 mod store;
 mod sync;

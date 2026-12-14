@@ -225,6 +225,10 @@ pub struct Settings {
     /// La dernière version dont on a montré les nouveautés (ou notée à la
     /// première installation). Sans elle, on ne sait pas d'où l'on vient.
     pub last_version: Option<String>,
+    /// Retrouver une page par son texte : l'index local (`recall`), et les
+    /// sites qu'il ne lit jamais. Propre à cet ordinateur.
+    pub recall: bool,
+    pub recall_excluded: Vec<String>,
     /// Fenêtre privée : les réglages n'y sont jamais écrits.
     #[serde(skip)]
     pub private: bool,
@@ -244,6 +248,8 @@ impl Default for Settings {
             default_prompt: true,
             sleep_tabs: true,
             last_version: None,
+            recall: true,
+            recall_excluded: Vec::new(),
             private: false,
         }
     }

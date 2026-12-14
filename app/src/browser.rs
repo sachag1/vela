@@ -24,6 +24,7 @@ mod permissions_view;
 mod page_menu;
 mod history_panel;
 mod history_view;
+mod recall_view;
 mod open_view;
 mod extensions_view;
 mod glance;
@@ -518,6 +519,8 @@ pub struct Browser {
     downloads: downloads_view::DownloadsState,
     /// La page Historique (Ctrl+H).
     history_panel: history_panel::HistoryPanel,
+    /// Le texte des pages lues : son relevé, ses résultats.
+    recall: recall_view::RecallUi,
     bookmarks_panel: bookmarks_panel::BookmarksPanel,
     /// La recherche dans la page (Ctrl+F).
     find: find_bar::FindState,
@@ -648,6 +651,9 @@ impl Browser {
                 let early = std::mem::replace(&mut this.history, history);
                 this.history.absorb(early);
                 this.favorites_ready(cx);
+                if !private {
+                    this.recall_start();
+                }
             });
         })
         .detach();
@@ -763,6 +769,7 @@ impl Browser {
             glass,
             settings,
             history: History::waiting(),
+            recall: recall_view::RecallUi::new(cx),
             private,
             spaces: session.spaces,
             current_space: session.current_space,
@@ -1052,6 +1059,7 @@ impl Browser {
         self.save();
         if !self.private {
             self.history.save_if_dirty();
+            crate::recall::flush();
         }
     }
 
@@ -1081,6 +1089,7 @@ impl Browser {
         self.last_active.insert(self.space_id(), id);
         if !was_loaded {
             self.docs_page_created(id, &url);
+            let url = self.recall_aim(url);
             self.engine.send(Cmd::Create { id, url });
         }
         self.engine.send(Cmd::Show { id: Some(id) });
@@ -1164,6 +1173,7 @@ impl Browser {
         );
         self.last_background = self.active.map(|active| (active, id));
         // Page créée cachée : elle charge sans être montrée.
+        let url = self.recall_aim(url);
         self.engine.send(Cmd::Create { id, url });
         self.announce_tab(id);
         self.dirty = true;
@@ -1824,6 +1834,11 @@ impl Browser {
                 self.whats_new = None;
                 self.toggle_history_panel(window, cx)
             }
+            Command::SearchPages if self.history_panel.open => {}
+            Command::SearchPages => {
+                self.whats_new = None;
+                self.toggle_history_panel(window, cx)
+            }
             Command::Bookmarks => self.toggle_bookmarks_panel(window, cx),
             Command::ClosedTabs => self.toggle_closed_panel(window, cx),
             Command::ToggleBookmark => {
@@ -1904,7 +1919,9 @@ impl Browser {
                     self.update_title(window);
                 }
             }
+            Event::PageText { id, json } => self.recall_text(id, &json),
             Event::Url { id, url } => {
+                let url = crate::recall::without_passage(&url).to_string();
                 if let Some(tab) = self.tab_mut(id) {
                     if tab.url != url {
                         // (une autre page : ce qu'on avait écrit dans l'ancienne n'est plus là)
@@ -2195,6 +2212,7 @@ impl Browser {
         self.account_tick(cx);
         self.live_tick(cx);
         self.docs_tick(cx);
+        self.recall_tick(window);
         self.extensions_tick(cx);
         self.downloads_tick(cx);
 
@@ -2409,6 +2427,7 @@ impl Browser {
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
+                "recall-on" | "recall-off" | "recall-wipe" | "recall-exclude" | "recall-info" => self.recall_dev(name, argument, cx),
                 "tab-rename" | "tab-rename-start" | "tab-rename-cancel" => self.tab_rename_dev(&format!("{name}:{argument}"), window, cx),
                 "folder-new" | "folder-name" | "folder-toggle" | "folder-dissolve" | "folder-close" | "folder-confirm" | "folder-leave" => {
                     self.folders_dev(&format!("{name}:{argument}"), window, cx)
@@ -2517,6 +2536,7 @@ impl Browser {
                 );
             }
         }
+        self.recall_bar_rows(&typed, &mut rows);
         if let Some(bar) = &mut self.bar {
             bar.selected = bar.selected.min(rows.len().saturating_sub(1));
             bar.rows = rows;
@@ -2543,6 +2563,7 @@ impl Browser {
             }
         }
         self.refresh_rows(cx);
+        self.recall_bar_ask(&typed, generation, cx);
 
         // Suggestions du moteur : après 80 ms sans frappe, hors du fil de
         // l'interface, jamais pour une adresse.
@@ -2593,6 +2614,7 @@ impl Browser {
                         tab.loading = true;
                     }
                     self.resume_if_remote(id, &url);
+                    let url = self.recall_aim(url);
                     self.engine.send(Cmd::Navigate { id, url });
                 }
                 _ => {
@@ -2676,6 +2698,9 @@ impl Browser {
         }
         if self.panel == Some(settings_view::Section::Devices) && key == "enter" {
             return self.devices_enter(cx);
+        }
+        if self.panel == Some(settings_view::Section::Privacy) && key == "enter" {
+            return self.recall_exclude(cx);
         }
         if self.panel == Some(settings_view::Section::Extensions) && key == "enter" {
             return self.extensions_enter(cx);

@@ -39,6 +39,7 @@ pub enum Command {
     /// La vue des téléchargements.
     Downloads,
     History,
+    SearchPages,
     /// Met ou retire la page des favoris.
     ToggleBookmark,
     /// La page des favoris.
@@ -173,6 +174,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::AdBlocker, "Réglages du bloqueur de publicité", "Ad Blocker Settings", ""),
     (Command::Downloads, "Téléchargements", "Downloads", "Ctrl+J"),
     (Command::History, "Historique", "History", "Ctrl+H"),
+    (Command::SearchPages, "Chercher dans vos pages", "Search your pages", ""),
     (Command::ToggleBookmark, "Ajouter aux favoris / Retirer des favoris", "Add to Bookmarks / Remove from Bookmarks", "Ctrl+Maj+D"),
     (Command::Bookmarks, "Favoris", "Bookmarks", "Ctrl+Maj+O"),
     (Command::ClosedTabs, "Onglets fermés récemment", "Recently Closed Tabs", ""),

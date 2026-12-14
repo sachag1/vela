@@ -220,6 +220,9 @@ pub struct History {
     forgets_dirty: bool,
     /// Le fichier n'est pas encore lu : rien ne doit être écrit par-dessus.
     waiting: bool,
+    /// L'historique de ce PC (pas un provisoire, ni celui d'un essai) : ce qui
+    /// en sort quitte aussi l'index du texte des pages (`recall`).
+    indexed: bool,
     /// Change à chaque modification de ce qu'on voit (le panneau d'historique
     /// ne recalcule sa liste que si ce nombre a bougé).
     generation: u64,
@@ -228,7 +231,7 @@ pub struct History {
 impl History {
     /// Lit `history.tsv` et `bookmarks.tsv`. Appelé hors du fil de l'interface.
     pub fn load() -> Self {
-        let mut history = History::default();
+        let mut history = History { indexed: true, ..History::default() };
         let dir = data_dir();
         if let Ok(text) = fs::read_to_string(dir.join("history.tsv")) {
             for line in text.lines() {
@@ -422,6 +425,10 @@ impl History {
     /// pages d'avant disparaissent d'ici aussi (les favoris restent).
     pub fn clear_before(&mut self, cleared: u64) {
         let before = self.visits.len();
+        if self.indexed {
+            let gone = self.visits.iter().filter(|visit| visit.last > 0 && visit.last < cleared);
+            crate::recall::forget(gone.map(|visit| visit.url.clone()).collect());
+        }
         self.visits.retain(|visit| visit.bookmark || visit.last >= cleared);
         // (un favori d'avant reste, mais n'est plus une page visitée)
         for visit in self.visits.iter_mut().filter(|visit| visit.last < cleared) {
@@ -494,6 +501,14 @@ impl History {
         let _ = fs::remove_file(data_dir().join("history.tsv"));
         self.dirty = false;
         self.generation += 1;
+        if self.indexed {
+            crate::recall::clear();
+        }
+    }
+
+    /// Cette page est-elle dans l'historique (pas seulement un favori) ?
+    pub fn visited(&self, url: &str) -> bool {
+        self.by_url.get(url).is_some_and(|&index| self.visits[index].last > 0)
     }
 
     /// Les pages visitées (une visite au moins), la plus récente d'abord,
@@ -532,6 +547,9 @@ impl History {
     /// écrit tout de suite : un arrêt brutal ne le défait pas.
     pub fn forget(&mut self, urls: &[String]) {
         let at = now();
+        if self.indexed {
+            crate::recall::forget(urls.to_vec());
+        }
         for url in urls {
             let Some(&index) = self.by_url.get(url) else { continue };
             if self.visits[index].last == 0 {
@@ -600,6 +618,9 @@ impl History {
         }
         self.remove_visit(index);
         self.pending.remove(url);
+        if self.indexed {
+            crate::recall::forget(vec![url.to_string()]);
+        }
         self.touch();
         true
     }
