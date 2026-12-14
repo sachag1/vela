@@ -218,6 +218,13 @@ impl Browser {
         }
     }
 
+    /// Un autre panneau s'ouvre : le choix ou le tracé lui laisse la place.
+    pub(super) fn capture_yield(&mut self, cx: &mut Context<Self>) {
+        if self.capture.wants_keyboard() {
+            self.capture_stage(Stage::Closed, cx);
+        }
+    }
+
     /// Les touches du choix et du tracé ; rend `true` si elles ont servi.
     pub(super) fn capture_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match (&mut self.capture.stage, key) {

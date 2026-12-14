@@ -739,7 +739,14 @@ impl Browser {
             .child(measure);
         let drop = ((1.0 - rise) * 10.0).round();
         Some(if step.aside() {
-            div().absolute().right(px(MARGIN)).bottom(px(MARGIN - drop)).child(card).into_any_element()
+            // Les retouches et la capture s'ouvrent à droite : la carte passe à gauche.
+            let left = self.tweaks.open || self.capture.wants_keyboard();
+            div()
+                .absolute()
+                .map(|side| if left { side.left(px(page_left + MARGIN)) } else { side.right(px(MARGIN)) })
+                .bottom(px(MARGIN - drop))
+                .child(card)
+                .into_any_element()
         } else {
             div()
                 .absolute()

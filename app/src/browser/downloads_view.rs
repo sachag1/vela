@@ -47,7 +47,7 @@ pub(super) struct DownloadsState {
 
 impl DownloadsState {
     pub fn new(private: bool, window: &mut Window, cx: &mut Context<Browser>) -> Self {
-        let search = cx.new(|cx| TextInput::new(t("Rechercher", "Search"), cx));
+        let search = cx.new(|cx| TextInput::new(("Rechercher", "Search"), cx));
         cx.subscribe_in(&search, window, |_, _, _: &InputChanged, _, cx| cx.notify()).detach();
         Self {
             list: Downloads::load(!private),
@@ -186,6 +186,7 @@ impl Browser {
         if self.downloads.open {
             return self.close_downloads(cx);
         }
+        self.capture_yield(cx);
         self.bar = None;
         self.panel = None;
         self.tab_menu = None;
@@ -196,8 +197,12 @@ impl Browser {
         self.downloads.opened = Instant::now();
         self.downloads.search.update(cx, |search, cx| search.set_text("", false, cx));
         // Le clavier passe de la page au champ de recherche.
+        // (sans téléchargement, ce champ n'est pas là : Échap se perdrait)
         let search = self.downloads.search.clone();
         self.focus_field(&search, window, cx);
+        if self.downloads.list.items.is_empty() {
+            window.focus(&self.focus);
+        }
         cx.notify();
     }
 

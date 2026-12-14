@@ -41,7 +41,8 @@ actions!(
 pub struct TextInput {
     focus_handle: FocusHandle,
     pub(crate) content: SharedString,
-    pub(crate) placeholder: SharedString,
+    /// En français et en anglais : la langue peut changer en cours de route.
+    pub(crate) placeholder: (&'static str, &'static str),
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -453,7 +454,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 1., 0.42))
+            (crate::dev::t(input.placeholder.0, input.placeholder.1).into(), hsla(0., 0., 1., 0.42))
         } else {
             (content, style.color)
         };
@@ -574,11 +575,11 @@ pub struct InputChanged;
 impl gpui::EventEmitter<InputChanged> for TextInput {}
 
 impl TextInput {
-    pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+    pub fn new(placeholder: (&'static str, &'static str), cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
             content: "".into(),
-            placeholder: placeholder.into(),
+            placeholder,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,

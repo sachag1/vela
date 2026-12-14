@@ -25,7 +25,7 @@ pub(super) struct RulesState {
 impl RulesState {
     pub fn new(cx: &mut Context<Browser>) -> Self {
         Self {
-            input: cx.new(|cx| TextInput::new("github.com", cx)),
+            input: cx.new(|cx| TextInput::new(("github.com", "github.com"), cx)),
             space: None,
             editing: None,
             error: None,

@@ -611,13 +611,13 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| TextInput::new(t("Rechercher ou saisir une adresse", "Search or enter an address"), cx));
+        let input = cx.new(|cx| TextInput::new(("Rechercher ou saisir une adresse", "Search or enter an address"), cx));
         cx.subscribe_in(&input, window, |this, _, _: &InputChanged, window, cx| {
             this.bar_changed(window, cx);
         })
         .detach();
 
-        let picker_input = cx.new(|cx| TextInput::new(t("Nom", "Name"), cx));
+        let picker_input = cx.new(|cx| TextInput::new(("Nom", "Name"), cx));
         cx.subscribe_in(&picker_input, window, |this, _, _: &InputChanged, _window, cx| {
             // Le nom change à chaque frappe, sans attendre qu'on ferme le sélecteur.
             let name = this.picker_input.read(cx).text().to_string();
@@ -654,6 +654,9 @@ impl Browser {
         // Quand la fenêtre reprend la main (Alt+Tab, retour d'une autre
         // fenêtre), Windows donne le clavier à la fenêtre elle-même, pas à la
         // page : sans ceci, plus aucune touche n'atteindrait le site.
+        // Le champ qui avait le clavier vient de disparaître (panneau fermé) :
+        // sans cela les raccourcis de l'interface partiraient dans le vide.
+        cx.on_focus_lost(window, |this, window, _cx| window.focus(&this.focus)).detach();
         cx.observe_window_activation(window, |this, window, _cx| {
             if window.is_window_active() {
                 this.keyboard_to_page();
@@ -1949,6 +1952,7 @@ impl Browser {
             }
             Command::Tour => self.tour_start(None, window, cx),
             Command::Settings => {
+                self.capture_yield(cx);
                 self.bar = None;
                 self.whats_new = None;
                 self.downloads.open = false;
@@ -2349,6 +2353,14 @@ impl Browser {
             let action = self.dev_actions.remove(0);
             let (name, argument) = action.split_once(':').unwrap_or((&action, ""));
             match name {
+                // `key:ctrl-shift-s` : la touche suit le chemin d'une vraie.
+                "key" => {
+                    if let Ok(keystroke) = gpui::Keystroke::parse(argument) {
+                        window.defer(cx, move |window, cx| {
+                            window.dispatch_keystroke(keystroke, cx);
+                        });
+                    }
+                }
                 "glance" | "glance-close" | "glance-expand" | "glance-background" | "background" => {
                     self.glance_dev_action(name, argument, window, cx)
                 }
@@ -2565,6 +2577,7 @@ impl Browser {
         } else {
             self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default()
         };
+        self.capture_yield(cx);
         self.input.update(cx, |input, cx| input.set_text(&text, true, cx));
         self.downloads.open = false;
         self.history_panel.open = false;

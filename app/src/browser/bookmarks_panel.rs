@@ -47,13 +47,13 @@ pub(super) struct BookmarksPanel {
 
 impl BookmarksPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Browser>) -> Self {
-        let search = cx.new(|cx| TextInput::new(t("Rechercher dans les favoris", "Search bookmarks"), cx));
+        let search = cx.new(|cx| TextInput::new(("Rechercher dans les favoris", "Search bookmarks"), cx));
         cx.subscribe_in(&search, window, |this, _, _: &InputChanged, _, cx| {
             this.bookmarks_panel.selected = None;
             cx.notify();
         })
         .detach();
-        let rename = cx.new(|cx| TextInput::new(t("Nom du favori", "Bookmark name"), cx));
+        let rename = cx.new(|cx| TextInput::new(("Nom du favori", "Bookmark name"), cx));
         Self {
             open: false,
             opened: Instant::now(),
@@ -102,6 +102,7 @@ impl Browser {
             self.say(t("Favoris indisponibles en navigation privée", "Bookmarks are not available in a private window"));
             return;
         }
+        self.capture_yield(cx);
         self.bar = None;
         self.panel = None;
         self.tab_menu = None;

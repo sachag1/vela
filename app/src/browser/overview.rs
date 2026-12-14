@@ -532,7 +532,7 @@ impl Browser {
         self.bookmarks_panel.open = false;
         self.closed_panel.open = false;
 
-        let field = cx.new(|cx| TextInput::new(t("Filtrer les onglets", "Filter tabs"), cx));
+        let field = cx.new(|cx| TextInput::new(("Filtrer les onglets", "Filter tabs"), cx));
         let listen = cx.subscribe_in(&field, window, |this, field, _: &InputChanged, _window, cx| {
             let query = field.read(cx).text().to_string();
             this.overview_filter(query, cx);

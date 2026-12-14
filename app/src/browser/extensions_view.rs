@@ -27,7 +27,7 @@ pub(super) struct ExtensionsState {
 impl ExtensionsState {
     pub fn new(cx: &mut Context<Browser>) -> Self {
         Self {
-            input: cx.new(|cx| TextInput::new(t("Lien du Chrome Web Store", "Chrome Web Store link"), cx)),
+            input: cx.new(|cx| TextInput::new(("Lien du Chrome Web Store", "Chrome Web Store link"), cx)),
             installed: None,
             installing: false,
             error: None,

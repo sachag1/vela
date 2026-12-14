@@ -69,8 +69,8 @@ pub static RELEASES: [Release; 6] = [
             Note {
                 lead: ("Retrouvez une page par ce qu'elle disait.", "Find a page by what it said."),
                 text: (
-                    "La barre de commande cherche dans le texte des pages que vous avez lues. Tout reste sur votre PC.",
-                    "The command bar searches the text of the pages you have read. Everything stays on your PC.",
+                    "La barre de commande cherche dans le texte des pages que vous avez lues. Tout reste sur votre PC, et se coupe dans les réglages.",
+                    "The command bar searches the text of the pages you have read. Everything stays on your PC, and you can turn it off in settings.",
                 ),
                 action: None,
             },

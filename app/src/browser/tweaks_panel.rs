@@ -86,7 +86,7 @@ impl TweaksState {
         if sent {
             engine.send(Cmd::Tweaks(TweakCmd::Update { script: store.script(), dark: store.dark_policy() }));
         }
-        let css = cx.new(|cx| TextInput::new("main { max-width: 70ch }", cx));
+        let css = cx.new(|cx| TextInput::new(("main { max-width: 70ch }", "main { max-width: 70ch }"), cx));
         cx.subscribe_in(&css, window, |this, _, _: &InputChanged, _, cx| this.tweaks_css_typed(cx)).detach();
         Self {
             open: false,

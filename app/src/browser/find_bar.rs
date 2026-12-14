@@ -30,7 +30,7 @@ pub(super) struct FindState {
 
 impl FindState {
     pub fn new(window: &mut Window, cx: &mut Context<Browser>) -> Self {
-        let input = cx.new(|cx| TextInput::new(t("Rechercher dans la page", "Find in page"), cx));
+        let input = cx.new(|cx| TextInput::new(("Rechercher dans la page", "Find in page"), cx));
         cx.subscribe_in(&input, window, |this, _, _: &InputChanged, _, cx| this.find_changed(cx)).detach();
         Self { open: false, input, active: 0, total: 0 }
     }
@@ -78,6 +78,7 @@ impl Browser {
         if self.active.is_none() {
             return;
         }
+        self.capture_yield(cx);
         self.bar = None;
         self.panel = None;
         self.tab_menu = None;

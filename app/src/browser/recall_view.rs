@@ -79,7 +79,7 @@ impl RecallUi {
             bar: Default::default(),
             aims: HashMap::new(),
             info: Default::default(),
-            site: cx.new(|cx| TextInput::new(t("exemple.fr", "example.com"), cx)),
+            site: cx.new(|cx| TextInput::new(("exemple.fr", "example.com"), cx)),
             confirm: false,
         }
     }

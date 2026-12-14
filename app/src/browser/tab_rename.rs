@@ -7,7 +7,6 @@ use gpui::{div, prelude::*, px, rgba, AnyElement, Context, Entity, Window};
 
 use super::{Browser, Tab, TabId};
 use crate::{
-    dev::t,
     settings::th,
     text_input::TextInput,
 };
@@ -27,7 +26,7 @@ pub(super) struct TabRename {
 
 impl TabRename {
     pub fn new(cx: &mut Context<Browser>) -> Self {
-        Self { id: None, folder: None, confirm: None, input: cx.new(|cx| TextInput::new(t("Nom de l'onglet", "Tab name"), cx)) }
+        Self { id: None, folder: None, confirm: None, input: cx.new(|cx| TextInput::new(("Nom de l'onglet", "Tab name"), cx)) }
     }
 }
 

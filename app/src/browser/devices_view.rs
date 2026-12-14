@@ -51,7 +51,7 @@ impl LiveState {
             live: Live::start(private),
             positions: HashMap::new(),
             resume: HashMap::new(),
-            name: cx.new(|cx| TextInput::new(t("Nom de cet appareil", "Name of this device"), cx)),
+            name: cx.new(|cx| TextInput::new(("Nom de cet appareil", "Name of this device"), cx)),
             renaming: false,
             expanded: None,
             removing: None,

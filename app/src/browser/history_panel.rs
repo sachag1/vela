@@ -75,7 +75,7 @@ pub(super) struct HistoryPanel {
 
 impl HistoryPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Browser>) -> Self {
-        let search = cx.new(|cx| TextInput::new(t("Un mot du titre ou de la page", "Words in title or page"), cx));
+        let search = cx.new(|cx| TextInput::new(("Un mot du titre ou de la page", "Words in title or page"), cx));
         cx.subscribe_in(&search, window, |this, _, _: &InputChanged, _, cx| {
             this.history_panel.selected = None;
             cx.notify();
@@ -231,6 +231,7 @@ impl Browser {
         if self.history_panel.open {
             return self.close_history_panel(cx);
         }
+        self.capture_yield(cx);
         self.bar = None;
         self.panel = None;
         self.tab_menu = None;

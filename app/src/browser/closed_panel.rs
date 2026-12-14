@@ -111,6 +111,7 @@ impl Browser {
         if self.closed_panel.open {
             return self.close_closed_panel(cx);
         }
+        self.capture_yield(cx);
         self.bar = None;
         self.panel = None;
         self.tab_menu = None;
