@@ -324,6 +324,11 @@ impl History {
         }
     }
 
+    /// Combien de pages.
+    pub fn size(&self) -> usize {
+        self.visits.len()
+    }
+
     /// Ajoute ce qui vient d'un autre navigateur.
     pub fn import(&mut self, history: Vec<(String, String, u32, u64)>, bookmarks: Vec<(String, String)>) {
         for (url, title, visits, last) in history {

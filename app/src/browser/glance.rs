@@ -437,7 +437,10 @@ impl Browser {
                 glance.phase = Phase::Leaving { since: Instant::now() };
                 self.engine.send(Cmd::Focus { id: parent });
                 self.glance_adopt();
-                self.announce_tab(id);
+                match self.tab(id).map(|tab| tab.space.clone()).filter(|space| *space != self.space_id()) {
+                    Some(space) => self.say_ruled(&space),
+                    None => self.announce_tab(id),
+                }
             }
             After::Expand => {
                 glance.phase = Phase::Expanding;
@@ -458,8 +461,12 @@ impl Browser {
         let Some(tab) = glance.tab.take() else { return };
         let (id, parent, png) = (glance.id, glance.parent, glance.icon_png.take());
         let (url, title) = (tab.url.clone(), tab.title.clone());
+        // (il devient un vrai onglet : sa règle, s'il en a une, choisit l'espace)
+        let ruled = self.ruled_space(&url, &tab.space);
+        let tab = Tab { space: ruled.clone().unwrap_or(tab.space), ..tab };
         let space = tab.space.clone();
         let index = match self.tabs.iter().position(|other| other.id == parent) {
+            _ if ruled.is_some() => self.tabs.len(),
             Some(index) if self.tabs[index].kind == Kind::Normal => index + 1,
             _ => self
                 .tabs

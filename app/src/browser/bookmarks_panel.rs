@@ -238,7 +238,7 @@ impl Browser {
             match self.tabs.iter().find(|tab| tab.is_mark() && tab.home == url).map(|tab| tab.id) {
                 Some(id) => self.select(id, window, cx),
                 None => {
-                    self.open(url, window, cx);
+                    self.open_ruled(url, window, cx);
                 }
             }
         }
