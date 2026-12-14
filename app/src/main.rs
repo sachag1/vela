@@ -7,6 +7,7 @@
 
 mod account;
 mod blocker;
+mod brain;
 mod browser;
 mod command_bar;
 mod default_browser;
