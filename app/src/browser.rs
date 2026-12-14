@@ -915,9 +915,11 @@ impl Browser {
     /// essentiels, épinglés, puis les autres.
     fn visible_tabs(&self) -> Vec<TabId> {
         let space = self.space_id();
+        let order = folders::display_order(&self.tabs);
         let of = |kind: Kind| {
-            self.tabs
+            order
                 .iter()
+                .map(|index| &self.tabs[*index])
                 .filter(move |tab| tab.kind == kind)
                 .filter(|tab| kind == Kind::Essential || tab.space == space)
                 .filter(|tab| !self.hidden_by_folder(tab))
@@ -1258,6 +1260,7 @@ impl Browser {
     /// Déplace un onglet glissé : il prend le type (épinglé ou ordinaire) de
     /// l'endroit où on le lâche, et s'y insère. Retourne faux s'il ne bouge pas.
     fn move_tab(&mut self, id: TabId, target: DropTarget) -> bool {
+        folders::regroup(&mut self.tabs);
         let space = self.space_id();
         let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else { return false };
         // Le type qu'il prend, et l'onglet devant lequel il s'insère (aucun :

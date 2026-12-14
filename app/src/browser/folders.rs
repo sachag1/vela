@@ -3,7 +3,7 @@
 //! les dossiers eux-mêmes par `Browser::folders`. Tout reste local : la synchro
 //! des onglets n'en sait rien, un onglet reçu ou déplacé par elle arrive hors
 //! dossier. Rien ici ne retire un onglet sans qu'on l'ait demandé : `normalize`
-//! ne fait que défaire des appartenances devenues fausses et regrouper.
+//! ne fait que défaire des appartenances devenues fausses.
 
 use std::collections::HashSet;
 
@@ -42,9 +42,10 @@ impl gpui::Render for DraggedFolder {
 
 /// Remet les dossiers d'aplomb sans jamais retirer un onglet : une appartenance
 /// à un dossier absent, d'un autre espace ou d'un autre type est défaite ; un
-/// dossier vide disparaît ; les membres d'un dossier se rangent côte à côte, à
-/// la place du premier.
-pub(super) fn normalize(tabs: &mut Vec<Tab>, folders: &mut Vec<SavedFolder>) {
+/// dossier vide disparaît. L'ordre des onglets n'est pas touché : il est partagé
+/// avec le compte, et deux ordinateurs aux dossiers différents se le
+/// renverraient sans fin.
+pub(super) fn normalize(tabs: &mut [Tab], folders: &mut Vec<SavedFolder>) {
     let mut seen = HashSet::new();
     folders.retain(|folder| !folder.id.is_empty() && folder.kind != Kind::Essential && seen.insert(folder.id.clone()));
     for tab in tabs.iter_mut() {
@@ -58,7 +59,11 @@ pub(super) fn normalize(tabs: &mut Vec<Tab>, folders: &mut Vec<SavedFolder>) {
         }
     }
     folders.retain(|folder| tabs.iter().any(|tab| tab.folder == folder.id));
+}
 
+/// Les rangs des onglets dans l'ordre où la barre les montre : les membres d'un
+/// dossier côte à côte, à la place du premier. Chaque rang y est une fois.
+pub(super) fn display_order(tabs: &[Tab]) -> Vec<usize> {
     let mut order = Vec::with_capacity(tabs.len());
     let mut placed = vec![false; tabs.len()];
     for first in 0..tabs.len() {
@@ -76,6 +81,12 @@ pub(super) fn normalize(tabs: &mut Vec<Tab>, folders: &mut Vec<SavedFolder>) {
             }
         }
     }
+    order
+}
+
+/// Aligne l'ordre réel sur l'ordre affiché, avant un déplacement fait à la main.
+pub(super) fn regroup(tabs: &mut Vec<Tab>) {
+    let order = display_order(tabs);
     debug_assert_eq!(order.len(), tabs.len());
     if order.iter().enumerate().any(|(rank, index)| rank != *index) {
         let mut slots: Vec<Option<Tab>> = tabs.drain(..).map(Some).collect();
@@ -193,6 +204,7 @@ impl Browser {
     /// change ni d'espace ni de type : ailleurs, il ne bouge pas.
     pub(super) fn move_folder(&mut self, folder: &str, target: DropTarget) -> bool {
         let Some(item) = self.folder(folder).cloned() else { return false };
+        regroup(&mut self.tabs);
         let members = self.folder_members(folder);
         let before = match target {
             DropTarget::OnTab(other) => {
@@ -277,7 +289,8 @@ impl Browser {
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let mut headed: HashSet<&str> = HashSet::new();
-        for tab in self.tabs.iter().filter(|tab| tab.kind == kind && tab.space == space) {
+        let order = display_order(&self.tabs);
+        for tab in order.iter().map(|index| &self.tabs[*index]).filter(|tab| tab.kind == kind && tab.space == space) {
             if hide_inactive && self.active != Some(tab.id) {
                 continue;
             }
@@ -305,8 +318,7 @@ impl Browser {
         let count = members.len();
         let renaming = self.tab_rename.folder.as_deref() == Some(folder.id.as_str());
         let confirming = self.tab_rename.confirm.as_deref() == Some(folder.id.as_str());
-        let (toggle, menu, join, over, fid, name) =
-            (folder.id.clone(), first, folder.id.clone(), folder.id.clone(), folder.id.clone(), folder.name.clone());
+        let (toggle, menu, join, fid, name) = (folder.id.clone(), first, folder.id.clone(), folder.id.clone(), folder.name.clone());
         let mut row = div()
             .id(SharedString::from(format!("folder-{}", folder.id)))
             .h(px(28.))
@@ -338,7 +350,6 @@ impl Browser {
             }))
             .on_drop(cx.listener(move |this, dragged: &DraggedFolder, _window, cx| {
                 this.move_folder(&dragged.id, DropTarget::OnTab(menu));
-                let _ = &over;
                 cx.notify();
             }))
             .child(
@@ -352,7 +363,7 @@ impl Browser {
         if renaming {
             row = row.child(self.tab_rename_field());
         } else if confirming {
-            let (yes, no) = (folder.id.clone(), folder.id.clone());
+            let yes = folder.id.clone();
             let label = format!("{} {count} ?", t("Fermer", "Close"));
             let button = |id: &'static str, text: &'static str| {
                 div()
@@ -376,7 +387,6 @@ impl Browser {
                 })))
                 .child(button("folder-no", t("Non", "No")).on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                     cx.stop_propagation();
-                    let _ = &no;
                     this.tab_rename.confirm = None;
                     cx.notify();
                 })));
@@ -454,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn members_are_gathered_at_the_first_one_and_no_tab_is_lost() {
+    fn members_are_shown_at_the_first_one_without_changing_the_shared_order() {
         let mut tabs = vec![
             tab(1, "a", Kind::Normal, "f"),
             tab(2, "a", Kind::Normal, ""),
@@ -463,9 +473,12 @@ mod tests {
         ];
         let mut folders = vec![folder("f", "a", Kind::Normal)];
         normalize(&mut tabs, &mut folders);
-        assert_eq!(ids(&tabs), vec![1, 3, 2, 4]);
+        assert_eq!(ids(&tabs), vec![1, 2, 3, 4], "the order sent to the account stays");
         assert_eq!(folders.len(), 1);
-        normalize(&mut tabs, &mut folders);
+        assert_eq!(display_order(&tabs), vec![0, 2, 1, 3]);
+        regroup(&mut tabs);
+        assert_eq!(ids(&tabs), vec![1, 3, 2, 4]);
+        regroup(&mut tabs);
         assert_eq!(ids(&tabs), vec![1, 3, 2, 4], "idempotent");
     }
 
