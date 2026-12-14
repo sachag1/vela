@@ -25,15 +25,41 @@ impl Browser {
         self.engine.send(Cmd::Reader { id, dark, french: t("fr", "en") == "fr", probe });
     }
 
+    /// Traduit la page affichée avec Google (même onglet), ou revient à
+    /// l'original si elle l'est déjà. Rien n'est fait sans cette demande.
+    pub(super) fn toggle_translate(&mut self) {
+        let Some(id) = self.active else { return };
+        let Some(url) = self.active_tab().map(|tab| tab.url.clone()) else { return };
+        let target = if crate::translate::is_translated(&url) {
+            crate::translate::original_url(&url)
+        } else if self.private {
+            self.say(t("Pas de traduction en navigation privée", "No translation in a private window"));
+            return;
+        } else {
+            let lang = if t("fr", "en") == "fr" { "fr" } else { "en" };
+            crate::translate::translate_url(&url, lang)
+        };
+        match target {
+            Some(url) => self.engine.send(Cmd::Navigate { id, url }),
+            None => self.say(t("Cette page ne peut pas être traduite", "This page can't be translated")),
+        }
+    }
+
     pub(super) fn page_menu_rows(&self) -> Vec<MenuRow> {
         let item = |glyph: &str, fr: &'static str, en: &'static str, action: MenuAction| {
             MenuRow::Item(glyph.to_string(), t(fr, en).into(), en.to_string(), action)
         };
+        let translated = self.active_tab().is_some_and(|tab| crate::translate::is_translated(&tab.url));
         vec![
             item("\u{E721}", "Rechercher dans la page", "Find in page", MenuAction::Find),
             MenuRow::Zoom,
             item("\u{E749}", "Imprimer", "Print", MenuAction::Print),
             item("\u{E736}", "Mode lecture", "Reader mode", MenuAction::Reader),
+            if translated {
+                item("\u{E774}", "Voir l'original", "Show original", MenuAction::Translate)
+            } else {
+                item("\u{E774}", "Traduire avec Google", "Translate with Google", MenuAction::Translate)
+            },
         ]
     }
 

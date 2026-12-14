@@ -262,6 +262,7 @@ enum MenuAction {
     Find,
     Print,
     Reader,
+    Translate,
 }
 
 /// Une ligne du menu : une entrée (son glyphe, son texte, le même en anglais
@@ -1425,6 +1426,7 @@ impl Browser {
             MenuAction::Find => self.open_find(window, cx),
             MenuAction::Print => self.engine.send(Cmd::Print { id }),
             MenuAction::Reader => self.run(Command::Reader, window, cx),
+            MenuAction::Translate => self.run(Command::Translate, window, cx),
         }
         if self.bar.is_none() && self.picker.is_none() && !self.find.open {
             if let Some(active) = self.active {
@@ -1737,6 +1739,7 @@ impl Browser {
             Command::ZoomOut => self.zoom_by(Some(false), cx),
             Command::ZoomReset => self.zoom_by(None, cx),
             Command::Reader => self.toggle_reader(false),
+            Command::Translate => self.toggle_translate(),
             Command::Print => {
                 if let Some(id) = self.active {
                     self.engine.send(Cmd::Print { id });
@@ -2235,6 +2238,7 @@ impl Browser {
                 }
                 "print" => self.run(Command::Print, window, cx),
                 "reader" => self.toggle_reader(argument == "probe"),
+                "translate" => self.toggle_translate(),
                 "perm-list" | "perm-set" => self.permissions_dev_action(name, argument, window, cx),
                 "clear-set" | "clear-ask" | "clear-confirm" => self.clear_dev_action(name, argument, window, cx),
                 "zoom-in" | "zoom-out" | "zoom-reset" => self.zoom_dev_action(name, window, cx),

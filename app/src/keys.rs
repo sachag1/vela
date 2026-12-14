@@ -48,6 +48,7 @@ pub enum Command {
     ZoomReset,
     Print,
     Reader,
+    Translate,
 }
 
 /// La commande d'une combinaison de touches. `key` : le nom gpui de la touche
@@ -168,6 +169,7 @@ pub const PALETTE: &[(Command, &str, &str, &str)] = &[
     (Command::ZoomReset, "Zoom à 100 %", "Actual Size", "Ctrl+0"),
     (Command::Print, "Imprimer la page", "Print Page", "Ctrl+P"),
     (Command::Reader, "Mode lecture", "Reader Mode", "Ctrl+Shift+L"),
+    (Command::Translate, "Traduire avec Google", "Translate with Google", ""),
     (Command::Settings, "Réglages", "Settings", "Ctrl+,"),
 ];
 
