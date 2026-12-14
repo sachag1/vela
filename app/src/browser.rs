@@ -10,6 +10,7 @@
 mod account_view;
 mod downloads_view;
 mod devices_view;
+mod bookmarks_panel;
 mod history_panel;
 mod history_view;
 mod open_view;
@@ -246,6 +247,7 @@ enum MenuAction {
     CopyUrl,
     ToggleMute,
     TogglePin,
+    ToggleBookmark,
     ToggleEssential,
     ResetHome,
     MoveToSpace(String),
@@ -434,6 +436,7 @@ pub struct Browser {
     downloads: downloads_view::DownloadsState,
     /// La page Historique (Ctrl+H).
     history_panel: history_panel::HistoryPanel,
+    bookmarks_panel: bookmarks_panel::BookmarksPanel,
     /// La synchronisation en direct entre les appareils du compte.
     live: devices_view::LiveState,
     /// Ce qui est partagé avec le compte en dehors des espaces : onglets
@@ -654,6 +657,7 @@ impl Browser {
         let extensions_panel = extensions_view::ExtensionsState::new(cx);
         let downloads = downloads_view::DownloadsState::new(private, window, cx);
         let history_panel = history_panel::HistoryPanel::new(window, cx);
+        let bookmarks_panel = bookmarks_panel::BookmarksPanel::new(window, cx);
 
         Self {
             engine,
@@ -705,6 +709,7 @@ impl Browser {
             extensions_panel,
             downloads,
             history_panel,
+            bookmarks_panel,
             panel: None,
             whats_new: None,
             whats_new_pending,
@@ -830,6 +835,7 @@ impl Browser {
             || self.whats_new.is_some()
             || self.downloads.open
             || self.history_panel.open
+            || self.bookmarks_panel.open
             || self.picker.is_some()
             || self.tab_menu.is_some()
     }
@@ -1313,6 +1319,13 @@ impl Browser {
                 page.push(item("\u{E74F}", "Couper le son", "Mute", MenuAction::ToggleMute));
             }
         }
+        if store::is_web_address(&tab.url, false) {
+            if self.history.is_bookmark(&tab.url) {
+                page.push(item("\u{E735}", "Retirer des favoris", "Remove from bookmarks", MenuAction::ToggleBookmark));
+            } else {
+                page.push(item("\u{E734}", "Ajouter aux favoris", "Add to bookmarks", MenuAction::ToggleBookmark));
+            }
+        }
         groups.push(page);
 
         let mut place = Vec::new();
@@ -1384,6 +1397,7 @@ impl Browser {
             MenuAction::CopyUrl => self.copy_tab_url(id, cx),
             MenuAction::ToggleMute => self.toggle_mute_tab(id),
             MenuAction::TogglePin => self.toggle_pin_tab(id),
+            MenuAction::ToggleBookmark => self.toggle_bookmark_tab(id, cx),
             MenuAction::ToggleEssential => self.toggle_essential_tab(id),
             MenuAction::ResetHome => self.reset_to_home(id),
             MenuAction::MoveToSpace(space) => self.move_to_space(id, space, window, cx),
@@ -1689,17 +1703,25 @@ impl Browser {
             Command::Downloads => {
                 self.whats_new = None;
                 self.history_panel.open = false;
+                self.bookmarks_panel.open = false;
                 self.toggle_downloads(window, cx)
             }
             Command::History => {
                 self.whats_new = None;
                 self.toggle_history_panel(window, cx)
             }
+            Command::Bookmarks => self.toggle_bookmarks_panel(window, cx),
+            Command::ToggleBookmark => {
+                if let Some(id) = self.active {
+                    self.toggle_bookmark_tab(id, cx);
+                }
+            }
             Command::Settings => {
                 self.bar = None;
                 self.whats_new = None;
                 self.downloads.open = false;
                 self.history_panel.open = false;
+                self.bookmarks_panel.open = false;
                 if self.panel.is_some() {
                     self.close_panel(cx);
                 } else {
@@ -1841,6 +1863,7 @@ impl Browser {
                 self.whats_new = None;
                 self.downloads.open = false;
                 self.history_panel.open = false;
+                self.bookmarks_panel.open = false;
                 self.close_picker(window, cx);
             }
             // Seule la page affichée peut cacher l'interface ; une page qui
@@ -2177,6 +2200,9 @@ impl Browser {
                 "history" | "history-search" | "history-remove" | "history-down" | "history-menu" | "history-clear" => {
                     self.history_dev(&format!("{name}:{argument}"), window, cx)
                 }
+                "star" | "marks" | "marks-search" | "marks-down" | "marks-remove" | "marks-rename" | "marks-validate" | "marks-cancel" => {
+                    self.bookmarks_dev(&format!("{name}:{argument}"), window, cx)
+                }
                 "sign-in-test" | "sync" | "sign-out" | "first-sync" | "delete-account" | "oauth-test" => self.account_dev_action(name, cx),
                 "import" if !self.private => {
                     let source = crate::import::detected().into_iter().find(|source| source.name().eq_ignore_ascii_case(argument));
@@ -2201,6 +2227,7 @@ impl Browser {
         self.input.update(cx, |input, cx| input.set_text(&text, true, cx));
         self.downloads.open = false;
         self.history_panel.open = false;
+        self.bookmarks_panel.open = false;
         self.whats_new = None;
         self.bar = Some(Bar {
             rows: Vec::new(),
@@ -2411,6 +2438,9 @@ impl Browser {
             return self.close_downloads(cx);
         }
         if self.history_panel.open && self.history_key(key, modifiers.control, window, cx) {
+            return;
+        }
+        if self.bookmarks_panel.open && self.bookmarks_key(key, modifiers.control, window, cx) {
             return;
         }
         if self.panel == Some(settings_view::Section::Account) && key == "enter" {
@@ -2893,6 +2923,40 @@ impl Browser {
                             .child(command_bar::ICON_SEARCH),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(host))
+                    // L'étoile : la page est-elle un favori ? Un clic la met ou la retire.
+                    .when(self.active_tab().is_some_and(|tab| store::is_web_address(&tab.url, false)), |row| {
+                        let marked = self.active.is_some_and(|id| self.tab_is_bookmark(id));
+                        row.child(
+                            div()
+                                .id("bookmark-star")
+                                .size(px(24.))
+                                .mr(px(-8.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .font_family(ICONS)
+                                .text_size(px(11.))
+                                .text_color(rgb(if marked { th().text } else { th().dim }))
+                                .hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text)))
+                                .tooltip(move |_window, cx| {
+                                    cx.new(|_| {
+                                        Tip(if marked {
+                                            t("Retirer des favoris (Ctrl+Maj+D)", "Remove from bookmarks (Ctrl+Shift+D)").into()
+                                        } else {
+                                            t("Ajouter aux favoris (Ctrl+Maj+D)", "Add to bookmarks (Ctrl+Shift+D)").into()
+                                        })
+                                    })
+                                    .into()
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.run(Command::ToggleBookmark, window, cx);
+                                }))
+                                .child(if marked { "\u{E735}" } else { "\u{E734}" }),
+                        )
+                    })
                     // Copier le lien de la page, sans ouvrir la barre : une
                     // coche confirme, puis le bouton revient.
                     .when(self.active.is_some(), |row| {
@@ -3108,8 +3172,8 @@ impl Browser {
         // déborder du panneau.
         let count = self.spaces.len() + 1;
         let gap = 2.0;
-        // (quatre boutons autour : réglages, téléchargements, historique, bloqueur)
-        let room = SIDEBAR_WIDTH - 2. * 10. - 4. * 28. - 5. * 4.;
+        // (cinq boutons autour : réglages, téléchargements, historique, favoris, bloqueur)
+        let room = SIDEBAR_WIDTH - 2. * 10. - 5. * 28. - 6. * 4.;
         let tile = ((room - gap * (count as f32 - 1.)) / count as f32).clamp(14., 26.);
         let mut switcher = div().flex().flex_shrink().min_w_0().overflow_hidden().items_center().gap(px(gap));
         for (index, item) in self.spaces.iter().enumerate() {
@@ -3418,6 +3482,7 @@ impl Browser {
                     .child(self.icon_button("settings", "\u{E713}", true, Command::Settings, cx))
                     .child(self.downloads_button(cx))
                     .child(self.history_button(cx))
+                    .child(self.bookmarks_button(cx))
                     .child(switcher)
                     .children(self.private.then(|| self.private_badge()))
                     .child(div().flex_1())
@@ -3651,6 +3716,7 @@ impl Render for Browser {
             || !self.load_alpha.done()
             || self.downloads_moving()
             || self.history_panel_moving()
+            || self.bookmarks_panel_moving()
         {
             window.request_animation_frame();
         }
@@ -3690,6 +3756,7 @@ impl Render for Browser {
         let panel_bounds = panel_bounds.map(|rest| self.motion.panel_frame(rest));
         let downloads_bounds = self.downloads.open.then(|| Self::downloads_bounds(view));
         let history_bounds = self.history_panel.open.then(|| Self::history_bounds(view));
+        let bookmarks_bounds = self.bookmarks_panel.open.then(|| Self::bookmarks_bounds(view));
         let whats_bounds = self
             .whats_new
             .as_ref()
@@ -3702,7 +3769,7 @@ impl Render for Browser {
             let engine = self.engine.clone();
             let clip_left = ((hole_left - page_left) * scale).round() as i32;
             let clip_top = (hole_top * scale).round() as i32;
-            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(whats_bounds).map(|bar| {
+            let cutout = bar_bounds.or(panel_bounds).or(downloads_bounds).or(history_bounds).or(bookmarks_bounds).or(whats_bounds).map(|bar| {
                 [
                     ((f32::from(bar.origin.x) - page_left) * scale).round() as i32 + 1,
                     (f32::from(bar.origin.y) * scale).round() as i32 + 1,
@@ -3933,6 +4000,10 @@ impl Render for Browser {
 
         if let Some(bounds) = history_bounds {
             root = root.child(self.history_panel(bounds, cx));
+        }
+
+        if let Some(bounds) = bookmarks_bounds {
+            root = root.child(self.bookmarks_panel(bounds, cx));
         }
 
         if let (Some(releases), Some(bounds)) = (&self.whats_new, whats_bounds) {
