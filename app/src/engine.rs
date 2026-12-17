@@ -516,7 +516,9 @@ fn run(
         thread: unsafe { GetCurrentThreadId() },
         blocker: RefCell::new(None),
         blocker_config: RefCell::new(None),
-        twitch_ads: Cell::new(false),
+        // (lu tout de suite : la première page rouverte se charge avant que
+        // le navigateur n'envoie ses réglages)
+        twitch_ads: Cell::new(crate::settings::Settings::load().block_twitch_ads),
         twitch_scripts: RefCell::new(HashMap::new()),
         service: RefCell::new(None),
         size: Cell::new((0, 0)),
@@ -1770,7 +1772,6 @@ impl State {
         Ok(())
     }
 
-    #[allow(unsafe_op_in_unsafe_fn)]
     /// Pose le script anti-pub de Twitch dans une page et retient son identifiant.
     fn twitch_script_add(self: Rc<Self>, id: TabId, webview: &ICoreWebView2) {
         if self.twitch_scripts.borrow().contains_key(&id) {
@@ -1808,6 +1809,7 @@ impl State {
         }
     }
 
+    #[allow(unsafe_op_in_unsafe_fn)]
     unsafe fn listen(
         self: Rc<Self>,
         id: TabId,
