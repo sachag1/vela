@@ -16,6 +16,43 @@ KNOWN = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Un
          "LLVM-exception", "GPL-3.0-only"}
 
 
+# Code embarqué qui n'est pas une bibliothèque Rust : ajouté à la fin du fichier.
+BUNDLED = """
+## Bundled code
+
+### TwitchAdSolutions (vaft script)
+
+`app/src/twitch_vaft.js`, embedded verbatim in `vela.exe` (Block Twitch ads).
+
+- Licence: MIT
+- Source: https://github.com/ryanbr/TwitchAdSolutions (maintained fork), version 68.5.141, commit bae50610be
+
+```
+MIT License
+
+Copyright (c) 2020-present TwitchAdSolutions Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+"""
+
+
 def main():
     metadata = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"],
@@ -65,7 +102,7 @@ def main():
     lines += ["", "| Library | Version | Licence | Source |", "|---|---|---|---|"]
     for _, name, version, licence, repository in sorted(rows):
         lines.append(f"| {name} | {version} | {licence} | {repository} |")
-    (ROOT / "THIRD-PARTY.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (ROOT / "THIRD-PARTY.md").write_text("\n".join(lines) + "\n" + BUNDLED, encoding="utf-8")
     print(f"THIRD-PARTY.md : {len(rows)} bibliothèques, {len(counts)} licences, aucune à examiner")
 
 

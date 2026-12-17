@@ -104,6 +104,17 @@ const READER_SCRIPT: &str = include_str!("reader.js");
 /// Et celui qui dit avec quoi l'on vient d'y cliquer (voir `click.js`).
 const CLICK_SCRIPT: &str = include_str!("click.js");
 
+/// Le script vaft (TwitchAdSolutions, MIT) : il remplace les pubs des streams
+/// Twitch par le flux sans pub. WebView2 ignore l'en-tête `@match` : le
+/// script est donc enveloppé d'un test sur le nom d'hôte, et rien ne tourne
+/// ailleurs que sur twitch.tv.
+const TWITCH_PREFIX: &str = "(function () {\n\
+    var host = location.hostname;\n\
+    if (host !== 'twitch.tv' && !host.endsWith('.twitch.tv')) return;\n";
+const TWITCH_SUFFIX: &str = "\n})();\n";
+static TWITCH_SCRIPT: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{TWITCH_PREFIX}{}{TWITCH_SUFFIX}", include_str!("twitch_vaft.js")));
+
 /// Le dernier geste fait dans une page, d'après son script : ce qui décide
 /// où s'ouvre la fenêtre qu'elle demande ensuite.
 #[derive(Clone, Copy)]
@@ -168,6 +179,9 @@ pub enum Cmd {
     /// Règle le bloqueur : son niveau (2 standard, 3 maximal) et des listes
     /// à ajouter aux siennes.
     ConfigureBlocker { level: u8, lists: Vec<String> },
+    /// Pose ou retire le script anti-pub de Twitch sur toutes les pages ;
+    /// il joue au prochain chargement d'une page Twitch.
+    SetTwitchAdBlock(bool),
     /// Efface ce qu'on a choisi (cookies et données des sites, cache, mots de
     /// passe), depuis `since` (secondes Unix) ou depuis toujours. La fin revient
     /// par [`Event::Cleared`].
@@ -429,6 +443,9 @@ struct State {
     /// L'identifiant du bloqueur une fois chargé, et le réglage demandé.
     blocker: RefCell<Option<String>>,
     blocker_config: RefCell<Option<(u8, Vec<String>)>>,
+    /// Le script anti-pub de Twitch est-il voulu, et son identifiant par page.
+    twitch_ads: Cell<bool>,
+    twitch_scripts: RefCell<HashMap<TabId, String>>,
     /// La page cachée qui sert à régler le bloqueur, le temps de le faire.
     service: RefCell<Option<ICoreWebView2Controller>>,
     size: Cell<(i32, i32)>,
@@ -499,6 +516,8 @@ fn run(
         thread: unsafe { GetCurrentThreadId() },
         blocker: RefCell::new(None),
         blocker_config: RefCell::new(None),
+        twitch_ads: Cell::new(false),
+        twitch_scripts: RefCell::new(HashMap::new()),
         service: RefCell::new(None),
         size: Cell::new((0, 0)),
         shown: Cell::new(None),
@@ -868,6 +887,7 @@ impl State {
                 self.recovered.borrow_mut().remove(&id);
                 // (pas encore créée : elle sera jetée en arrivant)
                 self.pending.borrow_mut().remove(&id);
+                self.twitch_scripts.borrow_mut().remove(&id);
                 if let Some(tab) = self.tabs.borrow_mut().remove(&id) {
                     if self.download_tabs.borrow().values().any(|tab| *tab == id) {
                         unsafe {
@@ -981,6 +1001,18 @@ impl State {
             Cmd::ConfigureBlocker { level, lists } => {
                 *self.blocker_config.borrow_mut() = Some((level, lists));
                 self.configure_blocker();
+            }
+            Cmd::SetTwitchAdBlock(on) => {
+                self.twitch_ads.set(on);
+                let tabs: Vec<(TabId, ICoreWebView2)> =
+                    self.tabs.borrow().iter().map(|(id, tab)| (*id, tab.webview.clone())).collect();
+                for (id, webview) in tabs {
+                    if on {
+                        self.clone().twitch_script_add(id, &webview);
+                    } else {
+                        self.twitch_script_remove(id, &webview);
+                    }
+                }
             }
             Cmd::DownloadPause { id } => self.with_download(id, |operation| unsafe {
                 let _ = operation.Pause();
@@ -1739,6 +1771,43 @@ impl State {
     }
 
     #[allow(unsafe_op_in_unsafe_fn)]
+    /// Pose le script anti-pub de Twitch dans une page et retient son identifiant.
+    fn twitch_script_add(self: Rc<Self>, id: TabId, webview: &ICoreWebView2) {
+        if self.twitch_scripts.borrow().contains_key(&id) {
+            return;
+        }
+        let state = self.clone();
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, script| {
+            match result {
+                Ok(()) if state.twitch_ads.get() && !state.twitch_scripts.borrow().contains_key(&id) => {
+                    state.twitch_scripts.borrow_mut().insert(id, script);
+                }
+                Ok(()) => {
+                    // (réglage coupé entre-temps, ou déjà posé : on le retire)
+                    let webview = state.tabs.borrow().get(&id).map(|tab| tab.webview.clone());
+                    if let Some(webview) = webview {
+                        let _ = unsafe { webview.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(script)) };
+                    }
+                }
+                Err(error) => mark(&format!("ECHEC script Twitch : {error}")),
+            }
+            Ok(())
+        }));
+        let result = unsafe {
+            webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(TWITCH_SCRIPT.as_str()), &handler)
+        };
+        if let Err(error) = result {
+            mark(&format!("ECHEC script Twitch : {error}"));
+        }
+    }
+
+    /// Retire le script anti-pub de Twitch d'une page, s'il y est.
+    fn twitch_script_remove(&self, id: TabId, webview: &ICoreWebView2) {
+        if let Some(script) = self.twitch_scripts.borrow_mut().remove(&id) {
+            let _ = unsafe { webview.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(script)) };
+        }
+    }
+
     unsafe fn listen(
         self: Rc<Self>,
         id: TabId,
@@ -1795,6 +1864,9 @@ impl State {
         // Le dernier geste fait dans la page : son script le dit à chaque
         // clic, d'où qu'il vienne (la page ou l'un de ses cadres).
         let intent = Rc::new(Cell::new(Intent::Plain(None)));
+        if self.twitch_ads.get() {
+            self.clone().twitch_script_add(id, webview);
+        }
         webview.AddScriptToExecuteOnDocumentCreated(
             &HSTRING::from(CLICK_SCRIPT),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|result, _| {

@@ -405,6 +405,18 @@ impl Browser {
                         ],
                     ),
                     Self::setting(
+                        t("Bloquer les pubs Twitch", "Block Twitch ads"),
+                        t(
+                            "Remplace les pubs des streams par le flux sans pub. S'applique au prochain chargement de Twitch.",
+                            "Swaps stream ads for the ad-free stream. Applies the next time Twitch loads.",
+                        ),
+                        self.on_off("twitch-ads", self.settings.block_twitch_ads, cx, |this, on| {
+                            this.settings.block_twitch_ads = on;
+                            this.settings.save();
+                            this.engine.send(Cmd::SetTwitchAdBlock(on));
+                        }),
+                    ),
+                    Self::setting(
                         t("Protection contre le pistage", "Tracking prevention"),
                         t("Le moteur bloque les traqueurs connus. Stricte en bloque davantage et peut casser certains sites ; une fenêtre privée est toujours stricte.", "The engine blocks known trackers. Strict blocks more of them and can break some sites; a private window is always strict."),
                         vec![

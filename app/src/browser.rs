@@ -765,6 +765,8 @@ impl Browser {
             },
         });
 
+        engine.send(Cmd::SetTwitchAdBlock(settings.block_twitch_ads));
+
         let active = session.active;
         let tabs = session
             .tabs

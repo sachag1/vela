@@ -214,6 +214,9 @@ pub struct Settings {
     pub assistant: String,
     /// Le bloqueur de publicité : 2 = standard, 3 = maximal.
     pub blocker_level: u8,
+    /// Retirer les publicités des streams Twitch (script vaft, voir
+    /// `twitch_vaft.js`).
+    pub block_twitch_ads: bool,
     /// La protection contre le pistage du moteur, au niveau strict (sinon
     /// équilibré). Toujours stricte en fenêtre privée.
     pub strict_tracking: bool,
@@ -252,6 +255,7 @@ impl Default for Settings {
             suggestions: true,
             assistant: "claude".into(),
             blocker_level: 3,
+            block_twitch_ads: true,
             strict_tracking: false,
             default_prompt: true,
             sleep_tabs: true,
