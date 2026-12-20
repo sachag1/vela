@@ -264,23 +264,35 @@ struct Reader<'a> {
     items: HashMap<&'a str, &'a Value>,
     /// Les enfants retrouvés par leur parent, pour qui ne liste pas les siens.
     by_parent: HashMap<&'a str, Vec<&'a str>>,
+    /// Ceux qu'une liste cite : leur place est là, pas chez leur parent.
+    listed: HashSet<&'a str>,
     /// Chaque élément n'est lu qu'une fois : une boucle ne tourne pas.
     seen: HashSet<&'a str>,
     out: Sidebar,
 }
 
 fn from_json(root: &Value) -> Sidebar {
-    let mut out = Sidebar::default();
+    let (mut out, mut seen) = (Sidebar::default(), HashSet::new());
     let mut claimed = HashSet::new();
+    let mut before = &Value::Null;
+    let mut containers = Vec::new();
     for container in root["sidebar"]["containers"].as_array().into_iter().flatten() {
-        if !container["items"].is_null() {
-            out = read_container(container, out, &mut claimed);
+        // Le contenu suit son étiquette. Celui de « Little Arc », la petite
+        // fenêtre volante, n'est pas un espace.
+        if !container["items"].is_null() && before["littleBrowser"].is_null() && container["littleBrowser"].is_null() {
+            containers.push(container);
         }
+        before = container;
+    }
+    // Si la barre y est deux fois, la copie la plus complète passe d'abord.
+    containers.sort_by_key(|container| std::cmp::Reverse(entries(&container["items"]).len()));
+    for container in containers {
+        (out, seen) = read_container(container, out, seen, &mut claimed);
     }
     out
 }
 
-fn read_container<'a>(container: &'a Value, out: Sidebar, claimed: &mut HashSet<String>) -> Sidebar {
+fn read_container<'a>(container: &'a Value, out: Sidebar, seen: HashSet<&'a str>, claimed: &mut HashSet<String>) -> (Sidebar, HashSet<&'a str>) {
     let all = entries(&container["items"]);
     let mut by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
     for &(id, item) in &all {
@@ -288,7 +300,8 @@ fn read_container<'a>(container: &'a Value, out: Sidebar, claimed: &mut HashSet<
             by_parent.entry(parent).or_default().push(id);
         }
     }
-    let mut reader = Reader { items: all.iter().copied().collect(), by_parent, seen: HashSet::new(), out };
+    let listed = all.iter().filter_map(|(_, item)| item["childrenIds"].as_array()).flatten().filter_map(Value::as_str).collect();
+    let mut reader = Reader { items: all.iter().copied().collect(), by_parent, listed, seen, out };
 
     // Les favoris du haut : une liste par profil, une seule chez Vela.
     let mut top: Vec<&str> = container["topAppsContainerIDs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -314,7 +327,7 @@ fn read_container<'a>(container: &'a Value, out: Sidebar, claimed: &mut HashSet<
             reader.walk(list, &key, "", kind, &[], 0);
         }
     }
-    reader.out
+    (reader.out, reader.seen)
 }
 
 /// Les deux listes d'un espace, `["pinned", id, "unpinned", id]` ou, plus
@@ -353,7 +366,8 @@ impl<'a> Reader<'a> {
         let item = self.items.get(id).copied().unwrap_or(&Value::Null);
         let data = &item["data"];
         if !data["tab"].is_null() {
-            let url = data["tab"]["savedURL"].as_str().unwrap_or_default().trim();
+            let address = |field: &str| data["tab"][field].as_str().map(str::trim).filter(|url| !url.is_empty());
+            let url = address("savedURL").or_else(|| address("currentURL")).unwrap_or_default();
             if !is_web_address(url, false) {
                 self.out.skipped += 1;
                 return;
@@ -363,10 +377,10 @@ impl<'a> Reader<'a> {
             self.out.tabs.push(saved_tab(space, folder, kind, url, title, if name == title { "" } else { name }));
             return;
         }
-        let children: Vec<&'a str> = match item["childrenIds"].as_array() {
-            Some(list) => list.iter().filter_map(Value::as_str).collect(),
-            None => self.by_parent.get(id).cloned().unwrap_or_default(),
-        };
+        // La liste d'Arc, puis ceux qui se disent d'ici sans qu'aucune liste
+        // ne les cite.
+        let mut children: Vec<&'a str> = item["childrenIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        children.extend(self.by_parent.get(id).into_iter().flatten().filter(|child| !self.listed.contains(*child)));
         let is_folder = !data["list"].is_null() || !data["tabGroup"].is_null();
         if is_folder && kind != Kind::Essential {
             let mut path = path.to_vec();
@@ -771,6 +785,57 @@ pub(crate) mod tests {
         let got = parse(value.to_string().as_bytes()).unwrap();
         assert_eq!(got.tabs.iter().map(brief).collect::<Vec<_>>(), [(Kind::Pinned, "https://a.example/", "")]);
         assert_eq!(got.skipped, 2);
+    }
+
+    #[test]
+    fn children_missing_from_the_list_are_kept() {
+        let value = json!({"sidebar": {"containers": [{
+            "items": [
+                holder("P", Value::Null, &["a"], Value::Null, json!({"itemContainer": {}})),
+                holder("f", json!("P"), &[], json!("Dossier oublié"), json!({"list": {}})),
+                tab("a", "P", "https://a.example/", "A", Value::Null),
+                tab("b", "f", "https://b.example/", "B", Value::Null),
+                // Déplacé : son parent est ancien, la liste de « U » le cite.
+                tab("c", "P", "https://c.example/", "C", Value::Null),
+                holder("U", Value::Null, &["c", "d"], Value::Null, json!({"itemContainer": {}})),
+                {"id": "d", "parentID": "U", "data": {"tab": {"savedURL": "", "currentURL": "https://d.example/"}}}
+            ],
+            "spaces": [{"id": "S", "title": "S", "containerIDs": ["pinned", "P", "unpinned", "U"]}]
+        }]}});
+        let got = parse(value.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            got.tabs.iter().map(brief).collect::<Vec<_>>(),
+            [
+                (Kind::Pinned, "https://a.example/", ""),
+                (Kind::Pinned, "https://b.example/", ""),
+                (Kind::Normal, "https://c.example/", ""),
+                (Kind::Normal, "https://d.example/", ""),
+            ]
+        );
+        assert_eq!(got.folders.len(), 1);
+        assert_eq!(got.tabs[1].folder, got.folders[0].id);
+    }
+
+    #[test]
+    fn little_arc_and_a_second_copy_add_nothing() {
+        let alone = parse(sample().to_string().as_bytes()).unwrap();
+        let mut value = sample();
+        let containers = value["sidebar"]["containers"].as_array_mut().unwrap();
+        let mut partial = containers[1].clone();
+        partial["items"].as_array_mut().unwrap().truncate(6);
+        containers.insert(1, partial);
+        containers.push(json!({"littleBrowser": {}}));
+        containers.push(json!({
+            "items": [
+                holder("LU", Value::Null, &["l1"], Value::Null, json!({"itemContainer": {}})),
+                tab("l1", "LU", "https://petite.example/", "Petite", Value::Null)
+            ],
+            "spaces": [{"id": "L", "containerIDs": ["unpinned", "LU"]}]
+        }));
+        let got = parse(value.to_string().as_bytes()).unwrap();
+        assert_eq!(got.spaces.len(), alone.spaces.len());
+        assert_eq!(got.tabs.iter().map(brief).collect::<Vec<_>>(), alone.tabs.iter().map(brief).collect::<Vec<_>>());
+        assert_eq!(got.folders.len(), alone.folders.len());
     }
 
     #[test]

@@ -30,7 +30,36 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 6] = [
+pub static RELEASES: [Release; 7] = [
+    Release {
+        version: "1.0.2",
+        notes: &[
+            Note {
+                lead: ("Arc s'arrête, vos onglets restent.", "Arc is ending, your tabs are staying."),
+                text: (
+                    "L'import retrouve maintenant les onglets qu'Arc oublie de citer dans ses dossiers. Il est dans les réglages.",
+                    "The import now finds the tabs Arc forgets to list in its folders. You will find it in settings.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Un import d'Arc plus propre.", "A cleaner Arc import."),
+                text: (
+                    "Les petites fenêtres « Little Arc » ne deviennent plus un espace en trop, et les favoris n'arrivent plus en double.",
+                    "Little Arc windows no longer turn into an extra space, and favourites no longer arrive twice.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Les pubs de Twitch bloquées.", "Twitch ads, blocked."),
+                text: (
+                    "Arrivé avec la 1.0.1 et activé d'office. Le réglage est dans Confidentialité.",
+                    "Added in 1.0.1 and on by default. The setting is under Privacy.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "1.0.0",
         notes: &[

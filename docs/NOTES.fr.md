@@ -503,6 +503,12 @@ ouvertures, photographie, page seule), `app/src/click.js` (script injecté),
 - `app/src/link_rules.rs` et `app/src/browser/rules_view.rs` : « les liens de
   ce site s'ouvrent dans cet espace ». La première règle qui correspond
   l'emporte ; naviguer dans un onglet déjà ouvert n'en applique aucune.
+- 1.0.2, d'après les lecteurs de Zen, Ardia, Blanc et Helium : un élément qui
+  nomme son parent sans être cité par aucune liste est repris, à la fin de son
+  dossier ; le contenu qui suit l'étiquette `littleBrowser` (Little Arc) est
+  passé ; si la barre figure deux fois, la copie la plus complète est lue
+  d'abord et l'autre n'ajoute que ce qui manque ; `currentURL` sert quand
+  `savedURL` est vide.
 - Pas encore vérifié sur un vrai fichier d'Arc, seulement sur des fichiers
   fabriqués d'après les projets publics qui les lisent.
 - Essais : `import-file:`, `link:<adresse>`, `rule-to:`, `rule-remove:`,
