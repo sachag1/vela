@@ -321,6 +321,9 @@ pub fn window_options(cx: &App) -> WindowOptions {
         // c'est `prepare_window` qui la montre.
         show: false,
         focus: !dev_background(),
+        // Plus petite, la barre latérale ne laisserait plus rien à la page.
+        // (un quart d'un écran de 1366 × 768 reste possible)
+        window_min_size: Some(gpui::size(px(480.), px(360.))),
         ..Default::default()
     }
 }

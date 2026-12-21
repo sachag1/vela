@@ -94,6 +94,8 @@ const TOP_HEIGHT: f32 = 36.0;
 const SIDEBAR_WIDTH: f32 = 248.0;
 const ROW_HEIGHT: f32 = 34.0;
 const BAR_WIDTH: f32 = 620.0;
+/// En dessous de cette hauteur, la barre latérale défile d'un bloc.
+const SHORT_WINDOW: f32 = 600.0;
 const BAR_FIELD: f32 = 56.0;
 const BAR_ROW: f32 = 42.0;
 
@@ -421,6 +423,8 @@ struct Bar {
     suggestions: Vec<String>,
     generation: u64,
     typed_length: usize,
+    /// Dans une petite fenêtre, les propositions défilent.
+    scroll: gpui::ScrollHandle,
 }
 
 pub struct Browser {
@@ -2612,6 +2616,7 @@ impl Browser {
             suggestions: Vec::new(),
             generation: 0,
             typed_length: 0,
+            scroll: gpui::ScrollHandle::new(),
         });
         self.refresh_rows(cx);
         // Le clavier passe de la page à l'interface.
@@ -2682,6 +2687,7 @@ impl Browser {
         if let Some(bar) = &mut self.bar {
             bar.selected = bar.selected.min(rows.len().saturating_sub(1));
             bar.rows = rows;
+            bar.scroll.scroll_to_item(bar.selected);
         }
     }
 
@@ -2815,10 +2821,12 @@ impl Browser {
                 "enter" => return self.submit(modifiers.control, window, cx),
                 "down" if count > 0 => {
                     bar.selected = (bar.selected + 1) % count;
+                    bar.scroll.scroll_to_item(bar.selected);
                     return cx.notify();
                 }
                 "up" if count > 0 => {
                     bar.selected = (bar.selected + count - 1) % count;
+                    bar.scroll.scroll_to_item(bar.selected);
                     return cx.notify();
                 }
                 "tab" if !modifiers.control => {
@@ -2896,11 +2904,17 @@ impl Browser {
     /// Le rectangle de la barre de commande, pour `rows` lignes.
     fn bar_bounds(view: Size<Pixels>, rows: usize) -> Bounds<Pixels> {
         let width = BAR_WIDTH.min(f32::from(view.width) * 0.9);
-        let height = BAR_FIELD + if rows > 0 { rows as f32 * BAR_ROW + 10.0 } else { 0.0 };
+        // (sous le champ : un trait, 8 px au-dessus et au-dessous de la liste,
+        // et le contour)
+        let height = BAR_FIELD + if rows > 0 { rows as f32 * BAR_ROW + 19.0 } else { 0.0 };
+        // Une petite fenêtre : la barre remonte d'abord, puis sa liste défile.
+        let room = f32::from(view.height) - 12.0;
+        let top = (f32::from(view.height) * 0.18).round().min(room - height).max(12.0);
+        let height = height.min(room - top).max(BAR_FIELD);
         Bounds::new(
             point(
                 px(((f32::from(view.width) - width) / 2.0).round()),
-                px((f32::from(view.height) * 0.18).round()),
+                px(top),
             ),
             size(px(width), px(height)),
         )
@@ -3344,7 +3358,7 @@ impl Browser {
             )
     }
 
-    fn sidebar(&self, slide: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, slide: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let space = self.space_id();
         let host = self
             .active_tab()
@@ -3578,6 +3592,10 @@ impl Browser {
                     }))
                     .child("\u{E712}"),
             );
+        // Une fenêtre basse n'a pas la place des deux listes : les onglets, les
+        // favoris et les essentiels défilent alors ensemble, entre l'adresse
+        // et les boutons du bas, qui restent toujours là.
+        let short = height < SHORT_WINDOW;
         // Après un changement d'espace, les deux listes arrivent en glissant.
         let (lane, lane_alpha) = self.motion.space();
         let pinned = div()
@@ -3587,7 +3605,7 @@ impl Browser {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .min_h_0()
+            .map(|list| if short { list.flex_none() } else { list.min_h_0() })
             .child(header);
         // Beaucoup de favoris ouverts : les épinglés défilent, et laissent
         // toujours de la place aux onglets en dessous.
@@ -3616,8 +3634,7 @@ impl Browser {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .flex_1()
-            .min_h(px(150.))
+            .map(|list| if short { list.flex_none() } else { list.flex_1().min_h(px(150.)) })
             .overflow_y_scroll()
             .on_drop(cx.listener(|this, dragged: &DraggedTab, _window, cx| {
                 this.move_tab(dragged.id, DropTarget::NormalEnd);
@@ -3919,13 +3936,31 @@ impl Browser {
             .children(self.highlight_glide(slide))
             .child(navigation)
             .child(address)
-            .child(essentials)
-            .child(pinned)
-            .child(div().h(px(1.)).mx(px(6.)).flex_none().bg(rgba(th().stroke)))
-            .child(new_tab)
-            .child(normal)
-            .children(self.tidy_strip(cx))
-            .children(default_button)
+            .map(|bar| {
+                let line = div().h(px(1.)).mx(px(6.)).flex_none().bg(rgba(th().stroke));
+                if !short {
+                    return bar.child(essentials).child(pinned).child(line).child(new_tab).child(normal);
+                }
+                bar.child(
+                    div()
+                        .id("sidebar-lists")
+                        .mx(px(-10.))
+                        .px(px(10.))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(essentials)
+                        .child(pinned)
+                        .child(line)
+                        .child(new_tab)
+                        .child(normal),
+                )
+            })
+            // (ce qui peut attendre une fenêtre plus grande)
+            .when(!short, |bar| bar.children(self.tidy_strip(cx)).children(default_button))
             .children(update_button)
             .children(player)
             .children(self.downloads_pill(slide, cx))
@@ -4056,7 +4091,16 @@ impl Browser {
 
     fn command_bar(&self, bar: &Bar, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
         let alpha = self.motion.bar_frame(bounds).1;
-        let mut list = div().flex().flex_col().px(px(8.)).pb(px(8.));
+        let mut list = div()
+            .id("bar-rows")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&bar.scroll)
+            .px(px(8.))
+            .pb(px(8.));
         for (index, row) in bar.rows.iter().enumerate() {
             let selected = index == bar.selected;
             let (row_alpha, row_drop) = self.motion.bar_row(index);
@@ -4448,7 +4492,7 @@ impl Render for Browser {
                                 .left(px(slide))
                                 .top_0()
                                 .h_full()
-                                .child(self.sidebar(slide, cx)),
+                                .child(self.sidebar(slide, height, cx)),
                         ),
                 );
             }
@@ -4581,5 +4625,22 @@ impl Render for Browser {
             );
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_stays_in_the_window() {
+        for (width, height) in [(1360., 860.), (720., 480.), (480., 360.), (300., 120.)] {
+            for rows in 0..9 {
+                let bounds = Browser::bar_bounds(size(px(width), px(height)), rows);
+                assert!(bounds.origin.y >= px(12.) && bounds.bottom() <= px(height - 12.), "{height} {rows}");
+            }
+        }
+        // Une fenêtre ordinaire : la barre reste à sa place.
+        assert_eq!(Browser::bar_bounds(size(px(1360.), px(860.)), 8).origin.y, px(155.));
     }
 }
