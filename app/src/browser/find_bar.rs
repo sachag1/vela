@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use super::{Browser, ICONS, TOP_HEIGHT};
+use crate::one_line::one_line;
 use crate::{
     dev::t,
     engine::Cmd,
@@ -213,12 +214,10 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .line_clamp(1)
-                    .text_ellipsis()
                     .px(px(6.))
                     .text_size(px(12.))
                     .text_color(rgb(th().dim))
-                    .child(counter),
+                    .child(one_line(counter)),
             )
             .child(self.find_button("find-prev", "\u{E70E}", cx, |this, window, cx| this.find_step(false, window, cx)))
             .child(self.find_button("find-next", "\u{E70D}", cx, |this, window, cx| this.find_step(true, window, cx)))

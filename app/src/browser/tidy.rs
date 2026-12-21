@@ -21,6 +21,7 @@ use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, SharedString};
 use serde::{Deserialize, Serialize};
 
 use super::{bezier, folders, motion, Browser, Kind, TabId, Tip, ICONS, ROW_HEIGHT};
+use crate::one_line::one_line;
 use crate::{
     brain::{self, tidy::Group, tidy::Page, tidy::Standing},
     dev::t,
@@ -643,7 +644,7 @@ impl Browser {
     /// Sous la liste des onglets : le bouton « Ranger », ou ce que le rangement a à dire.
     pub(super) fn tidy_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dim = |text: SharedString| div().text_color(rgb(th().dim)).child(text).into_any_element();
-        let line = |text: SharedString| div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(text);
+        let line = |text: SharedString| div().flex_1().min_w_0().overflow_hidden().child(one_line(text));
         if self.tidy.ask || self.tidy.wanted {
             let size = brain::size_label();
             return Some(match brain::state() {

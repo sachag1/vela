@@ -21,6 +21,7 @@ use gpui::{
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 
 use super::{settings_view, Browser, ICONS, TOP_HEIGHT};
+use crate::one_line::one_line;
 use crate::{
     dev::t,
     engine::{tweaks::TweakCmd, Cmd, TabId},
@@ -769,7 +770,7 @@ impl Browser {
                     .gap(px(6.))
                     .rounded(px(9.))
                     .hover(|style| style.bg(rgba(th().hover)))
-                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().text_size(px(12.5)).child(label))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_size(px(12.5)).child(one_line(label)))
                     .child(
                         div()
                             .id(("tweaks-restore", row))
@@ -931,9 +932,7 @@ impl Browser {
                         div()
                             .pl(px(indent as f32 * 6.5))
                             .overflow_hidden()
-                            .line_clamp(1)
-                            .text_ellipsis()
-                            .child(line.trim_start().to_string())
+                            .child(one_line(line.trim_start().to_string()))
                     }))
                     .when(more > 0, |code| code.child(format!("… (+{more})")))
                     .into_any_element(),
@@ -971,11 +970,9 @@ impl Browser {
                         div()
                             .min_w_0()
                             .overflow_hidden()
-                            .line_clamp(1)
-                            .text_ellipsis()
                             .text_size(px(12.))
                             .text_color(rgb(th().dim))
-                            .child(key.clone().unwrap_or_default()),
+                            .child(one_line(key.clone().unwrap_or_default())),
                     ),
             )
             .when(key.is_some(), |header| {

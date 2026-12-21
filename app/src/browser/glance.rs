@@ -37,6 +37,7 @@ use image::{Frame, RgbaImage};
 use vela_shell::{trace::mark, FrameRect};
 
 use super::{Anim, Browser, Tab, Tip, ICONS, ROW_HEIGHT};
+use crate::one_line::one_line;
 use crate::{
     dev::t,
     engine::{Cmd, Event, TabId},
@@ -983,7 +984,7 @@ impl Browser {
                                 .text_color(rgb(th().dim))
                                 .child(t("Ouvert dans un nouvel onglet", "Opened in a new tab")),
                         )
-                        .child(div().overflow_hidden().line_clamp(1).text_ellipsis().text_size(px(13.)).child(tab.title.clone())),
+                        .child(div().overflow_hidden().text_size(px(13.)).child(one_line(tab.title.clone()))),
                 )
                 .into_any_element(),
         )

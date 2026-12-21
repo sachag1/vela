@@ -19,6 +19,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 use super::{bezier, Browser, Tip, ICONS, ROW_HEIGHT};
+use crate::one_line::one_line;
 use crate::{
     dev::t,
     downloads::{self, Change, Download, Downloads, Status},
@@ -494,19 +495,19 @@ impl Browser {
                     .flex_col()
                     .child(
                         div()
-                            .overflow_hidden().line_clamp(1).text_ellipsis()
+                            .overflow_hidden()
                             .text_size(px(13.))
                             .text_color(if faded { rgb(th().dim) } else { rgb(th().text) })
                             .when(missing, |name| name.line_through())
-                            .child(name),
+                            .child(one_line(name)),
                     )
                     .child(
                         div()
                             .mt(px(2.))
-                            .overflow_hidden().line_clamp(1).text_ellipsis()
+                            .overflow_hidden()
                             .text_size(px(11.5))
                             .text_color(rgb(th().dim))
-                            .child(detail(item, missing)),
+                            .child(one_line(detail(item, missing))),
                     )
                     .children(bar),
             )
@@ -744,7 +745,7 @@ impl Browser {
                                     ring(fraction, Hsla::from(rgb(th().text)), Hsla::from(rgba(0xffffff2e)))
                                 })),
                         )
-                        .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(label))
+                        .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(label)))
                         .child(div().flex_none().text_size(px(11.5)).text_color(rgb(th().dim)).child(side)),
                 )
                 .into_any_element(),

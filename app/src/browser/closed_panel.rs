@@ -9,6 +9,7 @@ use gpui::{div, prelude::*, px, rgb, rgba, uniform_list, AnyElement, Bounds, Con
 use serde::{Deserialize, Serialize};
 
 use super::{bezier, Browser, ICONS};
+use crate::one_line::one_line;
 use crate::{dev::t, settings::th, store};
 
 const APPEAR: (f32, [f32; 4]) = (0.18, [0.25, 1.0, 0.5, 1.0]);
@@ -240,18 +241,16 @@ impl Browser {
                     .flex()
                     .items_baseline()
                     .gap(px(10.))
-                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().text_size(px(13.)).child(name))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_size(px(13.)).child(one_line(name)))
                     .child(
                         div()
                             .min_w_0()
                             .max_w(px(190.))
                             .flex_none()
                             .overflow_hidden()
-                            .line_clamp(1)
-                            .text_ellipsis()
                             .text_size(px(11.5))
                             .text_color(rgba(th().faint))
-                            .child(host),
+                            .child(one_line(host)),
                     ),
             )
             .child(div().flex_none().text_size(px(11.5)).text_color(rgb(th().dim)).child(when))
@@ -274,11 +273,9 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .line_clamp(1)
-                    .text_ellipsis()
                     .text_size(px(15.))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(t("Onglets fermés récemment", "Recently closed tabs")),
+                    .child(one_line(t("Onglets fermés récemment", "Recently closed tabs"))),
             )
             .child(
                 div()

@@ -26,6 +26,7 @@ use gpui::{div, img, point, prelude::*, px, rgb, rgba, AnyElement, BoxShadow, Co
 use image::{Frame, RgbImage, RgbaImage};
 
 use super::{motion, Anim, Browser, SIDEBAR_WIDTH};
+use crate::one_line::one_line;
 use crate::{
     engine::{Cmd, Event, TabId},
     settings::th,
@@ -634,7 +635,7 @@ impl Browser {
                         .gap(px(3.))
                         .child(div().text_size(px(12.5)).line_height(px(17.)).text_color(rgb(th().text)).line_clamp(2).child(tab.label().to_string()))
                         .when(!host.is_empty(), |text| {
-                            text.child(div().text_size(px(11.)).text_color(rgb(th().dim)).line_clamp(1).text_ellipsis().child(host))
+                            text.child(div().text_size(px(11.)).text_color(rgb(th().dim)).child(one_line(host)))
                         }),
                 )
                 .into_any_element(),

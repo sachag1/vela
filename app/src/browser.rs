@@ -73,6 +73,7 @@ use windows::Win32::{
     },
 };
 
+use crate::one_line::one_line;
 use crate::{
     dev::{self, t},
     blocker,
@@ -376,7 +377,7 @@ impl Render for DraggedTab {
             .text_size(px(13.))
             .text_color(rgb(th().text))
             .when_some(self.icon.clone(), |row, icon| row.child(img(icon).size(px(14.)).rounded(px(3.))))
-            .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(self.title.clone()))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(self.title.clone())))
     }
 }
 
@@ -3312,7 +3313,7 @@ impl Browser {
                     .child(if self.tab_rename.id == Some(id) {
                         self.tab_rename_field()
                     } else {
-                        div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(tab.label().to_string()).into_any_element()
+                        div().flex_1().min_w_0().overflow_hidden().child(one_line(tab.label().to_string())).into_any_element()
                     })
                     // La croix : sur tout onglet ordinaire, même pas encore
                     // chargé ; sur un onglet épinglé, seulement s'il est
@@ -3374,7 +3375,7 @@ impl Browser {
                             .text_color(rgb(th().dim))
                             .child(command_bar::ICON_SEARCH),
                     )
-                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(host))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(host)))
                     // L'étoile : la page est-elle un favori ? Un clic propose les dossiers.
                     .when(self.active_tab().is_some_and(|tab| store::is_web_address(&tab.url, false)), |row| {
                         let marked = self.active.is_some_and(|id| self.tab_is_bookmark(id));
@@ -3555,7 +3556,7 @@ impl Browser {
                     .text_size(px(9.))
                     .child(if folded { "\u{E76C}" } else { "\u{E70D}" }),
             )
-            .child(div().flex_1().overflow_hidden().line_clamp(1).text_ellipsis().child(name))
+            .child(div().flex_1().overflow_hidden().child(one_line(name)))
             // Au survol : de quoi personnaliser l'espace, ou le supprimer.
             .child(
                 div()
@@ -3860,7 +3861,7 @@ impl Browser {
                         .items_center()
                         .gap(px(10.))
                         .child(div().font_family(ICONS).text_size(px(12.)).child("\u{E774}"))
-                        .child(div().flex_1().overflow_hidden().line_clamp(1).text_ellipsis().child(t("Définir par défaut", "Set as default")))
+                        .child(div().flex_1().overflow_hidden().child(one_line(t("Définir par défaut", "Set as default"))))
                         .child(
                             div()
                                 .id("dismiss-default")
@@ -4045,7 +4046,7 @@ impl Browser {
                                     .group_hover(group, |style| style.text_color(rgb(th().text)))
                                     .child(glyph),
                             )
-                            .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(text)),
+                            .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(text))),
                     )
                 }
             };
@@ -4095,16 +4096,16 @@ impl Browser {
                             .text_color(rgb(th().dim))
                             .child(row.icon),
                     )
-                    .child(div().flex_shrink().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().text_size(px(14.)).child(row.title.clone()))
+                    .child(div().flex_shrink().min_w_0().overflow_hidden().text_size(px(14.)).child(one_line(row.title.clone())))
                     .when(!row.detail.is_empty(), |line| {
                         line.child(
                             div()
                                 .flex_shrink()
                                 .min_w_0()
-                                .overflow_hidden().line_clamp(1).text_ellipsis()
+                                .overflow_hidden()
                                 .text_size(px(12.))
                                 .text_color(rgba(th().faint))
-                                .child(row.detail.clone()),
+                                .child(one_line(row.detail.clone())),
                         )
                     })
                     .child(div().flex_1())
@@ -4417,10 +4418,10 @@ impl Render for Browser {
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .overflow_hidden().line_clamp(1).text_ellipsis()
+                                                .overflow_hidden()
                                                 .text_size(px(12.))
                                                 .text_color(rgb(th().dim))
-                                                .child(title),
+                                                .child(one_line(title)),
                                         ),
                                 )
                                 .children(buttons),

@@ -11,6 +11,7 @@ use gpui::{
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 
 use super::{settings_view::Section, Browser};
+use crate::one_line::one_line;
 use crate::{
     dev::t,
     engine::Cmd,
@@ -210,7 +211,7 @@ impl Browser {
             div()
                 .id("whats-new-link")
                 .min_w_0()
-                .overflow_hidden().line_clamp(1).text_ellipsis()
+                .overflow_hidden()
                 .text_size(px(12.))
                 .text_color(rgb(th().dim))
                 .cursor_pointer()
@@ -219,7 +220,7 @@ impl Browser {
                     this.whats_new = None;
                     this.open(url.clone(), window, cx);
                 }))
-                .child(t("Notes complètes sur GitHub", "Full release notes on GitHub"))
+                .child(one_line(t("Notes complètes sur GitHub", "Full release notes on GitHub")))
         };
         let button = div()
             .id("whats-new-close")

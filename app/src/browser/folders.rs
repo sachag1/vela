@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, SharedString, Window};
 
 use super::{favorites, spaces::icon_font, Browser, DraggedTab, DropTarget, Kind, Tab, TabId, ICONS};
+use crate::one_line::one_line;
 use crate::{dev::t, settings::{space_color, th}, store::SavedFolder, sync::folders::OTHERS};
 
 /// Un dossier qu'on fait glisser.
@@ -56,7 +57,7 @@ impl gpui::Render for DraggedFolder {
             .text_size(px(13.))
             .text_color(rgb(th().text))
             .child(div().font_family(icon_font(&self.icon)).text_size(px(12.)).text_color(rgb(self.color.unwrap_or(th().text))).child(self.icon.clone()))
-            .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(self.name.clone()))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(self.name.clone())))
     }
 }
 
@@ -574,7 +575,7 @@ impl Browser {
                     .child(text)
             };
             row = row
-                .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(label))
+                .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(label)))
                 .child(button("folder-yes", t("Oui", "Yes")).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.close_folder(&yes, window, cx);
@@ -585,7 +586,7 @@ impl Browser {
                     cx.notify();
                 })));
         } else {
-            row = row.child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(name));
+            row = row.child(div().flex_1().min_w_0().overflow_hidden().child(one_line(name)));
             if folder.collapsed {
                 row = row.child(div().flex_none().text_size(px(11.)).child(count.to_string()));
             }

@@ -31,6 +31,7 @@ use gpui::{
 use vela_shell::trace::mark;
 
 use super::{folders, motion, thumbs, Anim, Browser, DraggedTab, DropTarget, Tab, Tip, ICONS, TOP_HEIGHT};
+use crate::one_line::one_line;
 use crate::{
     dev::t,
     engine::TabId,
@@ -1350,7 +1351,7 @@ impl Browser {
                             .text_size(px(12.))
                             .text_color(rgb(th().dim))
                             .child(div().flex_none().font_family(ICONS).text_size(px(11.)).text_color(glyph_color).child(group.glyph.clone()))
-                            .child(div().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(group.name.clone()))
+                            .child(div().min_w_0().overflow_hidden().child(one_line(group.name.clone())))
                             .when(count > 0, |row| row.child(div().flex_none().text_size(px(11.)).text_color(rgba(th().faint)).child(count.to_string()))),
                     )
                     .when(count == 0, |zone| {
@@ -1440,7 +1441,7 @@ impl Browser {
                                         .justify_center()
                                         .text_size(px(11.5))
                                         .text_color(rgb(th().dim))
-                                        .child(div().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(host)),
+                                        .child(div().min_w_0().overflow_hidden().child(one_line(host))),
                                 )
                             })
                             .when(closable && live && (view.hovered == Some(id) || chosen), |card| {
@@ -1482,7 +1483,7 @@ impl Browser {
                             .text_color(if current || chosen { rgb(th().text) } else { rgb(th().dim) })
                             .when(current, |row| row.font_weight(gpui::FontWeight::MEDIUM))
                             .child(div().flex_none().when(!tab.loaded, |icon| icon.opacity(0.6)).child(Self::favicon(tab, 14.)))
-                            .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(name)),
+                            .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(name))),
                     ),
             );
         }
@@ -1540,11 +1541,9 @@ impl Browser {
                             div()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .line_clamp(1)
-                                .text_ellipsis()
                                 .text_size(px(13.))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(name.clone()),
+                                .child(one_line(name.clone())),
                         )
                     }),
             );

@@ -375,18 +375,16 @@ impl Browser {
                                     .flex()
                                     .items_baseline()
                                     .gap(px(10.))
-                                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().text_size(px(13.)).child(name))
+                                    .child(div().flex_1().min_w_0().overflow_hidden().text_size(px(13.)).child(crate::one_line::one_line(name)))
                                     .child(
                                         div()
                                             .min_w_0()
                                             .max_w(px(190.))
                                             .flex_none()
                                             .overflow_hidden()
-                                            .line_clamp(1)
-                                            .text_ellipsis()
                                             .text_size(px(11.5))
                                             .text_color(rgba(th().faint))
-                                            .child(host),
+                                            .child(crate::one_line::one_line(host)),
                                     ),
                             )
                             .child(div().w_full().overflow_hidden().map(|line| if alone { line.whitespace_nowrap() } else { line.line_clamp(2) }).text_ellipsis().text_size(px(12.)).line_height(px(16.)).text_color(rgb(th().dim)).child(excerpt)),

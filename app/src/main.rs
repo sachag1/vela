@@ -22,6 +22,7 @@ mod instance;
 mod keys;
 mod link_rules;
 mod markdown;
+mod one_line;
 mod pip;
 mod private;
 mod recall;

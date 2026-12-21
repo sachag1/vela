@@ -18,6 +18,7 @@ use image::{Frame, RgbImage, RgbaImage};
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 
 use super::{motion, split::Layout, Anim, Browser, ICONS, TOP_HEIGHT};
+use crate::one_line::one_line;
 use crate::{
     capture::{self, Shot},
     dev::t,
@@ -515,7 +516,7 @@ impl Browser {
                     .gap(px(12.))
                     .opacity(appear)
                     .child(div().flex_none().font_family(ICONS).text_size(px(14.)).text_color(rgb(th().dim)).child(glyph))
-                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(text)),
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(text))),
             )
             .into_any_element()
     }
@@ -590,7 +591,7 @@ impl Browser {
         buttons.push(self.capture_button("capture-copy", t("Copier", "Copy"), cx, |this, cx| this.capture_copy_again(cx)));
         let name = card.file.as_deref().and_then(|file| file.rsplit(['\\', '/']).next()).unwrap_or("").to_string();
         let (wide, tall) = card.thumbnail_size;
-        let line = |text: SharedString| div().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(text);
+        let line = |text: SharedString| div().min_w_0().overflow_hidden().child(one_line(text));
         let picture = div()
             .w(px(98.))
             .h(px(66.))

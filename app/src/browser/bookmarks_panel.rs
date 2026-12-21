@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use super::{bezier, Browser, Tip, ICONS};
+use crate::one_line::one_line;
 use crate::{
     dev::t,
     engine::Cmd,
@@ -434,20 +435,16 @@ impl Browser {
                     .flex()
                     .items_baseline()
                     .gap(px(10.))
-                    // (`line_clamp` et non `truncate` : gpui garde la première mesure d'un
-                    // texte sans retour à la ligne, et les « … » n'arrivent jamais)
-                    .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().text_size(px(13.)).child(name))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_size(px(13.)).child(one_line(name)))
                     .child(
                         div()
                             .min_w_0()
                             .max_w(px(190.))
                             .flex_none()
                             .overflow_hidden()
-                            .line_clamp(1)
-                            .text_ellipsis()
                             .text_size(px(11.5))
                             .text_color(rgba(th().faint))
-                            .child(host),
+                            .child(one_line(host)),
                     )
                     .into_any_element()
             })
@@ -480,11 +477,9 @@ impl Browser {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .line_clamp(1)
-                    .text_ellipsis()
                     .text_size(px(15.))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(t("Favoris", "Bookmarks")),
+                    .child(one_line(t("Favoris", "Bookmarks"))),
             )
             .child(self.field("bookmarks-search", &self.bookmarks_panel.search, 220., cx))
             .child(

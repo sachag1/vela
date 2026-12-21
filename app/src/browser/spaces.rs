@@ -10,6 +10,7 @@ use super::{
     folders::{glyph, label},
     Browser, Cmd, Kind, Tab, TabId, Tip, ICONS, SIDEBAR_WIDTH,
 };
+use crate::one_line::one_line;
 use crate::{
     dev::t,
     settings::{space_color, th, tint, SPACE_COLORS},
@@ -479,7 +480,7 @@ impl Browser {
                 .cursor_pointer()
                 .bg(rgba(if strong { 0xffffff1c } else { 0xffffff0a }))
                 .hover(|style| style.bg(rgba(0xffffff2e)))
-                .child(div().flex_1().min_w_0().overflow_hidden().line_clamp(1).text_ellipsis().child(text))
+                .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(text)))
         };
         let (keep, all) = (id.to_string(), id.to_string());
         panel
