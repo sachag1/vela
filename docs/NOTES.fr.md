@@ -45,10 +45,6 @@ mémoire.
 - **Session** gardée dans `%LOCALAPPDATA%\Vela` (`session.json`, `history.tsv`,
   `bookmarks.tsv`, `icons/`, `Profile/` pour WebView2, `settings.json` facultatif).
 
-Pas encore là, entre autres : interface des extensions (icônes, panneaux),
-vue scindée, dossiers, renommage, mode lecture, téléchargements dans la barre,
-réglages, navigateur par défaut, serveur MCP pour agents.
-
 ## Ce qu'il y a
 
 ```
@@ -447,6 +443,22 @@ ouvertures, photographie, page seule), `app/src/click.js` (script injecté),
   s'efface après son retour ; sans cet ordre, une image vide passe.
 - Essais : `overview`, `overview-type:`, `overview-key:`, `overview-space:`,
   `overview-open:`, `overview-close:`, `overview-scroll:`.
+
+## Remonter le temps
+
+- `app/src/browser/past.rs` : une copie de la session par jour dans `past/`,
+  14 gardées, écrites sur un fil à part. Elle dit le dernier état d'un jour :
+  elle est écrite au premier changement du lendemain, ou au démarrage suivant.
+  `app/src/browser/overview/past_view.rs` : la grille d'un autre jour.
+- La copie vient de l'état en mémoire, pas de `session.json` : les épinglés
+  d'un dossier n'y sont pas tous.
+- Regarder ne change rien. Reprendre ajoute ce qui manque, sans fermer ni
+  charger de page. Un espace supprimé revient avec un identifiant neuf : le
+  compte garde la trace de l'ancien et l'effacerait encore.
+- Une session perdue au démarrage est reprise de la dernière copie.
+- Effacer l'historique efface aussi les copies de la période.
+- Essais : `overview-past`, `overview-past-day:N`, `overview-past-take:N`,
+  `overview-past-space:N`.
 
 ## Vidéo flottante (1.0)
 

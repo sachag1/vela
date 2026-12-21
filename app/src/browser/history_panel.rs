@@ -108,7 +108,7 @@ impl HistoryPanel {
 
 /// Le décalage de l'heure locale à cet instant, en secondes (l'heure d'été
 /// de ce jour-là, pas celle d'aujourd'hui).
-fn local_offset_at(time: u64) -> i64 {
+pub(super) fn local_offset_at(time: u64) -> i64 {
     use windows::Win32::{
         Foundation::{FILETIME, SYSTEMTIME},
         System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
@@ -141,28 +141,28 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// Le numéro du jour local (jours depuis 1970) d'un instant.
-fn day_number(time: u64, offset: &dyn Fn(u64) -> i64) -> i64 {
+pub(super) fn day_number(time: u64, offset: &dyn Fn(u64) -> i64) -> i64 {
     (time as i64 + offset(time)).div_euclid(86_400)
 }
 
 /// L'heure locale d'un instant : « 14:05 ».
-fn clock_text(time: u64, offset: &dyn Fn(u64) -> i64) -> String {
+pub(super) fn clock_text(time: u64, offset: &dyn Fn(u64) -> i64) -> String {
     let local = (time as i64 + offset(time)).rem_euclid(86_400);
     format!("{:02}:{:02}", local / 3600, local % 3600 / 60)
 }
 
-const MONTHS_FR: [&str; 12] = [
+pub(super) const MONTHS_FR: [&str; 12] = [
     "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre",
 ];
-const MONTHS_EN: [&str; 12] = [
+pub(super) const MONTHS_EN: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
 ];
-const DAYS_FR: [&str; 7] = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
-const DAYS_EN: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+pub(super) const DAYS_FR: [&str; 7] = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
+pub(super) const DAYS_EN: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /// Le titre d'un jour : Aujourd'hui, Hier, puis la date écrite (l'année
 /// seulement si ce n'est pas l'année en cours).
-fn day_label(day: i64, today: i64, french: bool) -> String {
+pub(super) fn day_label(day: i64, today: i64, french: bool) -> String {
     if day == today {
         return if french { "Aujourd'hui" } else { "Today" }.to_string();
     }
@@ -387,6 +387,7 @@ impl Browser {
         self.closed_save();
         self.history_panel.removed = Some(Instant::now());
         self.thumbs_forget_page(url);
+        self.past_forget_page(url);
         cx.notify();
     }
 
@@ -398,6 +399,7 @@ impl Browser {
         // (les onglets fermés de la période partent avec elle)
         super::closed_panel::forget_since(&mut self.closed, since);
         self.thumbs_forget(Some(since));
+        self.past_forget_since(Some(since));
         self.closed_save();
         self.history_panel.menu = Menu::Closed;
         self.say(if count == 0 {

@@ -40,6 +40,8 @@ mod tour_art;
 mod tour_view;
 mod whats_new_view;
 mod overview;
+mod past;
+pub(crate) use past::{past_rescue, past_start};
 mod thumbs;
 mod capture_view;
 mod pip_view;
@@ -588,6 +590,8 @@ pub struct Browser {
     /// La vidéo flottante, et la capture en cours.
     pip: pip_view::PipState,
     capture: capture_view::CaptureState,
+    /// La session à la dernière sauvegarde, pour la copie du jour.
+    past_last: past::Last,
     dirty: bool,
     ticks: u64,
     tidy: tidy::Tidy,
@@ -902,6 +906,7 @@ impl Browser {
             overview: None,
             pip: Default::default(),
             capture: Default::default(),
+            past_last: None,
             dirty: false,
             ticks: 0,
             tidy: tidy::Tidy::default(),
@@ -1107,7 +1112,7 @@ impl Browser {
         if self.private {
             return;
         }
-        Session {
+        let mut session = Session {
             spaces: self.spaces.clone(),
             current_space: self.current_space,
             tabs: self
@@ -1122,8 +1127,12 @@ impl Browser {
             folders: self.folders.iter().filter(|folder| folder.kind != Kind::Pinned).cloned().collect(),
             split: self.split_pair().map(|pair| [pair.left, pair.right]),
             split_ratio: self.split_ratio,
-        }
-        .save();
+        };
+        session.save();
+        // (la copie du jour, elle, garde aussi les favoris)
+        session.tabs.extend(self.tabs.iter().filter(|tab| tab.is_mark()).map(Tab::saved));
+        session.folders.extend(self.folders.iter().filter(|folder| folder.kind == Kind::Pinned).cloned());
+        self.past_note(session);
     }
 
     /// Écrit tout, tout de suite : la session, l'historique et les favoris.
@@ -1132,6 +1141,7 @@ impl Browser {
         if !self.private {
             self.history.save_if_dirty();
             crate::recall::flush();
+            past::flush();
         }
         safe::flush();
     }
@@ -1146,7 +1156,9 @@ impl Browser {
         if found.is_empty() {
             return;
         }
-        let text = if found.contains(&Found::Lost) {
+        let text = if past::rescued() {
+            t("Session abîmée : les onglets du dernier jour gardé sont repris", "Damaged session: the tabs of the last day kept are back")
+        } else if found.contains(&Found::Lost) {
             t("Un fichier de Vela était abîmé : il est gardé à côté", "One of Vela’s files was damaged: it was set aside")
         } else {
             t("Un fichier de Vela était abîmé : sa dernière copie est reprise", "One of Vela’s files was damaged: its last copy is back")

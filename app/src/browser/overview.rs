@@ -30,7 +30,9 @@ use gpui::{
 };
 use vela_shell::trace::mark;
 
-use super::{folders, motion, thumbs, Anim, Browser, DraggedTab, DropTarget, Tab, Tip, ICONS, TOP_HEIGHT};
+mod past_view;
+
+use super::{folders, motion, past, thumbs, Anim, Browser, DraggedTab, DropTarget, Tab, Tip, ICONS, TOP_HEIGHT};
 use crate::one_line::one_line;
 use crate::{
     dev::t,
@@ -354,6 +356,10 @@ pub(super) struct Overview {
     aspect: f32,
     frame: u64,
     live: Instant,
+    /// Les jours où l'on peut remonter, du plus récent au plus ancien.
+    days: Vec<u64>,
+    /// Celui qu'on regarde, à la place de maintenant.
+    past: Option<past_view::Shown>,
 }
 
 impl Overview {
@@ -568,6 +574,8 @@ impl Browser {
             aspect: 1.6,
             frame: 0,
             live: now,
+            days: if self.private { Vec::new() } else { past::days() },
+            past: None,
         });
         self.thumbs_pause();
         if let Some(id) = shown {
@@ -583,6 +591,9 @@ impl Browser {
         let Some(view) = self.overview.take() else { return };
         self.thumbs.stale.extend(view.textures.into_values().map(|texture| texture.image));
         self.thumbs.stale.extend(view.photo.map(|(_, image)| image));
+        if let Some(past) = view.past {
+            self.past_drop(past);
+        }
     }
 
     /// Vers cet onglet : sa carte grandit jusqu'à devenir la page.
@@ -601,6 +612,7 @@ impl Browser {
 
     /// Retour à la page courante, celle qu'on vient de choisir ou non.
     fn overview_leave(&mut self, cx: &mut Context<Self>) {
+        self.past_close(cx);
         let (active, split) = (self.active, self.split_companion().is_some());
         let Some(view) = self.overview.as_mut() else { return };
         view.current = active;
@@ -665,6 +677,10 @@ impl Browser {
         let count = self.spaces.len();
         let here = self.overview_space_index();
         match command {
+            // Un autre jour se regarde : rien ne s'y ferme.
+            Command::CloseTab | Command::ReopenTab if self.past_open() => {}
+            Command::NextTab if self.past_open() => self.past_step("right", cx),
+            Command::PreviousTab if self.past_open() => self.past_step("left", cx),
             Command::CloseTab => {
                 if let Some(id) = self.overview.as_ref().and_then(|view| view.selected) {
                     self.overview_close_tab(id, window, cx);
@@ -702,6 +718,9 @@ impl Browser {
         let modifiers = event.keystroke.modifiers;
         if !self.overview_open() || modifiers.control || modifiers.alt || self.renaming() || self.picker.is_some() || self.tab_menu.is_some() {
             return false;
+        }
+        if self.past_key(event.keystroke.key.as_str(), modifiers.shift, window, cx) {
+            return true;
         }
         match event.keystroke.key.as_str() {
             "escape" => {
@@ -784,6 +803,10 @@ impl Browser {
         }
         view.query = query;
         view.scroll = Anim::at(0.0);
+        if view.past.is_some() {
+            self.past_select_first();
+            return cx.notify();
+        }
         let order: Vec<TabId> = self.overview_groups().into_iter().flat_map(|group| group.tabs).collect();
         let active = self.active;
         if let Some(view) = self.overview.as_mut() {
@@ -801,6 +824,7 @@ impl Browser {
     /// Regarde un autre espace, sans charger de page ni changer le courant.
     fn overview_space(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(space) = self.spaces.get(index).map(|space| space.id.clone()) else { return };
+        self.past_close(cx);
         let Some(view) = self.overview.as_mut().filter(|view| view.space != space) else { return };
         view.space = space;
         view.scroll = Anim::at(0.0);
@@ -1072,6 +1096,10 @@ impl Browser {
             self.overview.as_mut()?.aspect = card_aspect(page);
             self.overview_textures(&near, cx);
             return None;
+        }
+        if self.past_open() {
+            let page = Rect { x: f32::from(page.origin.x), y: 0.0, w: f32::from(page.size.width), h: f32::from(page.size.height) };
+            return self.past_layer(page, (left, top), window, cx);
         }
         let groups = self.overview_groups();
         let page = Rect { x: f32::from(page.origin.x), y: 0.0, w: f32::from(page.size.width), h: f32::from(page.size.height) };
@@ -1568,7 +1596,11 @@ impl Browser {
                     .flex()
                     .items_center()
                     .gap(px(16.))
-                    .child(spaces)
+                    .map(|row| match self.past_days(cx) {
+                        Some(days) => row.child(days),
+                        None => row.child(spaces),
+                    })
+                    .children(self.past_button(cx))
                     .child(self.field("overview-filter", &view.field, 230., cx)),
             )
             .when_some(message, |tools, message| {
@@ -1628,6 +1660,7 @@ impl Browser {
                     }
                 }
             }
+            name if name.starts_with("overview-past") => self.past_dev(name, id as usize, cx),
             _ => {}
         }
         mark(&format!(

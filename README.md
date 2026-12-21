@@ -13,8 +13,8 @@ Chromium), and found it a pity that it was not planned for Windows. Vela is my
 take on bringing that idea to Windows. It borrows Orbit's ideas, shortcuts and
 timings; the code is new, because almost everything under Orbit is Mac-specific.
 
-> **Status: very early (v0.1).** It is a few days old. It works for me as a
-> daily driver experiment, but expect rough edges. Bug reports and opinions are
+> **Status: young (1.0).** It works for me as a daily driver, but expect
+> rough edges. Bug reports and opinions are
 > very welcome: [open an issue](https://github.com/sachag1/vela/issues).
 
 ![The page takes the whole window](docs/screenshots/page.png)
@@ -78,7 +78,9 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   downloaded once, the first time you accept it, and can be removed from
   Settings.
 - **Overview** (`Ctrl+Shift+A`): the page steps back and the tabs of every space
-  appear as thumbnails. Type to filter, drag to reorder.
+  appear as thumbnails. Type to filter, drag to reorder. The clock goes back to
+  an earlier day: take back one tab, or a whole space. The copies stay on your
+  computer.
 - **Floating video** (`Ctrl+Shift+P`): leave a tab that is playing a video and it
   carries on in a small window, then goes back to its place when you return.
 - **Touch-ups** (`Ctrl+Shift+B`): hide an element of a site for good, or change

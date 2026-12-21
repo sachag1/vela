@@ -85,13 +85,15 @@ pub(super) fn icon_font(icon: &str) -> &'static str {
     if glyph { ICONS } else { "Segoe UI Emoji" }
 }
 
+/// Le glyphe d'un espace : le sien, sinon celui de son rang.
+pub(super) fn space_glyph(space: &SavedSpace, rank: usize) -> &str {
+    if space.icon.is_empty() { SPACE_ICONS[rank % SPACE_ICONS.len()] } else { &space.icon }
+}
+
 impl Browser {
     /// Le glyphe d'un espace : le sien, sinon celui de son rang.
     pub(super) fn space_icon(&self, index: usize) -> &str {
-        match self.spaces.get(index) {
-            Some(space) if !space.icon.is_empty() => &space.icon,
-            _ => SPACE_ICONS[index % SPACE_ICONS.len()],
-        }
+        self.spaces.get(index).map_or(SPACE_ICONS[index % SPACE_ICONS.len()], |space| space_glyph(space, index))
     }
 
     /// Donne au fond de l'interface une teinte de l'espace affiché. Sans

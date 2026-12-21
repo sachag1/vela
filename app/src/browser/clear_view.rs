@@ -160,6 +160,10 @@ impl Browser {
                     let urls: Vec<String> =
                         self.history.timeline("").into_iter().filter(|(_, _, last)| *last >= since).map(|(url, _, _)| url).collect();
                     self.history.forget(&urls);
+                    // (les onglets fermés et les copies de la période partent avec elle)
+                    super::closed_panel::forget_since(&mut self.closed, since);
+                    self.closed_save();
+                    self.past_forget_since(Some(since));
                 }
             }
         }

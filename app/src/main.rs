@@ -111,7 +111,14 @@ fn main() {
     dev::set_language(settings.language.as_deref());
     settings::set_theme(&settings.theme);
     let mut session = Session::load();
+    // La session et sa copie de secours abîmées ensemble : la dernière journée gardée.
+    if safe::damage("session.json") == Some(safe::Found::Lost)
+        && let Some(kept) = browser::past_rescue()
+    {
+        session = kept;
+    }
     let favorites = browser::Favorites::attach(&mut session);
+    browser::past_start(&session);
 
     // Les restes d'une fenêtre privée d'un Vela fermé de force.
     engine::purge_private_profiles();

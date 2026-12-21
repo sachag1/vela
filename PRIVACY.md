@@ -13,6 +13,7 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 | `session.json` | Your spaces, tabs, folders and the names you gave them |
 | `favorites.json` | The folders of your bookmarks, and which bookmark is in which |
 | `closed-tabs.json` | Tabs you closed recently, so that you can reopen them |
+| `past\` | One copy a day of your spaces and tabs, for the last 14 days you used Vela, so that you can go back to them from the overview. Never sent anywhere, never a private window. Clearing the history clears it too |
 | `downloads.json` | Your downloads list |
 | `zoom.tsv` | The zoom you chose, site by site |
 | `history.tsv`, `bookmarks.tsv` | Visited addresses and titles, and your bookmarks, in plain text like any browser history |
