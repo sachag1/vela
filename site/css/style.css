@@ -72,7 +72,7 @@ img, video, canvas, svg { display: block; max-width: 100%; }
 a { color: inherit; }
 
 h1, h2, h3 { color: var(--moon-100); font-weight: 500; text-wrap: balance; }
-h2 { font-size: var(--text-h2); line-height: 0.98; letter-spacing: -0.038em; margin-left: -0.04em; }
+h2 { font-size: var(--text-h2); line-height: 0.98; letter-spacing: -0.038em; margin-inline-start: -0.04em; }
 h3 { font-size: var(--text-h3); line-height: 1.14; letter-spacing: -0.02em; }
 p { text-wrap: pretty; }
 
@@ -103,7 +103,7 @@ kbd, code {
 code { border-bottom-width: 1px; }
 
 .skip {
-  position: fixed; top: 0.75rem; left: 0.75rem; z-index: 60;
+  position: fixed; top: 0.75rem; inset-inline-start: 0.75rem; z-index: 60;
   padding: 0.6rem 1rem; border-radius: 999px;
   background: var(--moon-100); color: var(--night-950); text-decoration: none; font-weight: 500;
   transform: translateY(-220%);
@@ -205,7 +205,7 @@ section[id] { scroll-margin-top: 4.5rem; }
 }
 
 .arrival__text {
-  position: absolute; left: var(--gutter); bottom: clamp(2.5rem, 9vh, 6.5rem);
+  position: absolute; inset-inline-start: var(--gutter); bottom: clamp(2.5rem, 9vh, 6.5rem);
   max-width: min(46rem, 100% - 2 * var(--gutter));
   opacity: var(--text);
   transform: translate3d(0, calc((1 - var(--text)) * -3.5rem), 0);
@@ -213,7 +213,7 @@ section[id] { scroll-margin-top: 4.5rem; }
 .arrival.is-gone .arrival__text, .arrival.is-gone .arrival__down { visibility: hidden; }
 .arrival__name {
   font-size: var(--text-name); font-weight: 600; line-height: 0.8; letter-spacing: -0.062em;
-  margin: 0 0 clamp(1.4rem, 3.4vh, 2.6rem) -0.065em;
+  margin-block: 0 clamp(1.4rem, 3.4vh, 2.6rem); margin-inline: -0.065em 0;
   overflow: hidden; padding-block: 0.04em 0.11em;
   text-shadow: 0 2px 60px oklch(0.1 0.03 262 / 0.55);
 }
@@ -223,7 +223,7 @@ section[id] { scroll-margin-top: 4.5rem; }
 .arrival__note { margin-top: 1.15rem; font-size: var(--text-sm); color: var(--moon-300); }
 
 .arrival__down {
-  position: absolute; right: var(--gutter); bottom: clamp(2.5rem, 9vh, 6.5rem);
+  position: absolute; inset-inline-end: var(--gutter); bottom: clamp(2.5rem, 9vh, 6.5rem);
   width: 2.75rem; height: 4.5rem; display: grid; place-items: center; opacity: var(--text);
 }
 .arrival__down span { width: 1px; height: 100%; background: linear-gradient(to bottom, transparent, var(--moon-100)); transform-origin: top; animation: sound 3.2s var(--ease-in-out) infinite; }
@@ -385,9 +385,9 @@ section[id] { scroll-margin-top: 4.5rem; }
 
 .limits { padding-block: clamp(4rem, 12vh, 9rem) clamp(6rem, 16vh, 12rem); }
 .limits__grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: clamp(2.5rem, 6vw, 7rem); align-items: start; }
-.limits__list li { position: relative; padding: 1.35rem 0 1.35rem 2.25rem; border-top: 1px solid var(--hair); font-size: var(--text-lg); line-height: 1.5; max-width: 38rem; }
+.limits__list li { position: relative; padding-block: 1.35rem; padding-inline: 2.25rem 0; border-top: 1px solid var(--hair); font-size: var(--text-lg); line-height: 1.5; max-width: 38rem; }
 .limits__list li:last-child { border-bottom: 1px solid var(--hair); }
-.limits__list li::before { content: ""; position: absolute; left: 0; top: 2.1rem; width: 1rem; height: 1px; background: var(--moon-500); }
+.limits__list li::before { content: ""; position: absolute; inset-inline-start: 0; top: 2.1rem; width: 1rem; height: 1px; background: var(--moon-500); }
 
 /* ---------- 6. Le départ ---------- */
 
@@ -403,7 +403,7 @@ section[id] { scroll-margin-top: 4.5rem; }
 }
 .departure__text {
   position: relative; width: min(38rem, 100% - 2 * var(--gutter));
-  margin: 0 var(--gutter) 0 auto; padding-top: clamp(5rem, 9vw, 9rem);
+  margin-block: 0; margin-inline: auto var(--gutter); padding-top: clamp(5rem, 9vw, 9rem);
 }
 .departure__text h2 { margin-bottom: 1.25rem; }
 .departure__text p { font-size: var(--text-lg); line-height: 1.5; color: var(--moon-100); text-shadow: 0 1px 30px oklch(0.1 0.03 262 / 0.9); max-width: 32rem; }
@@ -427,14 +427,14 @@ section[id] { scroll-margin-top: 4.5rem; }
 .plain .top { position: sticky; }
 .plain .foot { margin-top: auto; }
 .doc { width: min(100% - 2 * var(--gutter), 44rem); margin-inline: auto; padding-block: clamp(3.5rem, 10vh, 7rem) clamp(4rem, 12vh, 8rem); }
-.doc h1 { font-size: var(--text-h2); line-height: 0.98; letter-spacing: -0.038em; margin: 0 0 1.5rem -0.04em; }
+.doc h1 { font-size: var(--text-h2); line-height: 0.98; letter-spacing: -0.038em; margin-block: 0 1.5rem; margin-inline: -0.04em 0; }
 .doc__lead { font-size: var(--text-lg); line-height: 1.55; color: var(--moon-300); }
 .doc section { margin-top: clamp(2.75rem, 7vh, 4.5rem); padding-top: 1.75rem; border-top: 1px solid var(--hair); }
 .doc h2 { font-size: var(--text-h3); line-height: 1.14; letter-spacing: -0.02em; margin: 0 0 1.1rem; }
 .doc p + p, .doc ul + p, .doc p + ul { margin-top: 1rem; }
-.doc li { position: relative; padding-left: 1.75rem; }
+.doc li { position: relative; padding-inline-start: 1.75rem; }
 .doc li + li { margin-top: 0.7rem; }
-.doc li::before { content: ""; position: absolute; left: 0; top: 0.82em; width: 0.8rem; height: 1px; background: var(--moon-500); }
+.doc li::before { content: ""; position: absolute; inset-inline-start: 0; top: 0.82em; width: 0.8rem; height: 1px; background: var(--moon-500); }
 .doc--lost { margin-block: auto; }
 .doc--lost .button { margin-top: 2.25rem; }
 
@@ -477,7 +477,7 @@ section[id] { scroll-margin-top: 4.5rem; }
   /* Sur téléphone l'image est en hauteur : le nom se place dans le ciel,
      entre la lune et les mâts, et le reste sous le navire. */
   .arrival__text { left: var(--gutter); right: var(--gutter); top: 0; bottom: clamp(1.1rem, 3.5vh, 2.25rem); max-width: none; display: flex; flex-direction: column; justify-content: flex-end; }
-  .arrival__name { position: absolute; top: 24svh; left: 0; margin: 0 0 0 -0.065em; }
+  .arrival__name { position: absolute; top: 24svh; inset-inline-start: 0; margin-block: 0; margin-inline: -0.065em 0; text-shadow: none; }
   .arrival__actions .quiet-link { display: none; }   /* GitHub est déjà dans la barre du haut */
   .arrival__line { font-size: var(--text-base); line-height: 1.5; max-width: 21.5rem; }
   .arrival__actions { flex-direction: column; align-items: flex-start; gap: 0.1rem; margin-top: 1rem; }
@@ -511,7 +511,7 @@ section[id] { scroll-margin-top: 4.5rem; }
 /* Au-dessus du ciel : la section suivante remonte de 30vh et couvrirait le
    bas du film, qui ne recevrait plus les clics. */
 .release-film { position: relative; z-index: 1; padding-block: clamp(5rem, 12vh, 9rem); }
-.release-film__frame { position: relative; margin: 0; border-radius: 14px; overflow: hidden; border: 1px solid color-mix(in oklch, currentColor 12%, transparent); box-shadow: 0 30px 80px -30px oklch(0.08 0.02 260 / 0.85); }
+.release-film__frame { position: relative; margin: 1.75rem 0 0; border-radius: 14px; overflow: hidden; border: 1px solid color-mix(in oklch, currentColor 12%, transparent); box-shadow: 0 30px 80px -30px oklch(0.08 0.02 260 / 0.85); }
 .release-film__frame video { display: block; width: 100%; height: auto; background: oklch(0.14 0.02 260); }
 
 /* Le lecteur : un clic sur l'image pour lire ou mettre en pause, et le son. */
@@ -524,9 +524,51 @@ section[id] { scroll-margin-top: 4.5rem; }
 .player__glyph svg { width: 42%; }
 .player__toggle:hover .player__glyph { background: oklch(0.215 0.046 259 / 0.9); }
 .is-playing > .player__toggle .player__glyph { opacity: 0; transform: scale(0.88); }
-.player__mute { right: clamp(0.6rem, 1.6vw, 1.1rem); bottom: clamp(0.6rem, 1.6vw, 1.1rem); width: 2.75rem; height: 2.75rem; transition: background-color 220ms var(--ease-quart); }
+.player__mute { inset-inline-end: clamp(0.6rem, 1.6vw, 1.1rem); bottom: clamp(0.6rem, 1.6vw, 1.1rem); width: 2.75rem; height: 2.75rem; transition: background-color 220ms var(--ease-quart); }
 .player__mute:hover { background: oklch(0.29 0.05 257 / 0.92); }
 .player__mute:focus-visible { border-radius: 50%; outline-offset: 2px; }
 .player__mute svg { width: 1.3rem; height: 1.3rem; }
 .player__cross, .player__mute[aria-pressed="true"] .player__waves { display: none; }
 .player__mute[aria-pressed="true"] .player__cross { display: inline; }
+
+/* ---------- Les autres langues (js/i18n.js) ---------- */
+
+.is-translating body { visibility: hidden; }
+.is-translated :is(h1, h2, h3) { line-height: 1.12; hyphens: auto; overflow-wrap: break-word; }
+.is-translated .arrival__name { line-height: 0.8; hyphens: none; }
+.is-translated :is(p, li, dt, dd, a, summary) { overflow-wrap: break-word; }
+
+/* Écritures liées, à étages ou en idéogrammes : pas de lettres resserrées ni
+   de capitales espacées, et plus d'air entre les lignes. */
+.is-tall :is(h1, h2, h3, .eyebrow, .spec dt, body *):not(.arrival__name, .arrival__name *, .brand, .brand *) { letter-spacing: 0; }
+.is-tall :is(h1, h2, h3) { line-height: 1.32; hyphens: manual; }
+.is-tall .arrival__name { line-height: 0.8; }
+.is-tall :is(.eyebrow, .spec dt) { text-transform: none; font-size: var(--text-sm); }
+
+/* De droite à gauche : la page se retourne, et les deux films avec elle, pour
+   que le texte garde la mer et le ciel dégagés. Les captures de Vela, elles,
+   restent telles que le navigateur les affiche. */
+/* Le « a » final sort de sa boîte (lettres resserrées) : on lui rend la place. */
+[dir="rtl"] .arrival__name { margin-inline: 0; padding-inline-start: 0.062em; }
+[dir="rtl"] #arrival-film { transform-origin: 38% 70%; }
+[dir="rtl"] .film :is(.film__still, .film__video) { scale: -1 1; }
+[dir="rtl"] .arrival__shade {
+  background:
+    linear-gradient(to top, oklch(0.1 0.03 262 / 0.72), transparent 46%),
+    linear-gradient(to left, oklch(0.1 0.03 262 / 0.5), transparent 52%),
+    linear-gradient(to bottom, oklch(0.1 0.03 262 / 0.45), transparent 22%);
+}
+[dir="rtl"] .window { direction: ltr; }
+[dir="rtl"] .window-demo__caption li::after { transform-origin: right; }
+/* « Ctrl Maj A » se lit dans l'ordre où l'on appuie. */
+.combo { display: inline-block; white-space: nowrap; }
+
+/* Un mot long pour « Télécharger » : sur téléphone, le logo mène déjà à l'accueil. */
+@media (max-width: 480px) {
+  .is-translated main .button { max-width: 100%; white-space: normal; text-align: start; line-height: 1.35; }
+  .top .brand { flex: none; }
+  .is-translated .top__nav { gap: 0.9rem; }
+  .is-translated .top__nav a { white-space: nowrap; }
+  .is-translated .top__nav a[href^="/"]:not(.button),
+  .is-long .top__nav a[href*="github.com"]:not(.button) { display: none; }
+}

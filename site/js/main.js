@@ -332,7 +332,7 @@
     const show = () => {
       const playing = !video.paused && !video.ended;
       frame.classList.toggle("is-playing", playing);
-      toggle.setAttribute("aria-label", playing ? "Pause the film" : "Play the film");
+      toggle.setAttribute("aria-label", window.velaText(playing ? "Pause the film" : "Play the film"));
     };
     toggle.addEventListener("click", () => {
       if (video.paused) video.play().catch(show);
