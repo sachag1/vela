@@ -82,6 +82,7 @@ use crate::{
     settings::{self, th, Settings},
     engine::{Cmd, Engine, Event, ExtensionState, TabId},
     keys::{self, Command},
+    safe::{self, Found},
     store::{self, History, Kind, SavedSpace, SavedTab, Session},
     text_input::{InputChanged, TextInput},
     update,
@@ -534,7 +535,8 @@ pub struct Browser {
     load_on: bool,
     /// Depuis quand chaque onglet chargé n'est plus celui qu'on regarde.
     unseen: HashMap<TabId, Instant>,
-    toast: Option<(SharedString, Instant)>,
+    /// Le message du bas, depuis quand, et combien de secondes de plus il reste.
+    toast: Option<(SharedString, Instant, f32)>,
     /// L'adresse vient d'être copiée : son bouton montre une coche un instant.
     copied: Option<Instant>,
     /// Le compte Vela et sa synchronisation.
@@ -782,11 +784,7 @@ impl Browser {
             .map(|actions| actions.split(';').map(str::to_string).collect())
             .unwrap_or_default();
 
-        let mut account = account_view::AccountState::new(cx);
-        if private {
-            // Pas de compte ni de synchronisation en navigation privée.
-            account.account = None;
-        }
+        let account = account_view::AccountState::new(private, cx);
         let extensions_panel = extensions_view::ExtensionsState::new(cx);
         let rules = rules_view::RulesState::new(cx);
         let downloads = downloads_view::DownloadsState::new(private, window, cx);
@@ -1121,10 +1119,25 @@ impl Browser {
             self.history.save_if_dirty();
             crate::recall::flush();
         }
+        safe::flush();
     }
 
     fn say(&mut self, text: impl Into<SharedString>) {
-        self.toast = Some((text.into(), Instant::now()));
+        self.toast = Some((text.into(), Instant::now(), 0.0));
+    }
+
+    /// Dit au démarrage ce qui a été trouvé abîmé et repris.
+    fn say_damage(&mut self) {
+        let found: Vec<Found> = ["session.json", "settings.json", "favorites.json"].into_iter().filter_map(safe::damage).collect();
+        if found.is_empty() {
+            return;
+        }
+        let text = if found.contains(&Found::Lost) {
+            t("Un fichier de Vela était abîmé : il est gardé à côté", "One of Vela’s files was damaged: it was set aside")
+        } else {
+            t("Un fichier de Vela était abîmé : sa dernière copie est reprise", "One of Vela’s files was damaged: its last copy is back")
+        };
+        self.toast = Some((text.into(), Instant::now(), 5.0));
     }
 
     // ---------- onglets ----------
@@ -2298,10 +2311,10 @@ impl Browser {
             cx.notify();
         }
         // (le message s'efface sur ses derniers instants : il faut le redessiner)
-        if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(1350)) {
+        if self.toast.as_ref().is_some_and(|(_, since, more)| since.elapsed().as_secs_f32() > 1.35 + more) {
             cx.notify();
         }
-        if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(1600)) {
+        if self.toast.as_ref().is_some_and(|(_, since, more)| since.elapsed().as_secs_f32() > 1.6 + more) {
             self.toast = None;
             cx.notify();
         }
@@ -2310,6 +2323,11 @@ impl Browser {
         }
         if self.ticks % 1900 == 0 {
             self.history.save_if_dirty();
+        }
+        // (la fenêtre est là depuis une seconde : le message a une chance d'être lu)
+        if self.ticks == 60 && !self.private {
+            self.say_damage();
+            cx.notify();
         }
         self.whats_new_tick(window, cx);
         self.tour_tick(window, cx);
@@ -3010,6 +3028,7 @@ impl Browser {
                     mark("mise à jour installée, redémarrage");
                     this.save();
                     this.history.save_if_dirty();
+                    safe::flush();
                     update::relaunch(&exe);
                     cx.quit();
                 }
@@ -4532,8 +4551,10 @@ impl Render for Browser {
             root = root.child(pill);
         }
 
-        if let Some((text, since)) = &self.toast {
-            let (alpha, drop) = motion::toast(since.elapsed().as_secs_f32());
+        if let Some((text, since, more)) = &self.toast {
+            // (le temps en plus se passe une fois le message arrivé)
+            let elapsed = since.elapsed().as_secs_f32();
+            let (alpha, drop) = motion::toast(elapsed.min(0.5).max(elapsed - more));
             root = root.child(
                 div()
                     .absolute()

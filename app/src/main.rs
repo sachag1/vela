@@ -25,6 +25,7 @@ mod markdown;
 mod pip;
 mod private;
 mod recall;
+mod safe;
 mod settings;
 mod store;
 mod sync;

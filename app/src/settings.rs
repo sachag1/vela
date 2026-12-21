@@ -1,13 +1,10 @@
 //! Les réglages de Vela, gardés dans `settings.json`, et les thèmes.
 
-use std::{
-    fs,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store;
+use crate::{safe, store};
 
 /// Un thème : toujours sombre, sobre, sans couleur vive. Seuls changent la
 /// teinte du fond et sa profondeur.
@@ -273,20 +270,15 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        fs::read(store::data_dir().join("settings.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        safe::read(&store::data_dir().join("settings.json")).0.unwrap_or_default()
     }
 
     pub fn save(&self) {
         if self.private {
             return;
         }
-        let dir = store::data_dir();
-        let _ = fs::create_dir_all(&dir);
         if let Ok(json) = serde_json::to_vec_pretty(self) {
-            let _ = fs::write(dir.join("settings.json"), json);
+            safe::keep(store::data_dir().join("settings.json"), json);
         }
     }
 

@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use super::{folders, Browser, Kind, Tab, TabId};
 use crate::{
+    safe,
     store::{self, SavedFolder, SavedTab, Session},
     sync::folders::{self as shared, place_key, Entry, OTHERS},
 };
@@ -78,14 +79,11 @@ impl Favorites {
     /// Lit `favorites.json` : les dossiers et les onglets à ajouter à la session.
     fn load() -> (Self, Vec<SavedFolder>, Vec<SavedTab>) {
         let file = store::data_dir().join("favorites.json");
+        let (saved, found) = safe::read::<Saved>(&file);
+        let mut saved = saved.unwrap_or_default();
+        // Rien de sûr ici : le compte complète, sans que rien n'y soit retiré.
+        saved.at.remade |= found != safe::Found::Healthy;
         let written = fs::read(&file).unwrap_or_default();
-        let saved: Saved = serde_json::from_slice(&written).unwrap_or_else(|_| {
-            if !written.is_empty() {
-                // (illisible : gardé à côté, il va être réécrit)
-                let _ = fs::copy(&file, file.with_extension("json.bad"));
-            }
-            Saved { at: Places { remade: true, ..Default::default() }, ..Default::default() }
-        });
         let known = saved.tabs.iter().map(|tab| (tab.home.clone(), tab.id)).collect();
         (Self { ready: false, known, at: saved.at, written }, saved.folders, saved.tabs)
     }
@@ -495,12 +493,8 @@ impl Browser {
         if bytes == self.favorites.written || (saved.folders.is_empty() && saved.tabs.is_empty() && self.favorites.written.is_empty() && !self.favorites.ready) {
             return;
         }
-        let dir = store::data_dir();
-        let _ = fs::create_dir_all(&dir);
-        let temporary = dir.join("favorites.json.tmp");
-        if fs::write(&temporary, &bytes).is_ok() && fs::rename(&temporary, dir.join("favorites.json")).is_ok() {
-            self.favorites.written = bytes;
-        }
+        safe::keep(store::data_dir().join("favorites.json"), bytes.clone());
+        self.favorites.written = bytes;
     }
 
     /// Les favoris ont changé sans passer par les onglets (compte, import,

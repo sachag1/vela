@@ -12,6 +12,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::safe;
+
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("VELA_DATA_DIR") {
         return PathBuf::from(dir);
@@ -115,10 +117,7 @@ pub struct Session {
 
 impl Session {
     pub fn load() -> Self {
-        let mut session: Session = fs::read(data_dir().join("session.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let mut session: Session = safe::read(&data_dir().join("session.json")).0.unwrap_or_default();
         session.settle();
         let highest = session.tabs.iter().map(|tab| tab.id).max().unwrap_or(0);
         session.next_id = session.next_id.max(highest + 1);
@@ -141,14 +140,8 @@ impl Session {
     }
 
     pub fn save(&self) {
-        let dir = data_dir();
-        let _ = fs::create_dir_all(&dir);
         if let Ok(json) = serde_json::to_vec_pretty(self) {
-            // Écrit à côté puis renommé : jamais de session à moitié écrite.
-            let temporary = dir.join("session.json.tmp");
-            if fs::write(&temporary, json).is_ok() {
-                let _ = fs::rename(&temporary, dir.join("session.json"));
-            }
+            safe::keep(data_dir().join("session.json"), json);
         }
     }
 }

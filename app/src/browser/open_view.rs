@@ -19,6 +19,7 @@ use crate::{
     engine::{Cmd, TabId},
     extensions,
     settings::th,
+    safe,
     store::{self, Kind},
     sync::{
         self, folders, lists,
@@ -185,8 +186,13 @@ impl Browser {
             if state::last_account().is_none() {
                 state::remember_account(&user);
             }
+            let mut state = SyncState::load(&user);
+            if safe::damage("settings.json").is_some() && state.settings.base.take().is_some() {
+                // (des réglages repris d'une copie ne sont pas des choix faits ici)
+                state.save();
+            }
             self.docs = DocsState {
-                state: Some(SyncState::load(&user)),
+                state: Some(state),
                 history,
                 started: Some(Instant::now()),
                 ask: other.then_some(Ask::Join),

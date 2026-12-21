@@ -27,7 +27,7 @@ use windows::{
     },
 };
 
-use crate::store;
+use crate::{safe, store};
 
 /// L'adresse du service et sa clé publique. Cette clé n'est pas un secret :
 /// elle ne donne accès à rien sans connexion (voir `backend/schema.sql`).
@@ -320,8 +320,8 @@ impl Account {
     pub fn save(&self) {
         let Ok(json) = serde_json::to_vec(self) else { return };
         if let Some(sealed) = protect(&json, true) {
-            let _ = fs::create_dir_all(store::data_dir());
-            let _ = fs::write(file(), sealed);
+            // (sans copie : un ancien jeton ne vaut plus rien)
+            safe::write(&file(), &sealed);
         }
     }
 

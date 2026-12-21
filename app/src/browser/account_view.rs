@@ -14,6 +14,7 @@ use crate::{
     dev::t,
     engine::TabId,
     settings::{self, th},
+    safe,
     store::{Kind, SavedSpace},
     sync::model,
     text_input::TextInput,
@@ -51,10 +52,24 @@ pub(super) struct AccountState {
     sign_in_error: Option<SharedString>,
 }
 
+/// Le compte de cet ordinateur. Si la session ou les réglages ont été trouvés
+/// abîmés, ce qui manque ici n'a pas été retiré par l'utilisateur : sans
+/// version commune, la prochaine synchronisation complète au lieu d'effacer.
+fn trusted_account() -> Option<Account> {
+    let mut account = Account::load()?;
+    if ["session.json", "settings.json"].into_iter().any(|file| safe::damage(file).is_some()) {
+        account.base = None;
+        account.synced.clear();
+        account.save();
+    }
+    Some(account)
+}
+
 impl AccountState {
-    pub fn new(cx: &mut Context<Browser>) -> Self {
+    /// Pas de compte ni de synchronisation en navigation privée.
+    pub fn new(private: bool, cx: &mut Context<Browser>) -> Self {
         Self {
-            account: Account::load(),
+            account: if private { None } else { trusted_account() },
             methods: None,
             loading_methods: false,
             email: cx.new(|cx| TextInput::new(("vous@exemple.com", "you@example.com"), cx)),

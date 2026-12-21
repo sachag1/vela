@@ -575,7 +575,7 @@ impl Browser {
             let tab = tabs.iter().find(|tab| tab.id == id)?;
             Some((SharedString::from(tab.title.clone()), tab.icon.clone()))
         });
-        self.motion.running(self.toast.as_ref().map(|(_, since)| *since))
+        self.motion.running(self.toast.as_ref().map(|(_, since, _)| *since))
     }
 
     /// Le fond de l'onglet actif. Sa ligne note où il se trouve ; pendant
