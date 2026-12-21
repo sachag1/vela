@@ -49,10 +49,10 @@ pub struct SavedTab {
     /// n'a pas été tirée.
     #[serde(default)]
     pub uid: String,
-    /// Le nom choisi par l'utilisateur (vide : le titre de la page). Local : jamais envoyé au compte.
+    /// Le nom choisi par l'utilisateur (vide : le titre de la page). Suit l'onglet d'un ordinateur à l'autre.
     #[serde(default)]
     pub name: String,
-    /// Le dossier où il range (vide : aucun). Local, comme le nom.
+    /// Le dossier où il range (vide : aucun). Partagé, comme le nom.
     #[serde(default)]
     pub folder: String,
 }

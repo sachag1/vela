@@ -84,8 +84,10 @@ you change them. You never have to: Vela works the same without it.
   blocking level, language, strict tracking protection, sleeping tabs;
 - the name of the computer that made the last change, and its date;
 - your open tabs: for each tab open in an ordinary window, its address, its
-  title and the space it is in, in one list shared by all your computers, so
-  that the sidebar shows the same tabs everywhere. A tab is removed from the
+  title, the space it is in, the name you gave it if you renamed it and the
+  folder you filed it in (its name, colour and icon), in one list shared by all
+  your computers, so that the sidebar shows the same tabs everywhere. The names
+  you gave to pinned tabs travel in this same list. A tab is removed from the
   list only when you close it on one of your computers;
 - for each tab open on this computer, as a separate record per device: how far
   down the page you scrolled (a number between 0 and 1) and, if it plays a

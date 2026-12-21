@@ -20,9 +20,12 @@ use crate::{
     extensions,
     settings::th,
     safe,
-    store::{self, Kind},
+    store::{self, Kind, SavedFolder},
     sync::{
-        self, folders, lists,
+        self,
+        folders::{self, OTHERS},
+        labels::{Folder, Label},
+        lists,
         model::{self, Kinds, Pace},
         open::{self, Entry, Mass, Op},
         state::{self, SyncState},
@@ -218,6 +221,13 @@ impl Browser {
         SyncState::forget();
     }
 
+    /// Le nom déjà convenu pour un onglet : un épinglé arrive par un autre
+    /// document que son nom, et parfois après lui.
+    pub(super) fn agreed_name(&self, uid: &str) -> Option<String> {
+        let base = self.docs.state.as_ref()?.open.base.as_ref()?;
+        base.iter().find(|entry| entry.uid == uid)?.name.as_deref().map(super::tab_rename::clean_name)
+    }
+
     /// Les onglets d'ici admis dans le document, dans l'ordre de la barre.
     fn open_local(&self) -> Vec<Entry> {
         // Un onglet épinglé garde sa place dans le document (épingler n'est pas
@@ -225,6 +235,7 @@ impl Browser {
         // épinglés par ailleurs ne le crée pas une seconde fois. Il garde son
         // adresse d'origine : le naviguer ne bouge rien ailleurs.
         let pinned_shared = self.live.live.prefs.kinds.pinned;
+        let folders: HashMap<&str, &SavedFolder> = self.folders.iter().filter(|folder| folder.kind == Kind::Normal).map(|folder| (folder.id.as_str(), folder)).collect();
         self.tabs
             .iter()
             .filter(|tab| !tab.uid.is_empty() && model::shareable(&tab.url) && tab.url.len() < 2000)
@@ -237,6 +248,13 @@ impl Browser {
                     url: if normal { tab.url.clone() } else { tab.home.clone() },
                     title: tab.title.chars().take(200).collect(),
                     pinned: !normal && pinned_shared,
+                    // (on ne dit rien d'un épinglé qui n'est pas partagé ; les
+                    // dossiers d'épinglés voyagent avec les favoris)
+                    name: (normal || pinned_shared).then(|| tab.name.clone()),
+                    folder: normal.then(|| {
+                        let folder = folders.get(tab.folder.as_str()).filter(|folder| folder.space == tab.space);
+                        folder.map(|folder| Folder { id: folder.id.clone(), name: folder.name.clone(), color: folder.color.clone(), icon: folder.icon.clone() }).unwrap_or_default()
+                    }),
                 }
             })
             .collect()
@@ -391,7 +409,7 @@ impl Browser {
         let mut signature: Vec<String> = Vec::new();
         for entry in self.open_local() {
             let pace = self.docs.pace.entry(entry.uid.clone()).or_insert_with(|| Pace::new(&entry.url));
-            signature.push(format!("{}|{}|{}", entry.uid, entry.space, pace.url(&entry.url, millis)));
+            signature.push(format!("{}|{}|{}|{:?}|{:?}", entry.uid, entry.space, pace.url(&entry.url, millis), entry.name, entry.folder));
         }
         self.docs.pace.retain(|uid, _| existing.contains(uid));
         let Some(state) = self.docs.state.as_mut() else { return };
@@ -759,7 +777,7 @@ impl Browser {
         let merged = outcome.merged.clone();
         let held = outcome.held.len();
         let order = outcome.order.clone();
-        self.open_apply(outcome.ops, cx);
+        self.open_apply(outcome.ops, outcome.labels, cx);
         self.open_arrange(&order);
         if held > 0 {
             mark(&format!("documents : open, retrait de {held} onglets en attente de réponse"));
@@ -783,7 +801,7 @@ impl Browser {
     }
 
     /// Fait ici ce que la fusion a décidé.
-    fn open_apply(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) {
+    fn open_apply(&mut self, ops: Vec<Op>, labels: Vec<Label>, cx: &mut Context<Self>) {
         for op in ops {
             match op {
                 Op::Adopt { local, remote } | Op::Readd { old: local, new: remote } => {
@@ -797,11 +815,47 @@ impl Browser {
                 Op::Update { uid, space, url } => self.open_update(&uid, space, url),
             }
         }
+        self.open_label(labels);
         self.docs.prev = self.tabs.iter().filter(|tab| !tab.uid.is_empty()).map(|tab| tab.uid.clone()).collect();
         if let Some(state) = self.docs.state.as_ref() {
             state.save();
         }
         cx.notify();
+    }
+
+    /// Donne aux onglets le nom et le dossier venus du compte.
+    fn open_label(&mut self, labels: Vec<Label>) {
+        for Label { uid, name, folder } in labels {
+            let Some(index) = self.tabs.iter().position(|tab| tab.uid == uid) else { continue };
+            self.dirty = true;
+            if let Some(name) = name {
+                self.tabs[index].name = super::tab_rename::clean_name(&name);
+            }
+            let Some(folder) = folder.filter(|_| self.tabs[index].kind == Kind::Normal) else { continue };
+            // (un dossier d'épinglés du même nom de code n'est pas le sien)
+            let taken = self.folders.iter().any(|known| known.id == folder.id && known.kind != Kind::Normal);
+            if folder.id.is_empty() || folder.id.len() > 64 || folder.id == OTHERS || taken {
+                self.tabs[index].folder.clear();
+                continue;
+            }
+            let space = self.tabs[index].space.clone();
+            let lived_in = |space: &str| self.tabs.iter().any(|tab| tab.folder == folder.id && tab.space == space);
+            let (name, icon) = (super::tab_rename::clean_name(&folder.name), folder.icon.chars().take(4).collect());
+            match self.folders.iter().position(|known| known.id == folder.id) {
+                Some(position) => {
+                    // Parti tout entier dans un autre espace, il y suit ses onglets.
+                    let moved = !lived_in(&self.folders[position].space);
+                    let known = &mut self.folders[position];
+                    (known.name, known.color, known.icon) = (name, folder.color, icon);
+                    if moved {
+                        known.space = space;
+                    }
+                }
+                None => self.folders.push(SavedFolder { id: folder.id.clone(), space, kind: Kind::Normal, name, collapsed: false, color: folder.color, icon }),
+            }
+            self.tabs[index].folder = folder.id;
+        }
+        super::folders::normalize(&mut self.tabs, &mut self.folders);
     }
 
     fn mark_from_sync(&mut self, uid: &str) {
@@ -1337,6 +1391,16 @@ impl Browser {
                     .map(|tab| format!("{}:{}:{}:{}:{}", tab.uid, tab.space, if tab.kind == Kind::Normal { "n" } else { "p" }, if tab.loaded { "L" } else { "u" }, tab.url))
                     .collect();
                 mark(&format!("docs-dump tabs {}", tabs.join(" ")));
+                let labels: HashMap<&str, [String; 3]> = self
+                    .tabs
+                    .iter()
+                    .filter(|tab| !tab.is_mark())
+                    .map(|tab| {
+                        let folder = self.folders.iter().find(|folder| folder.id == tab.folder);
+                        (tab.url.as_str(), [tab.name.clone(), folder.map_or(String::new(), |folder| folder.name.clone()), folder.map_or(String::new(), |folder| folder.color.clone())])
+                    })
+                    .collect();
+                mark(&format!("docs-dump labels {}", serde_json::json!(labels)));
                 let bookmarks: Vec<String> = self.bookmark_items().iter().map(key_url).collect();
                 mark(&format!("docs-dump bookmarks {}", bookmarks.join(" ")));
                 mark(&format!("docs-dump folders {}", self.favorites_document()));

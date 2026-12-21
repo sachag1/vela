@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::labels::{self, Folder, Label};
+
 /// Le nombre maximal d'onglets dans le document.
 const CAP: usize = 500;
 
@@ -23,6 +25,12 @@ pub struct Entry {
     /// eux, les autres le gardent comme un onglet ordinaire.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Le nom choisi par l'utilisateur et le dossier de l'onglet (`labels`) ;
+    /// absents : celui qui a écrit n'en dit rien.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Folder>,
 }
 
 /// Ce que la fusion reçoit.
@@ -102,6 +110,8 @@ pub struct Outcome {
     /// Le nouvel affichage connu, pour les onglets de `base`.
     pub shown: HashMap<String, (String, String)>,
     pub ops: Vec<Op>,
+    /// Les noms et les dossiers à changer ici, une fois `ops` fait.
+    pub labels: Vec<Label>,
     /// Vrai si le compte doit recevoir `merged`.
     pub publish: bool,
     /// Vrai si une entrée du compte a un espace inconnu ici : relire les
@@ -136,6 +146,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
             base: input.base.unwrap_or(&[]).to_vec(),
             shown: input.shown.clone(),
             ops: Vec::new(),
+            labels: Vec::new(),
             publish: false,
             unknown_space: false,
             order: input.local.iter().take(CAP).map(|e| e.uid.clone()).collect(),
@@ -212,7 +223,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
             (Some(r), _) => {
                 if changed {
                     // Les deux ont bougé : l'ici gagne.
-                    let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: mark(uid, l, Some(r)) };
+                    let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: mark(uid, l, Some(r)), name: None, folder: None };
                     local_order.push(uid.to_string());
                     slots.push(Slot { entry, added: false });
                     shown.insert(uid.to_string(), here);
@@ -229,7 +240,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
                         // Rien à faire, ou différé : l'affichage garde l'ancien.
                         shown.insert(uid.to_string(), here);
                     }
-                    let entry = Entry { uid: uid.to_string(), space: r.space.clone(), url: r.url.clone(), title: l.title.clone(), pinned: mark(uid, l, Some(r)) };
+                    let entry = Entry { uid: uid.to_string(), space: r.space.clone(), url: r.url.clone(), title: l.title.clone(), pinned: mark(uid, l, Some(r)), name: None, folder: None };
                     local_order.push(uid.to_string());
                     slots.push(Slot { entry, added: false });
                 }
@@ -240,7 +251,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
                     // L'utilisateur a navigué : on garde l'onglet sous un nouvel identifiant.
                     let new = new_uid();
                     ops.push(Op::Readd { old: l.uid.clone(), new: new.clone() });
-                    let entry = Entry { uid: new.clone(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: l.pinned };
+                    let entry = Entry { uid: new.clone(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: l.pinned, name: None, folder: None };
                     local_order.push(new.clone());
                     slots.push(Slot { entry, added: true });
                     shown.insert(new, here);
@@ -258,7 +269,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
                 }
             }
             (None, None) => {
-                let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: l.pinned };
+                let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: l.pinned, name: None, folder: None };
                 local_order.push(uid.to_string());
                 slots.push(Slot { entry, added: true });
                 shown.insert(uid.to_string(), here);
@@ -286,7 +297,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         }
         let (space, url) = target(r, input);
         ops.push(Op::Add {
-            entry: Entry { uid: r.uid.clone(), space: space.clone(), url: url.clone(), title: r.title.clone(), pinned: r.pinned },
+            entry: Entry { uid: r.uid.clone(), space: space.clone(), url: url.clone(), title: r.title.clone(), pinned: r.pinned, name: None, folder: None },
             after: prev.clone(),
         });
         shown.insert(r.uid.clone(), (space, url));
@@ -311,7 +322,17 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         }
     }
 
-    let merged: Vec<Entry> = slots.into_iter().map(|s| s.entry).collect();
+    let mut merged: Vec<Entry> = slots.into_iter().map(|s| s.entry).collect();
+    // Les onglets d'ici, sous l'identité qu'ils auront.
+    let mut own: HashMap<&str, &Entry> = input.local.iter().map(|e| (e.uid.as_str(), e)).collect();
+    for op in &ops {
+        if let Op::Adopt { local: old, remote: new } | Op::Readd { old, new } = op
+            && let Some(entry) = own.remove(old.as_str())
+        {
+            own.insert(new, entry);
+        }
+    }
+    let labels = labels::settle(&mut merged, &own, input.base.unwrap_or(&[]), input.remote);
     let mut new_base = merged.clone();
     new_base.extend(deferred);
     let kept: HashSet<&str> = new_base.iter().map(|e| e.uid.as_str()).collect();
@@ -322,8 +343,8 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
     };
     let sequence = |list: &[Entry]| -> Vec<String> { list.iter().map(|e| e.uid.clone()).collect() };
     let order = sequence(&merged);
-    let publish = triples(&merged) != triples(input.remote) || order != sequence(input.remote);
-    Outcome { merged, base: new_base, shown, ops, publish, unknown_space, order, held }
+    let publish = triples(&merged) != triples(input.remote) || order != sequence(input.remote) || labels::differ(&merged, input.remote);
+    Outcome { merged, base: new_base, shown, ops, labels, publish, unknown_space, order, held }
 }
 
 /// L'ordre du document. Les identités communes à la base, à ici et au compte
@@ -369,7 +390,7 @@ mod tests {
     use super::*;
 
     fn e(uid: &str, space: &str, url: &str) -> Entry {
-        Entry { uid: uid.into(), space: space.into(), url: url.into(), title: String::new(), pinned: false }
+        Entry { uid: uid.into(), space: space.into(), url: url.into(), title: String::new(), pinned: false, name: None, folder: None }
     }
 
     fn set(items: &[&str]) -> HashSet<String> {

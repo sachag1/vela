@@ -15,6 +15,7 @@
 //! - `realtime` : le canal des signaux.
 
 pub mod folders;
+pub mod labels;
 pub mod lists;
 pub mod model;
 pub mod open;

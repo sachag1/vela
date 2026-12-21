@@ -107,8 +107,8 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   page where you confirm. Links from other apps then open in the Vela window
   you already have.
 - **An optional account** that keeps your computers in step as you go: spaces,
-  pinned tabs, open tabs, history, bookmarks and their folders, extensions and
-  settings are the
+  pinned tabs, open tabs with their names and folders, history, bookmarks and
+  their folders, extensions and settings are the
   same everywhere within a second or two. The tabs open on your other devices
   also show in Settings › Devices and in the command bar, and reopening one
   brings you back to the same place in the page, and in the video when the

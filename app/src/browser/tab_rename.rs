@@ -1,7 +1,7 @@
 //! Renommer un onglet, sur place dans la barre latérale : double-clic sur le
 //! titre ou entrée du menu. Entrée valide, Échap annule, un nom vide rend son
-//! titre à la page. Le nom reste local (jamais envoyé au compte) et la page ne
-//! peut pas l'écraser : elle ne change que `title`.
+//! titre à la page. Le nom suit l'onglet d'un ordinateur à l'autre (`sync::labels`)
+//! et la page ne peut pas l'écraser : elle ne change que `title`.
 
 use gpui::{div, prelude::*, px, rgba, AnyElement, Context, Entity, Window};
 

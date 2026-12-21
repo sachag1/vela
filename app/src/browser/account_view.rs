@@ -240,8 +240,8 @@ impl Browser {
                         loading: false,
                         can_back: false,
                         can_forward: false,
+                        name: self.agreed_name(&uid).unwrap_or_default(),
                         uid,
-                        name: String::new(),
                         folder: String::new(),
                     }
                 }

@@ -2,9 +2,8 @@
 //! épinglés ou ordinaires. L'appartenance est portée par l'onglet (`folder`),
 //! les dossiers eux-mêmes par `Browser::folders`. Un onglet épinglé dans un
 //! dossier est un favori (voir `favorites.rs`, qui range et synchronise ces
-//! dossiers-là). Ceux des onglets ordinaires restent locaux : la synchro des
-//! onglets n'en sait rien, un onglet reçu ou déplacé par elle arrive hors
-//! dossier. Rien ici ne retire un onglet sans qu'on l'ait demandé : `normalize`
+//! dossiers-là). Ceux des onglets ordinaires voyagent avec eux, dans le
+//! document des onglets ouverts (`sync::labels`). Rien ici ne retire un onglet sans qu'on l'ait demandé : `normalize`
 //! ne fait que défaire des appartenances devenues fausses.
 
 use std::collections::{HashMap, HashSet};
