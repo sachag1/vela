@@ -15,6 +15,8 @@ Extra endpoints for tests:
     GET  /mock/state    everything it holds
     POST /mock/seed     {"name": "...", "tabs": [...], "seen_ago": seconds}
                         adds a pretend device with open tabs
+    POST /mock/document {"kind": "...", "data": ...}  a document as another
+                        computer would have written it
     POST /mock/drop     closes every realtime connection (a network cut)
     POST /mock/down     {"seconds": n}  answers 503 to everything for a while
     POST /mock/reset    forgets everything (documents and history included,
@@ -294,6 +296,11 @@ class Handler(BaseHTTPRequestHandler):
             announce({"what": "devices", "device": device})
             announce({"what": "tabs", "device": device, "rev": rev})
             return self.reply(200, {"device": device})
+        if path == "/mock/document":
+            kind = body.get("kind")
+            documents[kind] = {"kind": kind, "data": body.get("data"), "device": "elsewhere", "updated_at": stamp()}
+            announce({"what": "doc", "kind": kind, "at": documents[kind]["updated_at"], "device": "elsewhere"})
+            return self.reply(200, {})
         if path == "/mock/drop":
             for connection, _, _ in list(sockets):
                 try:

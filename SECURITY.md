@@ -49,7 +49,9 @@ Vela is an early, personal project. Please read this before relying on it.
 - **Extensions**: Vela loads any unpacked extension found in
   `%LOCALAPPDATA%\Vela\Extensions`. Only put extensions there that you trust.
   An extension installed from the Chrome Web Store is downloaded over HTTPS
-  from Google; Vela does not check the package's own signature.
+  from Google, and installed only if the package is signed with the key its
+  identifier is derived from. An extension that comes from your account is
+  installed only after you accept it on that computer.
 - Published builds ignore the test switches (remote debugging port, scripted
   actions, alternative update source); see `app/src/dev.rs`.
 

@@ -58,7 +58,8 @@ nor the text of your pages are sent anywhere to be sorted or searched.
 When you click Install or Update for the ad blocker, Vela downloads it from
 its official repository on GitHub. When you install an extension from
 Settings › Extensions, Vela downloads it from Google's servers (the Chrome
-Web Store), only when you ask. When you check for updates in Settings, it
+Web Store), only when you ask. An extension listed in your account is
+downloaded on another computer only after you say yes there. When you check for updates in Settings, it
 asks GitHub again.
 
 "Translate with Google" reopens the current page through Google Translate, in

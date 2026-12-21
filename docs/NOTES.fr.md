@@ -247,6 +247,12 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   Manifest V2 et ajoute au manifeste la `key` du CRX : l'en-tête CRX3 est un
   message protobuf, on garde la clé publique dont le SHA-256 (16 premiers
   octets) vaut le `crx_id`. Sans `key`, l'identifiant serait tiré du chemin.
+  La signature RSA du paquet est vérifiée avec cette clé (par Windows, CNG)
+  avant de décompresser quoi que ce soit.
+- Une extension venue du compte n'est jamais installée d'office : un bandeau
+  la nomme et demande, une fois par extension. Un refus est gardé sur ce PC
+  (`declined` dans l'état de synchronisation) et ne la retire pas du compte.
+  Essai : `bench/extensions_ask_test.py`.
 - Moteur : `Cmd::ExtensionEnable` / `ExtensionRemove` retrouvent l'extension
   par son `Id()` ; `Event::Extensions` donne l'état (activée ou non) après
   chaque synchronisation ou changement. Un retrait enlève aussi la ligne du

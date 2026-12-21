@@ -43,6 +43,8 @@ pub struct SyncState {
     pub shown: HashMap<String, (String, String)>,
     pub bookmarks: Doc<Value>,
     pub extensions: Doc<Value>,
+    /// Les extensions du compte refusées sur ce PC : la question ne revient pas.
+    pub declined: Vec<String>,
     /// Les réglages du document `settings` : la base est un seul objet.
     pub settings: Doc<Value>,
     /// Le rangement des favoris (document `folders`) : un seul objet aussi.

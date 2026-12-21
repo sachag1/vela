@@ -112,6 +112,9 @@ pub(super) struct DocsState {
     /// ici : l'épingle ne part qu'avec le document des réglages, et l'onglet
     /// ne doit pas rester ensuite sans que personne ne le connaisse.
     pub(super) closed_pinned: HashSet<String>,
+    /// Les extensions du compte absentes d'ici, (identifiant, nom) : une
+    /// question pour chacune, l'une après l'autre.
+    to_ask: Vec<(String, String)>,
     /// Extensions à installer, celles déjà essayées depuis le lancement.
     to_install: Vec<String>,
     tried: HashSet<String>,
@@ -143,6 +146,8 @@ pub(super) enum Ask {
     Mass,
     /// Un autre compte : ajouter ce qui est sur ce PC ?
     Join,
+    /// Une extension du compte (identifiant, nom) : l'installer ici aussi ?
+    Extension(String, String),
 }
 
 fn key_url(item: &Value) -> String {
@@ -361,6 +366,7 @@ impl Browser {
             }
         }
         self.history_tick();
+        self.extension_ask(cx);
         self.install_next(cx);
     }
 
@@ -891,6 +897,13 @@ impl Browser {
                 self.live.live.hold = false;
                 self.live.live.configure();
             }
+            (Some(Ask::Extension(id, _)), "install") => self.docs.to_install.push(id),
+            (Some(Ask::Extension(id, _)), _) => {
+                if let Some(state) = self.docs.state.as_mut() {
+                    state.declined.push(id);
+                    state.save();
+                }
+            }
             (None, _) => {}
         }
         cx.notify();
@@ -900,15 +913,22 @@ impl Browser {
     pub(super) fn docs_ask_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.docs.ask.as_ref()?;
         let (text, yes, no, yes_answer, no_answer) = match ask {
+            Ask::Extension(_, name) => (
+                SharedString::from(format!("{} {name}", t("Extension de votre compte :", "Extension from your account:"))),
+                t("Installer ici", "Install here"),
+                t("Pas sur ce PC", "Not on this PC"),
+                "install",
+                "decline",
+            ),
             Ask::Join => (
-                t("Ajouter ce qui est sur ce PC à ce compte ?", "Add what is on this PC to this account?"),
+                t("Ajouter ce qui est sur ce PC à ce compte ?", "Add what is on this PC to this account?").into(),
                 t("Tout ajouter", "Add everything"),
                 t("Garder séparé", "Keep separate"),
                 "all",
                 "keep",
             ),
             Ask::Mass => (
-                t("Un autre ordinateur a fermé beaucoup d'onglets d'un coup.", "Another computer closed many tabs at once."),
+                t("Un autre ordinateur a fermé beaucoup d'onglets d'un coup.", "Another computer closed many tabs at once.").into(),
                 t("Fermer aussi ici", "Close here too"),
                 t("Garder", "Keep"),
                 "close",
@@ -951,7 +971,7 @@ impl Browser {
                         .border_color(rgba(th().stroke))
                         .shadow_lg()
                         .text_size(px(12.))
-                        .child(text)
+                        .child(div().max_w(px(360.)).min_w_0().overflow_hidden().child(crate::one_line::one_line(text)))
                         .child(button("ask-yes", yes, yes_answer, cx))
                         .child(button("ask-no", no, no_answer, cx)),
                 )
@@ -1173,18 +1193,34 @@ impl Browser {
                 self.favorites_reconcile(cx);
             }
         } else {
-            let closed_here: HashSet<String> = self.docs.state.as_ref().map(|state| state.extensions.closed.iter().cloned().collect()).unwrap_or_default();
+            let mut unwanted: HashSet<String> = HashSet::new();
+            if let Some(state) = self.docs.state.as_mut() {
+                // (retirée du compte : si elle y revient un jour, la question aussi)
+                state.declined.retain(|id| remote_keys.contains(id));
+                state.save();
+                unwanted.extend(state.extensions.closed.iter().chain(&state.declined).cloned());
+            }
+            // Retirée du compte, ou installée à la main entre-temps : plus de question.
+            let missing: HashSet<String> = add.iter().map(key_id).collect();
+            self.docs.to_ask.retain(|(id, _)| missing.contains(id));
+            if matches!(&self.docs.ask, Some(Ask::Extension(id, _)) if !missing.contains(id)) {
+                self.docs.ask = None;
+            }
             for item in &add {
                 let id = key_id(item);
-                // (jamais une extension que l'utilisateur a retirée ici ; dix
-                // au plus par lancement)
+                // (jamais une extension que l'utilisateur a retirée ou refusée
+                // ici ; dix au plus par lancement)
                 if extensions::is_store_id(&id)
-                    && !closed_here.contains(&id)
+                    && !unwanted.contains(&id)
                     && !self.docs.tried.contains(&id)
                     && !self.docs.to_install.contains(&id)
-                    && self.docs.installed + self.docs.to_install.len() < MAX_INSTALLS
+                    && !self.docs.to_ask.iter().any(|(known, _)| *known == id)
+                    && !matches!(&self.docs.ask, Some(Ask::Extension(known, _)) if *known == id)
+                    && self.docs.installed + self.docs.to_install.len() + self.docs.to_ask.len() < MAX_INSTALLS
                 {
-                    self.docs.to_install.push(id);
+                    let name: String = item["name"].as_str().unwrap_or_default().chars().filter(|letter| !letter.is_control()).take(60).collect();
+                    let name = if name.trim().is_empty() { id.clone() } else { name };
+                    self.docs.to_ask.push((id, name));
                 }
             }
             for id in &remove {
@@ -1203,8 +1239,24 @@ impl Browser {
         cx.notify();
     }
 
+    /// Une extension s'exécute dans les pages : celles du compte ne
+    /// s'installent qu'après un oui, demandé pour chacune, une seule fois.
+    fn extension_ask(&mut self, cx: &mut Context<Self>) {
+        if !self.docs_on(2) {
+            self.docs.to_ask.clear();
+            if matches!(self.docs.ask, Some(Ask::Extension(..))) {
+                self.docs.ask = None;
+                cx.notify();
+            }
+        } else if self.docs.ask.is_none() && !self.docs.to_ask.is_empty() {
+            let (id, name) = self.docs.to_ask.remove(0);
+            self.docs.ask = Some(Ask::Extension(id, name));
+            cx.notify();
+        }
+    }
+
     /// Installe, une à la fois et hors du fil de l'interface, les extensions
-    /// venues du compte (une seule tentative par lancement).
+    /// du compte acceptées ici (une seule tentative par lancement).
     fn install_next(&mut self, cx: &mut Context<Self>) {
         if self.docs.installing || self.docs.to_install.is_empty() {
             return;
@@ -1225,7 +1277,10 @@ impl Browser {
                         this.engine.send(Cmd::SyncExtensions);
                         this.extensions_panel.installed = Some(extensions::list());
                     }
-                    Err(error) => mark(&format!("extension du compte : échec ({error})")),
+                    Err(error) => {
+                        mark(&format!("extension du compte : échec ({error})"));
+                        this.say(error);
+                    }
                 }
                 cx.notify();
             });
@@ -1291,6 +1346,7 @@ impl Browser {
                 let ask = match self.docs.ask {
                     Some(Ask::Mass) => "mass",
                     Some(Ask::Join) => "join",
+                    Some(Ask::Extension(..)) => "extension",
                     None => "none",
                 };
                 mark(&format!("docs-dump ask {ask}"));

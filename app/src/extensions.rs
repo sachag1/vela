@@ -206,17 +206,59 @@ fn bytes_of<'a>(data: &'a [u8], number: u64) -> impl Iterator<Item = &'a [u8]> {
     })
 }
 
-/// La clé publique (DER) de l'extension : celle des preuves de l'en-tête
-/// dont l'empreinte donne l'identifiant `crx_id` que l'en-tête déclare.
-fn crx_public_key(header: &[u8]) -> Option<Vec<u8>> {
-    let crx_id = bytes_of(header, 10000).find_map(|signed| bytes_of(signed, 1).next())?;
-    // Preuves RSA (champ 2) puis ECDSA (champ 3) : {1: clé publique, 2: signature}.
-    [2, 3]
-        .into_iter()
-        .flat_map(|number| bytes_of(header, number))
-        .filter_map(|proof| bytes_of(proof, 1).next())
-        .find(|key| Sha256::digest(key)[..16] == *crx_id)
-        .map(<[u8]>::to_vec)
+/// L'identifiant d'une extension d'après sa clé publique : les 16 premiers
+/// octets de l'empreinte, un demi-octet par lettre de « a » à « p ».
+fn id_of_key(key: &[u8]) -> String {
+    Sha256::digest(key)[..16].iter().flat_map(|byte| [byte >> 4, byte & 15]).map(|half| (b'a' + half) as char).collect()
+}
+
+/// La clé publique (DER) de l'extension `id`, si le paquet est bien signé avec
+/// elle. L'identifiant est l'empreinte de cette clé : une signature juste
+/// prouve que le contenu est celui de l'extension demandée, d'où qu'il vienne.
+fn verified_key(id: &str, header: &[u8], archive: &[u8]) -> Result<Vec<u8>, String> {
+    let refused = || t("Signature de l'extension invalide : elle n'a pas été installée.", "The extension's signature is invalid: it was not installed.").to_string();
+    let signed = bytes_of(header, 10000).next().ok_or_else(refused)?;
+    // Ce qui est signé : une marque, l'en-tête signé et sa taille, l'archive.
+    let mut hash = Sha256::new();
+    hash.update(b"CRX3 SignedData\0");
+    hash.update((signed.len() as u32).to_le_bytes());
+    hash.update(signed);
+    hash.update(archive);
+    let digest = hash.finalize();
+    // Les preuves RSA (champ 2) : {1: clé publique, 2: signature}. Les clés
+    // d'extension du Store sont toutes RSA.
+    bytes_of(header, 2)
+        .filter_map(|proof| Some((bytes_of(proof, 1).next()?, bytes_of(proof, 2).next()?)))
+        .find(|(key, signature)| id_of_key(key) == id && rsa_verifies(key, &digest, signature))
+        .map(|(key, _)| key.to_vec())
+        .ok_or_else(refused)
+}
+
+/// Une signature RSA (PKCS#1 v1.5, SHA-256) vérifiée par Windows.
+fn rsa_verifies(key: &[u8], digest: &[u8], signature: &[u8]) -> bool {
+    use windows::Win32::Security::Cryptography::{
+        BCryptDestroyKey, BCryptVerifySignature, CryptDecodeObjectEx, CryptImportPublicKeyInfoEx2, BCRYPT_KEY_HANDLE, BCRYPT_PAD_PKCS1,
+        BCRYPT_PKCS1_PADDING_INFO, BCRYPT_SHA256_ALGORITHM, CERT_PUBLIC_KEY_INFO, CRYPT_IMPORT_PUBLIC_KEY_FLAGS, X509_ASN_ENCODING,
+        X509_PUBLIC_KEY_INFO,
+    };
+    // SAFETY: les tampons vivent pendant tous les appels ; `info` pointe dans
+    // `decoded`, aligné sur 8 octets et assez grand (Windows refuse sinon).
+    unsafe {
+        let mut decoded = vec![0u64; 1024];
+        let mut size = (decoded.len() * 8) as u32;
+        if CryptDecodeObjectEx(X509_ASN_ENCODING, X509_PUBLIC_KEY_INFO, key, 0, None, Some(decoded.as_mut_ptr().cast()), &mut size).is_err() {
+            return false;
+        }
+        let info = decoded.as_ptr().cast::<CERT_PUBLIC_KEY_INFO>();
+        let mut handle = BCRYPT_KEY_HANDLE::default();
+        if CryptImportPublicKeyInfoEx2(X509_ASN_ENCODING, info, CRYPT_IMPORT_PUBLIC_KEY_FLAGS(0), None, &mut handle).is_err() {
+            return false;
+        }
+        let padding = BCRYPT_PKCS1_PADDING_INFO { pszAlgId: BCRYPT_SHA256_ALGORITHM };
+        let valid = BCryptVerifySignature(handle, Some(std::ptr::from_ref(&padding).cast()), digest, signature, BCRYPT_PAD_PKCS1).is_ok();
+        let _ = BCryptDestroyKey(handle);
+        valid
+    }
 }
 
 fn base64(data: &[u8]) -> String {
@@ -273,7 +315,7 @@ pub fn install(id: &str) -> Result<Installed, String> {
     }
     let bytes = download(id)?;
     let (header, archive) = split_crx(&bytes)?;
-    let key = crx_public_key(header);
+    let key = verified_key(id, header, archive)?;
 
     let parent = folder();
     fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
@@ -281,7 +323,7 @@ pub fn install(id: &str) -> Result<Installed, String> {
     let target = parent.join(id);
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-    let prepared = prepare(archive, &staging, key.as_deref());
+    let prepared = prepare(archive, &staging, &key);
     if let Err(error) = prepared {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -294,7 +336,7 @@ pub fn install(id: &str) -> Result<Installed, String> {
 }
 
 /// Décompresse dans `staging`, vérifie le manifeste et y inscrit la clé.
-fn prepare(archive: &[u8], staging: &Path, key: Option<&[u8]>) -> Result<(), String> {
+fn prepare(archive: &[u8], staging: &Path, key: &[u8]) -> Result<(), String> {
     crate::blocker::unzip(archive, staging)?;
     // Le moteur refuse une extension décompressée qui contient ce dossier.
     let _ = fs::remove_dir_all(staging.join("_metadata"));
@@ -306,9 +348,7 @@ fn prepare(archive: &[u8], staging: &Path, key: Option<&[u8]>) -> Result<(), Str
         )
         .into());
     }
-    if let Some(key) = key {
-        manifest["key"] = Value::String(base64(key));
-    }
+    manifest["key"] = Value::String(base64(key));
     let text = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
     fs::write(staging.join("manifest.json"), text).map_err(|error| error.to_string())
 }
@@ -405,14 +445,29 @@ mod tests {
         let (cut, archive) = split_crx(&crx).unwrap();
         assert_eq!(cut, header);
         assert_eq!(archive, b"PK-archive");
-        assert_eq!(crx_public_key(cut), Some(key));
-        // Sans preuve qui corresponde, pas de clé.
-        assert_eq!(crx_public_key(&field(10000, &field(1, &[0u8; 16]))), None);
+        // La bonne clé, mais une signature inventée : refusé.
+        assert!(verified_key(&id_of_key(&key), cut, archive).is_err());
+        assert!(verified_key(ID, &[], archive).is_err());
 
         assert!(split_crx(b"PK\x03\x04").is_err());
         assert!(split_crx(&crx[..20]).is_err());
         let mut old = crx.clone();
         old[4] = 2;
         assert!(split_crx(&old).is_err());
+    }
+
+    /// Un vrai paquet, signé avec une clé jetable : accepté tel quel, refusé
+    /// dès qu'un octet change ou sous un autre identifiant.
+    #[test]
+    fn signed_package() {
+        const SIGNED: &str = "bdffmedeelndfajgnapgakfipmhiemhh";
+        let crx = include_bytes!("fixtures/signed.crx");
+        let (header, archive) = split_crx(crx).unwrap();
+        let key = verified_key(SIGNED, header, archive).unwrap();
+        assert_eq!(id_of_key(&key), SIGNED);
+        assert!(verified_key(ID, header, archive).is_err());
+        let mut changed = archive.to_vec();
+        changed[40] ^= 1;
+        assert!(verified_key(SIGNED, header, &changed).is_err());
     }
 }
