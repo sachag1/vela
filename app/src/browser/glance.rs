@@ -332,7 +332,8 @@ impl Browser {
         let left = self.page_left();
         // L'endroit du clic : celui que dit la page, sinon celui de la souris.
         let origin = at.map(|(x, y)| (x + left, y)).or_else(|| self.pointer(window.scale_factor()));
-        mark(&format!("aperçu : ouvert sur {url}"));
+        // (sans l'adresse : le journal ne dit jamais où l'on va)
+        mark("aperçu : ouvert");
         // La photographie d'abord : la création d'une page occupe le moteur.
         self.engine.send(Cmd::Snapshot { id: source });
         self.engine.send(Cmd::Create { id, url: url.clone() });

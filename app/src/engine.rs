@@ -1350,7 +1350,8 @@ impl State {
             *attempt += 1;
             *attempt
         };
-        mark(&format!("téléchargement {id} : {path}"));
+        // (sans le nom du fichier, qui en dit autant qu'une adresse)
+        mark(&format!("téléchargement {id}"));
         if retried.is_none() {
             let url = pwstr(|value| unsafe { operation.Uri(value) });
             self.emit(Event::DownloadStarted { id, url, path, total: download_total(&operation) });

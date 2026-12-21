@@ -25,6 +25,7 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 | `Profile\` | The engine's profile: cookies, site data, cache, and saved passwords (encrypted by Windows for your user account) |
 | `Extensions\` | Extensions you installed, such as uBlock Origin Lite |
 | `settings.json` | Optional settings |
+| `*.bak`, `*.bad` | The previous version of the session, settings and pinned favorites files, and a damaged one set aside, if that ever happens |
 | `account.bin` | Only if you signed in: your session with the sync service, encrypted by Windows for your user account |
 | `sync.json` | The name of this computer as your other devices see it, a random identifier for it, and what you chose to sync |
 | `vela.log` | A start-up log of the last launch (timings, errors); no addresses you visit |
