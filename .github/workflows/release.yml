@@ -28,7 +28,16 @@ permissions:
   actions: read
 
 jobs:
+  # Les tests d'abord : un test qui échoue arrête la publication.
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ inputs.tag }}
+
   build:
+    needs: tests
     runs-on: windows-latest
     timeout-minutes: 90
     steps:

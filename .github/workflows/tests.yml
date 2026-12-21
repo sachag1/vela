@@ -1,0 +1,40 @@
+# Runs the tests at every push and pull request, and before every release
+# (release.yml calls this file: a failing test stops the publication).
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["site/**", "studio/**", "**.md"]
+  pull_request:
+    paths-ignore: ["site/**", "studio/**", "**.md"]
+  workflow_call:
+    inputs:
+      ref:
+        description: "What to test: a tag or a branch. Empty: the commit that started the run."
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Le même code que la version publiée : sans `dev-tools`.
+      - name: Tests
+        run: cargo test --locked -p vela -p vela-shell
