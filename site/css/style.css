@@ -508,6 +508,25 @@ section[id] { scroll-margin-top: 4.5rem; }
 .arrival__release a { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.42rem 0.95rem; border-radius: 999px; font-size: 0.86rem; color: inherit; text-decoration: none; background: color-mix(in oklch, currentColor 9%, transparent); border: 1px solid color-mix(in oklch, currentColor 18%, transparent); backdrop-filter: blur(10px); transition: background 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
 .arrival__release a::after { content: "\2192"; opacity: 0.7; }
 .arrival__release a:hover { background: color-mix(in oklch, currentColor 16%, transparent); }
-.release-film { padding-block: clamp(5rem, 12vh, 9rem); }
-.release-film__frame { margin: 0; border-radius: 14px; overflow: hidden; border: 1px solid color-mix(in oklch, currentColor 12%, transparent); box-shadow: 0 30px 80px -30px oklch(0.08 0.02 260 / 0.85); }
+/* Au-dessus du ciel : la section suivante remonte de 30vh et couvrirait le
+   bas du film, qui ne recevrait plus les clics. */
+.release-film { position: relative; z-index: 1; padding-block: clamp(5rem, 12vh, 9rem); }
+.release-film__frame { position: relative; margin: 0; border-radius: 14px; overflow: hidden; border: 1px solid color-mix(in oklch, currentColor 12%, transparent); box-shadow: 0 30px 80px -30px oklch(0.08 0.02 260 / 0.85); }
 .release-film__frame video { display: block; width: 100%; height: auto; background: oklch(0.14 0.02 260); }
+
+/* Le lecteur : un clic sur l'image pour lire ou mettre en pause, et le son. */
+.player__toggle, .player__mute { position: absolute; margin: 0; border: 0; padding: 0; color: var(--moon-100); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.player__toggle[hidden], .player__mute[hidden] { display: none; }
+.player__toggle { inset: 0; display: grid; place-items: center; background: none; }
+.player__toggle:focus-visible { outline-offset: -4px; border-radius: 14px; }
+.player__glyph, .player__mute { display: grid; place-items: center; border-radius: 50%; background: oklch(0.165 0.04 261 / 0.72); box-shadow: 0 0 0 1px var(--hair-strong) inset; }
+.player__glyph { width: clamp(3.5rem, 8vw, 5.25rem); aspect-ratio: 1; transition: opacity 260ms var(--ease-quart), transform 260ms var(--ease-quart), background-color 220ms var(--ease-quart); }
+.player__glyph svg { width: 42%; }
+.player__toggle:hover .player__glyph { background: oklch(0.215 0.046 259 / 0.9); }
+.is-playing > .player__toggle .player__glyph { opacity: 0; transform: scale(0.88); }
+.player__mute { right: clamp(0.6rem, 1.6vw, 1.1rem); bottom: clamp(0.6rem, 1.6vw, 1.1rem); width: 2.75rem; height: 2.75rem; transition: background-color 220ms var(--ease-quart); }
+.player__mute:hover { background: oklch(0.29 0.05 257 / 0.92); }
+.player__mute:focus-visible { border-radius: 50%; outline-offset: 2px; }
+.player__mute svg { width: 1.3rem; height: 1.3rem; }
+.player__cross, .player__mute[aria-pressed="true"] .player__waves { display: none; }
+.player__mute[aria-pressed="true"] .player__cross { display: inline; }

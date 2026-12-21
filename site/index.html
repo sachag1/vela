@@ -90,6 +90,16 @@
           <video controls playsinline preload="none" poster="img/film-poster.jpg" width="1920" height="1080">
             <source src="video/vela-1.0.mp4" type="video/mp4">
           </video>
+          <button class="player__toggle" type="button" aria-label="Play the film" hidden>
+            <span class="player__glyph"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6a.9.9 0 0 0 1.37.77l11-6.8a.9.9 0 0 0 0-1.54l-11-6.8A.9.9 0 0 0 8 5.2Z" fill="currentColor"/></svg></span>
+          </button>
+          <button class="player__mute" type="button" aria-label="Mute" aria-pressed="false" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 5 6.5 8.8H3.5v6.4h3L11 19Z" fill="currentColor"/>
+              <path class="player__waves" d="M15 9.2a4 4 0 0 1 0 5.6M17.8 6.4a8 8 0 0 1 0 11.2"/>
+              <path class="player__cross" d="m15.5 9.5 5 5m0-5-5 5"/>
+            </svg>
+          </button>
         </figure>
       </div>
     </section>

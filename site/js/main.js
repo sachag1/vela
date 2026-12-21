@@ -317,6 +317,35 @@
     document.querySelectorAll(".bar__clip").forEach((clip) => watcher.observe(clip));
   }
 
+  // ---------- le film de la 1.0 ----------
+  // Un clic sur l'image lit ou met en pause, un bouton coupe le son. Sans ce
+  // script, la vidéo garde les commandes du navigateur.
+  function player() {
+    const frame = document.querySelector(".release-film__frame");
+    const video = frame.querySelector("video");
+    const toggle = frame.querySelector(".player__toggle");
+    const mute = frame.querySelector(".player__mute");
+    video.controls = false;
+    toggle.hidden = false;
+    mute.hidden = false;
+
+    const show = () => {
+      const playing = !video.paused && !video.ended;
+      frame.classList.toggle("is-playing", playing);
+      toggle.setAttribute("aria-label", playing ? "Pause the film" : "Play the film");
+    };
+    toggle.addEventListener("click", () => {
+      if (video.paused) video.play().catch(show);
+      else video.pause();
+    });
+    mute.addEventListener("click", () => { video.muted = !video.muted; });
+    video.addEventListener("volumechange", () => mute.setAttribute("aria-pressed", String(video.muted)));
+    video.addEventListener("play", show);
+    video.addEventListener("pause", show);
+    // À la fin, l'affiche revient, prête pour une nouvelle lecture.
+    video.addEventListener("ended", () => { video.load(); show(); });
+  }
+
   // ---------- les apparitions ----------
   function reveals() {
     const items = document.querySelectorAll("[data-reveal]");
@@ -391,6 +420,7 @@
   windowDemo();
   films();
   clips();
+  player();
   requestAnimationFrame(loop);
   if (calm.matches) draw(0);
 
