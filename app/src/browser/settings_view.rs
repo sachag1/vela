@@ -261,7 +261,7 @@ impl Browser {
                     ),
                     Self::setting(
                         t("Barre latérale", "Sidebar"),
-                        t("Masquée, elle vient quand la souris touche le bord gauche. Ctrl+S.", "Hidden, it slides in when the pointer touches the left edge. Ctrl+S."),
+                        t("Ctrl+S la masque ; elle revient quand la souris touche le bord gauche.", "Ctrl+S hides it; it slides back in when the pointer touches the left edge."),
                         vec![
                             self.pill(("sidebar", 0usize), t("Au survol", "On hover"), !docked, cx, move |this, window, cx| {
                                 if this.docked {
@@ -440,7 +440,7 @@ impl Browser {
                 for (index, source) in import::detected().into_iter().enumerate() {
                     let what = match source {
                         Source::Arc => t("Espaces, dossiers, onglets épinglés et ouverts, favoris du haut, historique.", "Spaces, folders, pinned and open tabs, top favorites, history."),
-                        Source::Zen => t("Espaces, Essentials, onglets épinglés et ouverts, historique et favoris.", "Spaces, Essentials, pinned and open tabs, history and bookmarks."),
+                        Source::Zen => t("Espaces, Essentiels, onglets épinglés et ouverts, historique et favoris.", "Spaces, Essentials, pinned and open tabs, history and bookmarks."),
                         _ if source.has_tabs() => t("Onglets ouverts et épinglés, historique et favoris.", "Open and pinned tabs, history and bookmarks."),
                         _ => t("Historique et favoris, pour la barre de commande.", "History and bookmarks, for the command bar."),
                     };
@@ -548,6 +548,36 @@ impl Browser {
         }
     }
 
+    /// Une ombre au bas des réglages, tant qu'il reste des lignes dessous.
+    fn more_below(&self) -> impl IntoElement {
+        let scroll = self.settings_scroll.clone();
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let left = f32::from(scroll.max_offset().height + scroll.offset().y);
+                if left <= 0.0 {
+                    return;
+                }
+                let panel = gpui::Hsla::from(rgb(th().panel));
+                window.paint_quad(gpui::fill(
+                    bounds,
+                    gpui::linear_gradient(
+                        0.,
+                        gpui::linear_color_stop(panel.opacity((left / 24.0).min(1.0)), 0.),
+                        gpui::linear_color_stop(panel.opacity(0.), 1.),
+                    ),
+                )
+                // (le coin arrondi du panneau, bordure déduite)
+                .corner_radii(gpui::Corners { bottom_right: px(15.), ..Default::default() }));
+            },
+        )
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(44.))
+    }
+
     pub(super) fn settings_panel(&self, section: Section, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let mut navigation = div().w(px(190.)).flex_none().h_full().p(px(12.)).flex().flex_col().gap(px(2.)).child(
             div().px(px(10.)).pt(px(6.)).pb(px(12.)).text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child(t("Réglages", "Settings")),
@@ -622,8 +652,10 @@ impl Browser {
                     .px(px(24.))
                     .pb(px(16.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.settings_scroll)
                     .children(self.section_rows(section, cx)),
-            );
+            )
+            .child(self.more_below());
 
         div()
             .absolute()

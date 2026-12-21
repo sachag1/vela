@@ -979,7 +979,7 @@ impl Browser {
         };
         let mut groups: Vec<Group> = Vec::new();
         let essentials: Vec<TabId> = here.iter().filter(|tab| tab.kind == Kind::Essential && keep(tab, "")).map(|tab| tab.id).collect();
-        groups.push(Group { kind: GroupKind::Essentials, name: "Essentials".into(), glyph: "\u{E734}".into(), color: None, tabs: essentials });
+        groups.push(Group { kind: GroupKind::Essentials, name: t("Essentiels", "Essentials").into(), glyph: "\u{E734}".into(), color: None, tabs: essentials });
         for kind in [Kind::Pinned, Kind::Normal] {
             let loose: Vec<TabId> =
                 here.iter().filter(|tab| tab.kind == kind && tab.folder.is_empty() && keep(tab, "")).map(|tab| tab.id).collect();
@@ -1352,7 +1352,7 @@ impl Browser {
                             .text_color(rgb(th().dim))
                             .child(div().flex_none().font_family(ICONS).text_size(px(11.)).text_color(glyph_color).child(group.glyph.clone()))
                             .child(div().min_w_0().overflow_hidden().child(one_line(group.name.clone())))
-                            .when(count > 0, |row| row.child(div().flex_none().text_size(px(11.)).text_color(rgba(th().faint)).child(count.to_string()))),
+                            .when(count > 0, |row| row.child(div().flex_none().text_size(px(11.)).text_color(rgba(th().note)).child(count.to_string()))),
                     )
                     .when(count == 0, |zone| {
                         zone.child(
@@ -1369,7 +1369,7 @@ impl Browser {
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(12.))
-                                .text_color(rgba(th().faint))
+                                .text_color(rgba(th().note))
                                 .child(t("Dossier vide", "Empty folder")),
                         )
                     }),

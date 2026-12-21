@@ -383,7 +383,7 @@ impl Browser {
                                             .flex_none()
                                             .overflow_hidden()
                                             .text_size(px(11.5))
-                                            .text_color(rgba(th().faint))
+                                            .text_color(rgba(th().note))
                                             .child(crate::one_line::one_line(host)),
                                     ),
                             )

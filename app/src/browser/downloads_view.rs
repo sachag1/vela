@@ -398,7 +398,7 @@ impl Browser {
                 .justify_center()
                 .font_family(ICONS)
                 .text_size(px(18.))
-                .text_color(rgba(th().faint))
+                .text_color(rgba(th().note))
                 .child("\u{E7C3}")
                 .into_any_element(),
         };
@@ -587,7 +587,7 @@ impl Browser {
                         .mb(px(10.))
                         .font_family(ICONS)
                         .text_size(px(26.))
-                        .text_color(rgba(th().faint))
+                        .text_color(rgba(th().note))
                         .child("\u{E896}"),
                 )
                 .child(div().text_size(px(14.)).child(title))

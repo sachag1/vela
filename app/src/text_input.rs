@@ -501,12 +501,15 @@ impl Element for TextElement {
 
         let cursor_pos = line.x_for_index(cursor);
         let (from, to) = (line.x_for_index(selected_range.start), line.x_for_index(selected_range.end));
+        // Le trait se glisse entre les lettres ; au bord, il se tient devant la
+        // première (ou, de droite à gauche, après la dernière).
+        let caret = cursor_pos - if cursor_pos <= px(0.) { px(3.) } else { px(1.) };
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_pos, bounds.top()),
+                        point(bounds.left() + caret, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
                     rgb(0xececee),

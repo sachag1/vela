@@ -20,6 +20,9 @@ pub struct Theme {
     pub text: u32,
     pub dim: u32,
     pub faint: u32,  // avec transparence
+    /// Les petits textes discrets (adresses, dates, raccourcis) : `faint` ne
+    /// sert qu'aux traits et aux icônes, trop sombre pour être lu.
+    pub note: u32, // avec transparence
     pub hover: u32,  // avec transparence
     pub stroke: u32, // avec transparence
 }
@@ -35,6 +38,7 @@ pub static THEMES: [Theme; 4] = [
         text: 0xececee,
         dim: 0xa8a8b0,
         faint: 0xffffff59,
+        note: 0xffffff7a,
         hover: 0xffffff14,
         stroke: 0xffffff14,
     },
@@ -48,6 +52,7 @@ pub static THEMES: [Theme; 4] = [
         text: 0xe8e8ea,
         dim: 0x9a9aa2,
         faint: 0xffffff52,
+        note: 0xffffff7a,
         hover: 0xffffff12,
         stroke: 0xffffff12,
     },
@@ -61,6 +66,7 @@ pub static THEMES: [Theme; 4] = [
         text: 0xe9ecf0,
         dim: 0xa3aab5,
         faint: 0xffffff59,
+        note: 0xffffff7a,
         hover: 0xffffff14,
         stroke: 0xffffff14,
     },
@@ -74,6 +80,7 @@ pub static THEMES: [Theme; 4] = [
         text: 0xefebe7,
         dim: 0xb0a8a0,
         faint: 0xffffff59,
+        note: 0xffffff7a,
         hover: 0xffffff14,
         stroke: 0xffffff14,
     },

@@ -467,6 +467,12 @@ pub struct Browser {
     star_folder: String,
     closed_panel: closed_panel::ClosedPanel,
     tab_rename: tab_rename::TabRename,
+    /// La ligne d'onglet sous la souris : elle seule fait place à sa croix.
+    row_under: Option<TabId>,
+    /// Où en sont les réglages (voir `more_below`).
+    settings_scroll: gpui::ScrollHandle,
+    /// La section qu'ils montraient à la dernière image : une autre repart du haut.
+    settings_drawn: Option<settings_view::Section>,
     /// Les pages déjà montrées une fois dans le cadre.
     ready: HashSet<TabId>,
     /// Dernier onglet ouvert en arrière-plan, avec l'onglet qui l'a demandé.
@@ -831,6 +837,9 @@ impl Browser {
             favorites,
             closed_panel: closed_panel::ClosedPanel::new(),
             tab_rename: tab_rename::TabRename::new(cx),
+            row_under: None,
+            settings_scroll: gpui::ScrollHandle::new(),
+            settings_drawn: None,
             ready: HashSet::new(),
             last_background: None,
             shown: None,
@@ -1601,9 +1610,9 @@ impl Browser {
             Kind::Essential => {}
         }
         if tab.kind == Kind::Essential {
-            place.push(item("\u{E735}", "Retirer des Essentials", "Remove from Essentials", MenuAction::ToggleEssential));
+            place.push(item("\u{E735}", "Retirer des Essentiels", "Remove from Essentials", MenuAction::ToggleEssential));
         } else {
-            place.push(item("\u{E734}", "Ajouter aux Essentials", "Add to Essentials", MenuAction::ToggleEssential));
+            place.push(item("\u{E734}", "Ajouter aux Essentiels", "Add to Essentials", MenuAction::ToggleEssential));
         }
         if tab.kind == Kind::Pinned && tab.loaded {
             place.push(item("\u{E7A7}", "Revenir à l'adresse épinglée", "Back to pinned address", MenuAction::ResetHome));
@@ -3232,7 +3241,16 @@ impl Browser {
         div()
             .id(("tab", id as usize))
             .group(group.clone())
-            .on_hover(cx.listener(move |this, inside: &bool, window, cx| this.row_hovered(id, *inside, window, cx)))
+            .on_hover(cx.listener(move |this, inside: &bool, window, cx| {
+                if *inside {
+                    this.row_under = Some(id);
+                    cx.notify();
+                } else if this.row_under == Some(id) {
+                    this.row_under = None;
+                    cx.notify();
+                }
+                this.row_hovered(id, *inside, window, cx)
+            }))
             .relative()
             .h(px(row_height))
             .flex_none()
@@ -3332,7 +3350,8 @@ impl Browser {
                     // La croix : sur tout onglet ordinaire, même pas encore
                     // chargé ; sur un onglet épinglé, seulement s'il est
                     // chargé (elle le décharge, elle ne le retire pas).
-                    .when(tab.loaded || tab.kind == Kind::Normal, |row| {
+                    // Sa place n'est prise qu'au survol : le titre garde la sienne.
+                    .when(self.row_under == Some(id) && (tab.loaded || tab.kind == Kind::Normal), |row| {
                         row.child(
                             div()
                                 .id(("close", id as usize))
@@ -3681,7 +3700,7 @@ impl Browser {
             .child(div().w(px(16.)).font_family(ICONS).text_size(px(12.)).child("\u{E710}"))
             .child(t("Nouvel onglet", "New Tab"))
             .child(div().flex_1())
-            .child(div().pr(px(12.)).text_size(px(11.)).text_color(rgba(th().faint)).child("Ctrl+T"));
+            .child(div().pr(px(12.)).text_size(px(11.)).text_color(rgba(th().note)).child("Ctrl+T"));
 
         // Les espaces, en bas : une icône chacun (son nom en infobulle), puis
         // « + ». Seul, l'espace tient entre les boutons ; à plusieurs, ils ont
@@ -3848,7 +3867,7 @@ impl Browser {
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgba(th().faint))
+                                .text_color(rgba(th().note))
                                 .child(format!("v{}", release.version)),
                         ),
                 )
@@ -3889,7 +3908,7 @@ impl Browser {
                                 .rounded_full()
                                 .font_family(ICONS)
                                 .text_size(px(9.))
-                                .text_color(rgba(th().faint))
+                                .text_color(rgba(th().note))
                                 .hover(|style| style.bg(rgba(th().hover)))
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     cx.stop_propagation();
@@ -4046,7 +4065,7 @@ impl Browser {
                         .flex()
                         .items_center()
                         .text_size(px(11.))
-                        .text_color(rgba(th().faint))
+                        .text_color(rgba(th().note))
                         .child(text),
                 ),
                 MenuRow::Item(glyph, text, _, action) => {
@@ -4148,7 +4167,7 @@ impl Browser {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_size(px(12.))
-                                .text_color(rgba(th().faint))
+                                .text_color(rgba(th().note))
                                 .child(one_line(row.detail.clone())),
                         )
                     })
@@ -4158,7 +4177,7 @@ impl Browser {
                             div()
                                 .flex_none()
                                 .text_size(px(11.))
-                                .text_color(if selected { rgb(th().dim) } else { rgba(th().faint) })
+                                .text_color(if selected { rgb(th().dim) } else { rgba(th().note) })
                                 .child(row.hint.clone()),
                         )
                     }),
@@ -4545,6 +4564,10 @@ impl Render for Browser {
             root = root.child(self.command_bar(bar, bounds, cx));
         }
 
+        if self.settings_drawn != self.panel {
+            self.settings_drawn = self.panel;
+            self.settings_scroll = gpui::ScrollHandle::new();
+        }
         if let (Some(section), Some(bounds)) = (self.panel, panel_bounds) {
             root = root.child(self.settings_panel(section, bounds, cx));
         }
