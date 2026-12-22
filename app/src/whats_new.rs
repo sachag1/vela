@@ -30,7 +30,52 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 7] = [
+pub static RELEASES: [Release; 8] = [
+    Release {
+        version: "1.1.0",
+        notes: &[
+            Note {
+                lead: ("Remontez le temps.", "Go back in time."),
+                text: (
+                    "Ctrl+Maj+A, puis l'horloge : vos onglets d'hier ou de lundi, à reprendre un par un ou par espace entier. La première journée arrive demain, et tout reste sur ce PC.",
+                    "Ctrl+Shift+A, then the clock: your tabs from yesterday or Monday, to take back one by one or a whole space at a time. The first day arrives tomorrow, and it all stays on this PC.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Vos onglets survivent à une coupure.", "Your tabs survive a power cut."),
+                text: (
+                    "Si le fichier de vos onglets ou de vos réglages est abîmé, Vela reprend la dernière copie saine.",
+                    "If the file that holds your tabs or settings is damaged, Vela picks up the last good copy.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Noms et dossiers vous suivent.", "Names and folders follow you."),
+                text: (
+                    "Un onglet renommé ou rangé dans un dossier l'est aussi sur vos autres PC.",
+                    "A tab you rename or put in a folder is renamed and filed on your other PCs too.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Vos extensions demandent avant d'entrer.", "Extensions ask before coming in."),
+                text: (
+                    "Celles de votre compte ne s'installent sur ce PC qu'avec votre accord, après vérification de leur signature.",
+                    "The ones from your account are only installed on this PC if you agree, once their signature is checked.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Plus facile à lire.", "Easier to read."),
+                text: (
+                    "Des petits textes plus clairs, des titres en hébreu dans le bon sens, et une petite fenêtre où tout reste accessible.",
+                    "Clearer small text, Hebrew titles the right way round, and a small window where everything stays within reach.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "1.0.2",
         notes: &[

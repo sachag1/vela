@@ -13,9 +13,8 @@ Chromium), and found it a pity that it was not planned for Windows. Vela is my
 take on bringing that idea to Windows. It borrows Orbit's ideas, shortcuts and
 timings; the code is new, because almost everything under Orbit is Mac-specific.
 
-> **Status: young (1.0).** It works for me as a daily driver, but expect
-> rough edges. Bug reports and opinions are
-> very welcome: [open an issue](https://github.com/sachag1/vela/issues).
+> **Status: young (1.1).** It works for me as a daily driver, but expect rough
+> edges. Bug reports and opinions are very welcome: [open an issue](https://github.com/sachag1/vela/issues).
 
 ![The page takes the whole window](docs/screenshots/page.png)
 
