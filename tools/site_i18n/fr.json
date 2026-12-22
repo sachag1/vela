@@ -149,5 +149,6 @@
 "Error 404": "Erreur 404",
 "This page is not on the chart.": "Cette page n'est pas sur la carte.",
 "The address may be mistyped, or the page may have moved.": "L'adresse est peut-être mal tapée, ou la page a changé de place.",
-"Back to Vela": "Retour à Vela"
+"Back to Vela": "Retour à Vela",
+"Since version 1.1, Vela also keeps one copy a day of your spaces and tabs on your computer, for the last 14 days you used it, so that you can go back to them. It is never sent anywhere, it never includes a private window, and clearing your history clears it.": "Depuis la version 1.1, Vela garde aussi sur votre ordinateur une copie par jour de vos espaces et de vos onglets, pour les 14 derniers jours où vous l'avez utilisé, afin que vous puissiez y revenir. Cette copie n'est jamais envoyée nulle part, ne contient jamais de fenêtre privée et disparaît quand vous effacez l'historique."
 }
