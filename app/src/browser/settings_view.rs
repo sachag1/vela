@@ -6,7 +6,7 @@ use gpui::{
     SharedString, Size, Window,
 };
 
-use super::{Browser, ICONS};
+use super::{update_waits_restart, Browser, ICONS};
 use crate::{
     blocker,
     dev::t,
@@ -196,6 +196,11 @@ impl Browser {
     }
 
     fn check_update(&mut self, cx: &mut Context<Self>) {
+        if update::installed() {
+            self.say(update_waits_restart());
+            cx.notify();
+            return;
+        }
         self.say(t("Recherche d'une mise à jour…", "Checking for updates…"));
         let checking = cx.background_spawn(async move { update::check() });
         cx.spawn(async move |this, cx| {

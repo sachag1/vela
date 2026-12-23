@@ -13,7 +13,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     time::Duration,
 };
 
@@ -72,6 +72,14 @@ fn get(url: &str) -> Result<ureq::Response, String> {
 
 /// Le téléchargement en cours, en pour cent.
 static PROGRESS: AtomicU32 = AtomicU32::new(0);
+
+/// Une nouvelle version a pris la place du programme : celui qui tourne est
+/// l'ancien, il ne doit plus la proposer ni l'installer une seconde fois.
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+pub fn installed() -> bool {
+    INSTALLED.load(Ordering::Relaxed)
+}
 
 pub fn progress() -> u32 {
     PROGRESS.load(Ordering::Relaxed)
@@ -275,6 +283,7 @@ pub fn install(release: &Release) -> Result<PathBuf, String> {
         return Err(crate::dev::t("impossible d'écrire la nouvelle version : le disque est peut-être plein", "the new version could not be written: the disk may be full").into());
     }
     swap(&exe, &incoming, &previous)?;
+    INSTALLED.store(true, Ordering::Relaxed);
     Ok(exe)
 }
 

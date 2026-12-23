@@ -605,6 +605,11 @@ pub struct Browser {
     dev_actions: Vec<String>,
 }
 
+/// La nouvelle version est en place, il ne manque que le redémarrage.
+fn update_waits_restart() -> &'static str {
+    t("Mise à jour installée : fermez puis rouvrez Vela", "Update installed: close Vela, then open it again")
+}
+
 fn decode_icon(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let decoded = image::load_from_memory(bytes).ok()?;
     let decoded = if decoded.width() > 64 || decoded.height() > 64 {
@@ -763,12 +768,16 @@ impl Browser {
             loop {
                 executor.timer(wait).await;
                 wait = again;
+                // (déjà en place : il ne manque que le redémarrage)
+                if update::installed() {
+                    break;
+                }
                 let found = cx.background_spawn(async move { update::check() }).await.ok().flatten();
                 mark(&format!("mise à jour : {}", found.as_ref().map_or("rien de nouveau", |release| release.version.as_str())));
                 // Une recherche qui échoue (pas de réseau) n'efface pas une
                 // version déjà trouvée.
                 let alive = this.update(cx, |this, cx| {
-                    if found.is_some() && !this.updating {
+                    if found.is_some() && !this.updating && !update::installed() {
                         this.update = found;
                         cx.notify();
                     }
@@ -3152,8 +3161,7 @@ impl Browser {
                     mark("ECHEC redémarrage après la mise à jour");
                     this.updating = false;
                     this.update = None;
-                    let text = t("Mise à jour installée : fermez puis rouvrez Vela", "Update installed: close Vela, then open it again");
-                    this.toast = Some((text.into(), Instant::now(), 8.0));
+                    this.toast = Some((update_waits_restart().into(), Instant::now(), 8.0));
                     cx.notify();
                 }
                 Err(error) => {
