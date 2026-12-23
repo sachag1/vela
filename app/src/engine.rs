@@ -2327,10 +2327,14 @@ impl State {
 /// moteur reste affichée : c'est elle qui avertit d'un fichier dangereux
 /// (SmartScreen) et demande de le garder ; le panneau suit quand même.
 fn needs_confirmation(path: &str) -> bool {
-    const RISKY: [&str; 24] = [
+    const RISKY: [&str; 43] = [
         "exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "bat", "cmd", "com", "scr",
         "ps1", "vbs", "vbe", "js", "jse", "wsf", "hta", "jar", "lnk", "reg", "dll", "cpl",
         "msc", "pif",
+        // Ce qui se monte, s'installe ou mène ailleurs d'un double clic.
+        "iso", "img", "vhd", "vhdx", "url", "website", "chm", "msp", "mst", "application",
+        "appref-ms", "appinstaller", "settingcontent-ms", "diagcab", "xll", "wsh", "library-ms",
+        "search-ms", "rdp",
     ];
     std::path::Path::new(path)
         .extension()
