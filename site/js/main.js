@@ -79,8 +79,13 @@
 
   function resize() {
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    width = window.innerWidth;
-    height = window.innerHeight;
+    // La toile a la taille du grand écran (100lvh) : quand la barre d'adresse
+    // d'un téléphone se replie, rien ne change et les étoiles restent en place.
+    const wide = canvas.clientWidth || window.innerWidth;
+    const high = canvas.clientHeight || window.innerHeight;
+    if (field.length && wide === width && high === height && canvas.width === Math.round(wide * ratio)) return;
+    width = wide;
+    height = high;
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -100,9 +105,11 @@
         phase: next() * Math.PI * 2,
         speed: 0.35 + next() * 0.9,
         twinkles: magnitude > 0.18,
-        color: warm > 0.86 ? "255, 226, 190" : warm < 0.3 ? "196, 216, 255" : "236, 240, 247",
+        color: warm > 0.86 ? "rgb(255, 226, 190)" : warm < 0.3 ? "rgb(196, 216, 255)" : "rgb(236, 240, 247)",
       });
     }
+    // Couleur par couleur : le pinceau n'en change que trois fois par image.
+    field.sort((a, b) => (a.color < b.color ? -1 : a.color > b.color ? 1 : 0));
   }
 
   let scrollY = 0;
@@ -111,12 +118,14 @@
 
   function drawField(time) {
     const drift = scrollY * 0.05;
+    let color = "";
     for (const star of field) {
       let y = (star.y * height - drift * star.depth) % (TILE * height);
       if (y < 0) y += TILE * height;
       if (y > height + 2) continue;
       const flicker = star.twinkles && !calm.matches ? 0.78 + 0.22 * Math.sin(time * 0.001 * star.speed + star.phase) : 1;
-      context.fillStyle = `rgba(${star.color}, ${(star.alpha * flicker).toFixed(3)})`;
+      if (star.color !== color) context.fillStyle = color = star.color;
+      context.globalAlpha = starAlpha * star.alpha * flicker;
       const x = star.x * width;
       if (star.radius < 0.8) {
         context.fillRect(x, y, star.radius * 1.6, star.radius * 1.6);
@@ -217,16 +226,21 @@
     }
   }
 
+  let cleared = false;
   function draw(time) {
+    if (starAlpha <= 0.004 && cleared) return;
     context.clearRect(0, 0, width, height);
-    if (starAlpha <= 0.004) return;
-    context.globalAlpha = starAlpha;
+    cleared = starAlpha <= 0.004;
+    if (cleared) return;
     drawField(time);
+    context.globalAlpha = starAlpha;
     drawConstellation();
     context.globalAlpha = 1;
   }
 
   // ---------- le défilement ----------
+  const arrivalFilm = document.getElementById("arrival-film");
+  let faded = false;   // le film de l'arrivée est devenu invisible
   function measure() {
     scrollY = window.scrollY;
     const view = window.innerHeight;
@@ -236,6 +250,7 @@
     arrival.style.setProperty("--p", p.toFixed(4));
     arrival.style.setProperty("--text", (1 - smooth(clamp(p / 0.3))).toFixed(4));
     arrival.style.setProperty("--fade", (1 - smooth(clamp((p - 0.32) / 0.6))).toFixed(4));
+    if (p >= 0.92 !== faded) { faded = !faded; arrivalFilm.dispatchEvent(new Event("fade")); }
     arrival.classList.toggle("is-gone", p > 0.31);   // le texte effacé ne se clique plus
     starAlpha = smooth(clamp((p - 0.3) / 0.55));
     topBar.classList.toggle("is-solid", scrollY > arrival.offsetHeight - view * 0.6);
@@ -254,12 +269,27 @@
     requestAnimationFrame(() => {
       queued = false;
       measure();
-      if (calm.matches) draw(0);
+      if (calm.matches && context) draw(0);
     });
   }
 
+  // À chaque image pendant le défilement ; une image sur deux (30 par seconde)
+  // quand seules les étoiles scintillent.
+  let last = 0;
+  let lastScroll = -1;
   function loop(time) {
-    if (!document.hidden && !calm.matches) draw(time);
+    if (calm.matches) { looping = false; draw(0); return; }
+    if (scrollY !== lastScroll || time - last > 30) {
+      last = time;
+      lastScroll = scrollY;
+      draw(time);
+    }
+    requestAnimationFrame(loop);
+  }
+  let looping = false;
+  function animate() {
+    if (looping) return;
+    looping = true;
     requestAnimationFrame(loop);
   }
 
@@ -272,7 +302,9 @@
       for (const entry of entries) {
         const film = entry.target;
         const video = film.querySelector("video");
+        film.near = entry.isIntersecting;
         if (entry.isIntersecting) {
+          if (film === arrivalFilm && faded) continue;
           if (!video.dataset.loaded) {
             video.dataset.loaded = "1";
             // AV1 d'abord (bien plus léger), H.264 pour qui ne le lit pas.
@@ -292,6 +324,13 @@
       }
     }, { rootMargin: "40% 0px" });
     document.querySelectorAll(".film").forEach((film) => watcher.observe(film));
+    // Fondu dans le ciel, le film de l'arrivée ne tourne plus pour rien.
+    arrivalFilm.addEventListener("fade", () => {
+      const video = arrivalFilm.querySelector("video");
+      if (faded) video.pause();
+      else if (video.dataset.loaded) video.play().catch(() => {});
+      else if (arrivalFilm.near) { watcher.unobserve(arrivalFilm); watcher.observe(arrivalFilm); }
+    });
   }
 
   // ---------- les extraits ----------
@@ -325,6 +364,8 @@
     const video = frame.querySelector("video");
     const toggle = frame.querySelector(".player__toggle");
     const mute = frame.querySelector(".player__mute");
+    // Au doigt, les commandes du téléphone font mieux : avancer, plein écran.
+    if (window.matchMedia("(pointer: coarse)").matches) return;
     video.controls = false;
     toggle.hidden = false;
     mute.hidden = false;
@@ -412,25 +453,47 @@
   }
 
   // ---------- mise en route ----------
-  resize();
-  measure();
-  window.addEventListener("scroll", onScroll, { passive: true });
-  window.addEventListener("resize", () => { resize(); measure(); draw(performance.now()); });
-  reveals();
-  windowDemo();
-  films();
-  clips();
-  player();
-  requestAnimationFrame(loop);
-  if (calm.matches) draw(0);
-
-  // L'entrée en scène, une fois l'image de l'arrivée prête.
-  const still = arrival.querySelector(".film__still");
-  const ready = () => requestAnimationFrame(() => root.classList.add("is-ready"));
-  if (still.complete) ready();
-  else {
-    still.addEventListener("load", ready, { once: true });
-    still.addEventListener("error", ready, { once: true });
-    window.setTimeout(ready, 2500);
+  // D'abord ce qui rend la page lisible, puis le décor : si l'un des morceaux
+  // échoue, les autres vont au bout et aucun texte ne reste caché.
+  function start(part) {
+    try { part(); } catch (error) { console.error(error); }
   }
+
+  // L'entrée en scène : le texte se lève seul (style.css), la mer derrière lui
+  // dès que son image est prête. Le film ne se charge qu'ensuite, pour ne pas la retarder.
+  function entrance() {
+    const still = arrival.querySelector(".film__still");
+    let done = false;
+    const ready = () => {
+      if (done) return;
+      done = true;
+      requestAnimationFrame(() => root.classList.add("is-ready"));
+      start(films);
+    };
+    if (still.complete) ready();
+    else {
+      still.addEventListener("load", ready, { once: true });
+      still.addEventListener("error", ready, { once: true });
+      window.setTimeout(ready, 2500);
+    }
+  }
+
+  function heavens() {
+    if (!context) return;
+    resize();
+    window.addEventListener("resize", () => { resize(); measure(); draw(performance.now()); });
+    calm.addEventListener("change", animate);
+    animate();
+  }
+
+  start(reveals);
+  start(measure);
+  window.addEventListener("scroll", onScroll, { passive: true });
+  start(entrance);
+  window.velaReady = true;   // sinon la page se montre seule (index.html)
+  start(heavens);
+  if (!context) window.addEventListener("resize", measure);
+  start(windowDemo);
+  start(clips);
+  start(player);
 })();

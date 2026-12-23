@@ -16,12 +16,16 @@
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://velabrowser.vercel.app/">
+  <script type="application/ld+json">
+  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"Vela","applicationCategory":"BrowserApplication","operatingSystem":"Windows 10, Windows 11","url":"https://velabrowser.vercel.app/","image":"https://velabrowser.vercel.app/img/og.jpg","downloadUrl":"https://github.com/sachag1/vela/releases/latest","license":"https://github.com/sachag1/vela/blob/main/LICENSE","offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"}}
+  </script>
   <link rel="icon" href="img/favicon.png" type="image/png">
   <link rel="apple-touch-icon" href="img/icon-192.png">
-  <link rel="preload" href="fonts/Geist-Medium.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="preload" href="fonts/Geist-Regular.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="fonts/geist-name-600.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/geist-latin-500.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/geist-latin-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/style.css">
-  <script>document.documentElement.classList.add("js")</script>
+  <script>(r=>{r.classList.add("js");setTimeout(()=>window.velaReady||r.classList.remove("js"),4000)})(document.documentElement)</script>
   <script src="/js/i18n.js"></script>
 </head>
 <body>
@@ -186,7 +190,7 @@
 
         <div class="pair pair--page">
           <figure class="pair__item page-strip" data-reveal>
-            <img src="img/capture.webp" width="720" height="2778" loading="lazy" decoding="async"
+            <img src="img/capture.webp" width="720" height="1512" loading="lazy" decoding="async"
                  alt="A whole Wikipedia article captured as one tall image.">
             <figcaption>
               <h3>The whole page, in one image.</h3>
@@ -382,7 +386,7 @@
           <li data-reveal>The Arc import follows Arc's file format, but has only been tried on test files so far. Arc is left untouched.</li>
           <li data-reveal>No extension toolbar: an extension's window opens in a tab, and only recent (Manifest V3) extensions load.</li>
           <li data-reveal>Saved passwords cannot be listed or imported, a limit of WebView2.</li>
-          <li data-reveal>The executable is not code-signed, so SmartScreen warns on first launch.</li>
+          <li data-reveal>The executable is not code-signed, so SmartScreen warns on first launch: choose “More info”, then “Run anyway”.</li>
           <li data-reveal>It is a few weeks old and made by one person. Expect rough edges, and <a href="https://github.com/sachag1/vela/issues">tell me about them</a>.</li>
         </ul>
       </div>
@@ -406,6 +410,7 @@
           Download for Windows
         </a>
         <p class="departure__note">Free. Windows 10 and 11, 64-bit. <a href="https://github.com/sachag1/vela/releases/latest">Release notes</a></p>
+        <p class="departure__note">Windows may warn that it does not know Vela yet: choose “More info”, then “Run anyway”.</p>
         <p class="departure__support">Vela is a personal project. The best support is to try it and <a href="https://github.com/sachag1/vela/issues/new/choose">say what you think</a>.</p>
       </div>
     </section>

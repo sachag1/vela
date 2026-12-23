@@ -3,9 +3,19 @@
    l'argent de la lune, et une seule couleur chaude : l'ambre de la lanterne,
    réservé au téléchargement. */
 
-@font-face { font-family: "Geist"; src: url("../fonts/Geist-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Geist"; src: url("../fonts/Geist-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
-@font-face { font-family: "Geist"; src: url("../fonts/Geist-SemiBold.ttf") format("truetype"); font-weight: 600; font-display: swap; }
+/* Geist en morceaux (tools/site_fonts.py) : chacun ne se charge que si la page
+   contient ses lettres. */
+@font-face { font-family: "Geist"; src: url("../fonts/geist-cyrillic-400.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+0400-052F, U+2116; }
+@font-face { font-family: "Geist"; src: url("../fonts/geist-latin-ext-400.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0300-0303, U+0305-0307, U+0309-0328, U+032A-036F, U+1D00-1DBF, U+1E00-1EFF, U+2070-209F, U+20A0-20AB, U+20AD-20CF, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Geist"; src: url("../fonts/geist-latin-400.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+03B3-03BF, U+03C6-03C9, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Geist"; src: url("../fonts/geist-cyrillic-500.woff2") format("woff2"); font-weight: 500; font-display: swap; unicode-range: U+0400-052F, U+2116; }
+@font-face { font-family: "Geist"; src: url("../fonts/geist-latin-ext-500.woff2") format("woff2"); font-weight: 500; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0300-0303, U+0305-0307, U+0309-0328, U+032A-036F, U+1D00-1DBF, U+1E00-1EFF, U+2070-209F, U+20A0-20AB, U+20AD-20CF, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Geist"; src: url("../fonts/geist-latin-500.woff2") format("woff2"); font-weight: 500; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+03B3-03BF, U+03C6-03C9, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Geist"; src: url("../fonts/geist-cyrillic-600.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+0400-052F, U+2116; }
+@font-face { font-family: "Geist"; src: url("../fonts/geist-latin-ext-600.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0300-0303, U+0305-0307, U+0309-0328, U+032A-036F, U+1D00-1DBF, U+1E00-1EFF, U+2070-209F, U+20A0-20AB, U+20AD-20CF, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Geist"; src: url("../fonts/geist-latin-600.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+03B3-03BF, U+03C6-03C9, U+2000-206F, U+20AC, U+2122, U+2190-2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+/* Les quatre lettres du grand titre, à part : 4 Ko au lieu de 125. */
+@font-face { font-family: "Geist Name"; src: url("../fonts/geist-name-600.woff2") format("woff2"); font-weight: 600; font-display: swap; }
 
 :root {
   color-scheme: dark;
@@ -152,9 +162,11 @@ code { border-bottom-width: 1px; }
 
 /* ---------- Le ciel étoilé, derrière tout ---------- */
 
-.stars { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
+/* 100lvh : la barre d'adresse d'un téléphone se replie sans que le ciel saute. */
+.stars { position: fixed; inset: 0; width: 100%; height: 100%; height: 100lvh; z-index: 0; pointer-events: none; }
 main, .foot { position: relative; z-index: 1; }
-section[id] { scroll-margin-top: 4.5rem; }
+/* Ni une section ni un lien pris au clavier ne passe sous la barre du haut. */
+html { scroll-padding-top: 5rem; }
 
 /* ---------- La barre du haut ---------- */
 
@@ -166,7 +178,7 @@ section[id] { scroll-margin-top: 4.5rem; }
   border-bottom: 1px solid transparent;
 }
 .top.is-solid {
-  background: oklch(0.135 0.034 262 / 0.62);
+  background: oklch(0.135 0.034 262 / 0.72);
   -webkit-backdrop-filter: blur(18px) saturate(1.3);
   backdrop-filter: blur(18px) saturate(1.3);
   border-bottom-color: var(--hair);
@@ -212,7 +224,7 @@ section[id] { scroll-margin-top: 4.5rem; }
 }
 .arrival.is-gone .arrival__text, .arrival.is-gone .arrival__down { visibility: hidden; }
 .arrival__name {
-  font-size: var(--text-name); font-weight: 600; line-height: 0.8; letter-spacing: -0.062em;
+  font-family: "Geist Name", "Geist", "Segoe UI", sans-serif; font-size: var(--text-name); font-weight: 600; line-height: 0.8; letter-spacing: -0.062em;
   margin-block: 0 clamp(1.4rem, 3.4vh, 2.6rem); margin-inline: -0.065em 0;
   overflow: hidden; padding-block: 0.04em 0.11em;
   text-shadow: 0 2px 60px oklch(0.1 0.03 262 / 0.55);
@@ -232,16 +244,16 @@ section[id] { scroll-margin-top: 4.5rem; }
 /* L'entrée en scène : le film monte du noir, le nom se lève. */
 .js .arrival .film__still { opacity: 0; transition: opacity 1800ms var(--ease-quart); }
 .js.is-ready .arrival .film__still { opacity: 1; }
-.js .arrival__name span { transform: translateY(104%); transition: transform 1500ms var(--ease-out) 350ms; }
-.js.is-ready .arrival__name span { transform: none; }
-.js .arrival__line, .js .arrival__actions, .js .arrival__note, .js .arrival__down span {
-  opacity: 0; translate: 0 1.4rem; filter: blur(6px);
-  transition: opacity 1100ms var(--ease-quart), translate 1300ms var(--ease-out), filter 1100ms var(--ease-quart);
-}
-.js .arrival__line { transition-delay: 800ms; }
-.js .arrival__actions { transition-delay: 980ms; }
-.js .arrival__note { transition-delay: 1140ms; }
-.js.is-ready .arrival__line, .js.is-ready .arrival__actions, .js.is-ready .arrival__note { opacity: 1; translate: none; filter: none; }
+/* Le texte se lève dès le premier dessin, sans attendre ni script ni image. */
+.js:not(.is-translating) .arrival__name span { animation: raise 1500ms var(--ease-out) 150ms backwards; }
+.js:not(.is-translating) :is(.arrival__line, .arrival__actions, .arrival__note) { animation: surface 800ms var(--ease-quart) backwards, settle 1100ms var(--ease-out) backwards; }
+.js:not(.is-translating) .arrival__line { animation-delay: 100ms; }
+.js:not(.is-translating) .arrival__actions { animation-delay: 260ms; }
+.js:not(.is-translating) .arrival__note { animation-delay: 400ms; }
+.js .arrival__down span { translate: 0 1.4rem; filter: blur(6px); }
+@keyframes raise { from { transform: translateY(104%); } }
+@keyframes surface { from { opacity: 0; filter: blur(6px); } }
+@keyframes settle { from { translate: 0 1.4rem; } }
 
 /* ---------- 2. Le ciel ---------- */
 
@@ -252,7 +264,8 @@ section[id] { scroll-margin-top: 4.5rem; }
   gap: clamp(1.5rem, 4vw, 5rem);
   padding: 6rem var(--gutter) 3rem;
 }
-.sky__text { max-width: 30rem; opacity: var(--in, 0); transform: translate3d(0, calc((1 - var(--in, 0)) * 2.5rem), 0); }
+.sky__text { max-width: 30rem; opacity: var(--in, 1); transform: translate3d(0, calc((1 - var(--in, 1)) * 2.5rem), 0); }
+.js .sky__text { --in: 0; }
 .sky__text h2 { margin-bottom: clamp(1.5rem, 3.5vh, 2.5rem); }
 .sky__text p + p { margin-top: 1.1rem; }
 .sky__text p:not(.eyebrow) { font-size: var(--text-lg); line-height: 1.55; }
@@ -447,6 +460,12 @@ section[id] { scroll-margin-top: 4.5rem; }
 }
 .js [data-reveal].is-in { opacity: 1; translate: none; filter: none; }
 
+/* Sans script (ou s'il n'arrive pas) : tout est lisible, sans les longues
+   traversées qu'il anime. */
+html:not(.js) :is(.arrival, .sky) { height: auto; margin-top: 0; }
+html:not(.js) .sky__stage { position: static; height: auto; grid-template: none; }
+html:not(.js) .sky__chart { display: none; }
+
 /* ---------- Écrans étroits ---------- */
 
 @media (max-width: 60rem) {
@@ -497,7 +516,8 @@ section[id] { scroll-margin-top: 4.5rem; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0ms !important; }
-  .js [data-reveal], .js .arrival__line, .js .arrival__actions, .js .arrival__note { translate: none; filter: none; }
+  .js [data-reveal] { translate: none; filter: none; }
+  .js :is(.arrival__name span, .arrival__line, .arrival__actions, .arrival__note) { animation: none !important; }
   #arrival-film { transform: none; }
   .arrival__text { transform: none; }
   .arrival__down { display: none; }
@@ -507,6 +527,7 @@ section[id] { scroll-margin-top: 4.5rem; }
 .arrival__release { margin-bottom: 1.1rem; }
 .arrival__release a { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.42rem 0.95rem; border-radius: 999px; font-size: 0.86rem; color: inherit; text-decoration: none; background: color-mix(in oklch, currentColor 9%, transparent); border: 1px solid color-mix(in oklch, currentColor 18%, transparent); backdrop-filter: blur(10px); transition: background 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
 .arrival__release a::after { content: "\2192"; opacity: 0.7; }
+[dir="rtl"] .arrival__release a::after { content: "\2190"; }
 .arrival__release a:hover { background: color-mix(in oklch, currentColor 16%, transparent); }
 /* Au-dessus du ciel : la section suivante remonte de 30vh et couvrirait le
    bas du film, qui ne recevrait plus les clics. */

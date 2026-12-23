@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://velabrowser.vercel.app/sitemap.xml
