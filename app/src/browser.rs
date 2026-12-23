@@ -2153,6 +2153,14 @@ impl Browser {
             Event::Glance { .. } | Event::Snapshot { .. } | Event::Thumbnail { .. } | Event::Escape { .. } => {}
             Event::Closed { id } => self.close(id, window, cx),
             Event::Lost => self.engine_lost(window, cx),
+            Event::NotStarting => {
+                let text = t(
+                    "Les pages ne peuvent pas s’ouvrir : réparez ou réinstallez Microsoft Edge WebView2",
+                    "Pages cannot open: repair or reinstall Microsoft Edge WebView2",
+                );
+                self.toast = Some((text.into(), Instant::now(), 12.0));
+                cx.notify();
+            }
             Event::Tweak { id, payload } => self.tweaks_event(id, &payload, cx),
             // (déjà noté par live_event)
             Event::Position { .. } => {}

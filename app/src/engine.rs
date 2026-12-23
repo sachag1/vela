@@ -323,6 +323,9 @@ pub enum Event {
     /// Le moteur est mort et redémarre : plus aucune page n'existe, celles
     /// qu'on regarde sont à redemander.
     Lost,
+    /// Le moteur ne démarre pas, malgré plusieurs essais (WebView2 absent ou
+    /// abîmé) : aucune page ne peut s'ouvrir.
+    NotStarting,
     /// Ce que le script des retouches de cette page avait à dire.
     Tweak { id: TabId, payload: String },
 }
@@ -683,8 +686,17 @@ impl State {
             return;
         }
         if let Err(error) = self.clone().create_environment() {
-            mark(&format!("ECHEC environnement WebView2 : {error}"));
-            self.start_later();
+            self.start_failed(&error);
+        }
+    }
+
+    /// Le moteur n'a pas démarré. Plusieurs fois de suite, ce n'est plus un
+    /// hasard : on le dit, tout en continuant d'essayer.
+    fn start_failed(&self, error: &windows::core::Error) {
+        mark(&format!("ECHEC environnement WebView2 : {error}"));
+        self.start_later();
+        if self.restarts.borrow().len() >= 4 {
+            self.emit(Event::NotStarting);
         }
     }
 
@@ -782,8 +794,7 @@ impl State {
                 let environment = match result.and(environment.ok_or(windows::core::Error::from(E_POINTER))) {
                     Ok(environment) => environment,
                     Err(error) => {
-                        mark(&format!("ECHEC environnement WebView2 : {error}"));
-                        state.start_later();
+                        state.start_failed(&error);
                         return Ok(());
                     }
                 };
