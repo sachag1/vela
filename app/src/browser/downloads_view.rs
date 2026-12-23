@@ -313,7 +313,7 @@ impl Browser {
             return;
         }
         self.downloads.list.remove(id);
-        self.open_background(url, cx);
+        self.open_background(url, None, cx);
     }
 
     fn download_remove(&mut self, id: DownloadId) {

@@ -40,7 +40,7 @@ use super::{Anim, Browser, Tab, Tip, ICONS, ROW_HEIGHT};
 use crate::one_line::one_line;
 use crate::{
     dev::t,
-    engine::{Cmd, Event, TabId},
+    engine::{Cmd, Event, TabId, WindowId},
     keys::Command,
     settings::th,
     store::{self, Kind},
@@ -243,16 +243,13 @@ impl Browser {
     pub(super) fn glance_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Option<Event> {
         let own = self.glance.as_ref().map(|glance| glance.id);
         match event {
-            Event::Glance { source, url, at } => {
-                if own == Some(source) {
-                    // Un lien de l'aperçu lui-même : un onglet, derrière.
-                    self.open_background(url, cx);
-                } else if let Some(glance) = self.glance.as_ref().filter(|glance| glance.parent == source) {
-                    // Un autre lien de la page, pendant que l'aperçu arrive :
-                    // il change d'adresse.
-                    self.engine.send(Cmd::Navigate { id: glance.id, url });
+            Event::Glance { source, url, window: asked, at } => {
+                if self.glance.as_ref().is_some_and(|glance| glance.id == source || glance.parent == source) {
+                    // Un lien de l'aperçu lui-même, ou un autre lien de la page
+                    // pendant qu'il arrive : un onglet, derrière.
+                    self.open_background(url, Some(asked), cx);
                 } else {
-                    self.glance_open(source, url, at, window, cx);
+                    self.glance_open(source, url, Some(asked), at, window, cx);
                 }
                 None
             }
@@ -321,12 +318,12 @@ impl Browser {
         }
     }
 
-    fn glance_open(&mut self, source: TabId, url: String, at: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) {
+    fn glance_open(&mut self, source: TabId, url: String, asked: Option<WindowId>, at: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) {
         // Seulement depuis la page qu'on regarde, et quand elle se voit.
         // (pas à côté d'une autre page : le lien s'ouvre alors derrière)
         let usable = self.active == Some(source) && self.shown == Some(source) && self.page_fullscreen.is_none() && self.split_companion().is_none();
         let Some(space) = self.tab(source).filter(|_| usable).map(|tab| tab.space.clone()) else {
-            return self.open_background(url, cx);
+            return self.open_background(url, asked, cx);
         };
         let id = self.next_id;
         self.next_id += 1;
@@ -337,7 +334,10 @@ impl Browser {
         mark("aperçu : ouvert");
         // La photographie d'abord : la création d'une page occupe le moteur.
         self.engine.send(Cmd::Snapshot { id: source });
-        self.engine.send(Cmd::Create { id, url: url.clone() });
+        self.engine.send(match asked {
+            Some(window) => Cmd::Adopt { id, url: url.clone(), window },
+            None => Cmd::Create { id, url: url.clone() },
+        });
         let mut grow = Anim::at(0.0);
         grow.go(1.0, ARRIVE);
         let mut veil = Anim::at(0.0);
@@ -835,13 +835,13 @@ impl Browser {
         match name {
             "glance" => {
                 if let Some(source) = self.active {
-                    self.glance_open(source, argument.to_string(), None, window, cx);
+                    self.glance_open(source, argument.to_string(), None, None, window, cx);
                 }
             }
             "glance-close" => self.glance_close(After::Close, window, cx),
             "glance-expand" => self.glance_close(After::Expand, window, cx),
             "glance-background" => self.glance_close(After::Background, window, cx),
-            "background" => self.open_background(argument.to_string(), cx),
+            "background" => self.open_background(argument.to_string(), None, cx),
             _ => {}
         }
     }

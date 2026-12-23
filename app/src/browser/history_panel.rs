@@ -367,7 +367,7 @@ impl Browser {
     pub(super) fn history_activate(&mut self, url: String, background: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.recall_aim_history();
         if background {
-            self.open_background(url, cx);
+            self.open_background(url, None, cx);
         } else {
             self.close_history_panel(cx);
             self.open_ruled(url, window, cx);

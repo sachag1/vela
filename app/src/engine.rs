@@ -74,6 +74,8 @@ pub use devtools::{evaluated, evaluation, Devtools};
 
 pub type TabId = u64;
 pub type DownloadId = u64;
+/// Une fenêtre demandée par une page, que le moteur tient en attente.
+pub type WindowId = u64;
 
 const WM_COMMANDS: u32 = WM_APP + 1;
 const WM_EXTENSIONS: u32 = WM_APP + 2;
@@ -156,6 +158,10 @@ pub enum Cmd {
     Extra { cutout: Option<Cutout> },
     FrameVisible { visible: bool },
     Create { id: TabId, url: String },
+    /// Créer la page `id` pour la fenêtre `window` qu'une page a demandée
+    /// ([`Event::NewTab`], [`Event::Glance`]) : le moteur l'y ouvre lui-même.
+    /// `url` ne sert que s'il n'y arrive pas.
+    Adopt { id: TabId, url: String, window: WindowId },
     Close { id: TabId },
     /// La seule page à montrer (ou aucune).
     Show { id: Option<TabId> },
@@ -275,11 +281,15 @@ pub enum Event {
     Favicon { id: TabId, png: Vec<u8> },
     /// La page demande une nouvelle fenêtre « à côté » (clic du milieu,
     /// Ctrl+clic, menu contextuel) : ce sera un onglet, derrière.
-    NewTab { url: String },
+    /// À chaque `window` doit répondre un [`Cmd::Adopt`] : la page attend.
+    NewTab { url: String, window: WindowId },
     /// La page `source` demande une nouvelle fenêtre après un clic ordinaire
     /// (lien `target=_blank`, `window.open`) : ce sera un aperçu flottant.
     /// `at` : l'endroit du clic dans la page, quand on le connaît.
-    Glance { source: TabId, url: String, at: Option<(f32, f32)> },
+    Glance { source: TabId, url: String, window: WindowId, at: Option<(f32, f32)> },
+    /// Un clic, dans une autre page, vient de charger quelque chose dans la page
+    /// cachée `id` : un site réutilise la fenêtre qu'il avait ouverte.
+    Reused { id: TabId },
     /// La photographie demandée par [`Cmd::Snapshot`] (vide si elle a échoué).
     Snapshot { id: TabId, jpeg: Vec<u8> },
     /// La photographie demandée par [`Cmd::Thumbnail`] (vide si elle a échoué).
@@ -386,6 +396,21 @@ struct Tab {
     webview: ICoreWebView2,
 }
 
+/// Une fenêtre demandée par une page, que le moteur tient en attente. Il
+/// l'ouvre lui-même dans la page qu'on lui donne : ce qu'un formulaire envoie
+/// (POST), la page d'où l'on vient et `window.opener` y sont. Rouvrir la seule
+/// adresse les perdait. Quoi qu'il arrive, la page qui attend est libérée.
+struct Opening {
+    arguments: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let _ = unsafe { self.deferral.Complete() };
+    }
+}
+
 /// Une page demandée au moteur et pas encore là.
 struct Pending {
     /// Quelle demande : une réponse à une demande remplacée ou annulée est jetée.
@@ -394,6 +419,8 @@ struct Pending {
     url: String,
     tries: u8,
     failed: bool,
+    /// La fenêtre demandée qui s'ouvrira dans cette page.
+    opening: Option<Opening>,
 }
 
 struct State {
@@ -409,6 +436,13 @@ struct State {
     told: Cell<bool>,
     /// Les pages demandées et pas encore créées.
     pending: RefCell<HashMap<TabId, Pending>>,
+    /// Les fenêtres demandées par des pages, avant que l'interface leur donne
+    /// un onglet ou un aperçu.
+    openings: RefCell<HashMap<WindowId, Opening>>,
+    next_window: Cell<WindowId>,
+    /// Les pages ouvertes par une autre, qui peut encore les réutiliser. Vrai
+    /// une fois leur première adresse chargée.
+    adopted: RefCell<HashMap<TabId, bool>>,
     next_serial: Cell<u32>,
     /// Les pages dont le processus est mort, à recharger quand on les montre,
     /// et l'heure du dernier rechargement de chacune.
@@ -496,6 +530,9 @@ fn run(
         restarts: RefCell::new(Vec::new()),
         told: Cell::new(false),
         pending: RefCell::new(HashMap::new()),
+        openings: RefCell::new(HashMap::new()),
+        next_window: Cell::new(0),
+        adopted: RefCell::new(HashMap::new()),
         next_serial: Cell::new(0),
         crashed: RefCell::new(HashSet::new()),
         recovered: RefCell::new(HashMap::new()),
@@ -732,7 +769,10 @@ impl State {
         for controller in tabs.iter().chain(&lingering).map(|tab| &tab.controller).chain(&service) {
             let _ = unsafe { controller.Close() };
         }
-        self.pending.borrow_mut().clear();
+        // (sortis des listes avant d'être libérés, ce qui peut rappeler Vela)
+        let abandoned = (self.pending.take(), self.openings.take());
+        drop(abandoned);
+        self.adopted.borrow_mut().clear();
         self.painted.borrow_mut().clear();
         self.crashed.borrow_mut().clear();
         self.recovered.borrow_mut().clear();
@@ -821,7 +861,11 @@ impl State {
 
     fn handle(self: Rc<Self>, command: Cmd) {
         match command {
-            Cmd::Create { id, url } => self.create(id, url),
+            Cmd::Create { id, url } => self.create(id, url, None),
+            Cmd::Adopt { id, url, window } => {
+                let opening = self.openings.borrow_mut().remove(&window);
+                self.create(id, url, opening);
+            }
             Cmd::Tweaks(command) => self.tweaks.command(command, &self),
             Cmd::Attach { parent } => {
                 self.frame.attach(parent);
@@ -905,7 +949,9 @@ impl State {
                 self.crashed.borrow_mut().remove(&id);
                 self.recovered.borrow_mut().remove(&id);
                 // (pas encore créée : elle sera jetée en arrivant)
-                self.pending.borrow_mut().remove(&id);
+                let abandoned = self.pending.borrow_mut().remove(&id);
+                drop(abandoned);
+                self.adopted.borrow_mut().remove(&id);
                 self.twitch_scripts.borrow_mut().remove(&id);
                 // (sorti de la liste avant `Close`, qui peut rappeler Vela)
                 let closed = self.tabs.borrow_mut().remove(&id);
@@ -926,9 +972,11 @@ impl State {
                 }
             }
             Cmd::Navigate { id, url } => {
-                if let Some(pending) = self.pending.borrow_mut().get_mut(&id) {
-                    pending.url = url;
-                } else {
+                let waiting = self.pending.borrow_mut().get_mut(&id).map(|pending| {
+                    pending.url = url.clone();
+                    pending.opening.take()
+                });
+                if waiting.is_none() {
                     self.with(id, |tab| self.navigate(id, &tab.webview, &url));
                 }
             }
@@ -1650,8 +1698,9 @@ impl State {
         }
     }
 
-    fn create(self: Rc<Self>, id: TabId, url: String) {
-        self.pending.borrow_mut().insert(id, Pending { serial: 0, url, tries: 0, failed: false });
+    fn create(self: Rc<Self>, id: TabId, url: String, opening: Option<Opening>) {
+        let replaced = self.pending.borrow_mut().insert(id, Pending { serial: 0, url, tries: 0, failed: false, opening });
+        drop(replaced);
         self.request(id);
     }
 
@@ -1675,14 +1724,18 @@ impl State {
             self.post(WM_ENGINE_LOST, Duration::ZERO);
             return;
         }
-        let mut pending = self.pending.borrow_mut();
-        let Some(page) = pending.get_mut(&id) else { return };
-        page.tries += 1;
-        page.failed = true;
-        if page.tries < CREATE_TRIES {
+        let tries = {
+            let mut pending = self.pending.borrow_mut();
+            let Some(page) = pending.get_mut(&id) else { return };
+            page.tries += 1;
+            page.failed = true;
+            page.tries
+        };
+        if tries < CREATE_TRIES {
             self.post(WM_CREATE_AGAIN, Duration::from_secs(1));
         } else {
-            pending.remove(&id);
+            let abandoned = self.pending.borrow_mut().remove(&id);
+            drop(abandoned);
             self.emit(Event::Loading { id, loading: false });
         }
     }
@@ -1772,8 +1825,12 @@ impl State {
             state.clone().listen(id, &controller, &webview)?;
             let url = state.pending.borrow().get(&id).map(|pending| pending.url.clone()).unwrap_or_default();
             state.tweaks.furnish(id, &webview, &url);
-            // (une adresse que le moteur refuse n'est pas une page à refaire)
-            state.navigate(id, &webview, &url);
+            let opening = state.pending.borrow_mut().get_mut(&id).and_then(|pending| pending.opening.take());
+            match opening {
+                Some(opening) => state.clone().hand_over(id, &webview, url, opening),
+                // (une adresse que le moteur refuse n'est pas une page à refaire)
+                None => state.navigate(id, &webview, &url),
+            }
         }
         state.pending.borrow_mut().remove(&id);
         mark(&format!("moteur : page {id} créée"));
@@ -1798,6 +1855,44 @@ impl State {
         }
         state.apply();
         Ok(())
+    }
+
+    /// Donne une page neuve au moteur pour qu'il y ouvre la fenêtre demandée.
+    /// Il veut que les scripts de la page soient déjà posés, et ils arrivent
+    /// dans l'ordre : on attend la réponse d'un dernier, vide.
+    fn hand_over(self: Rc<Self>, id: TabId, webview: &ICoreWebView2, url: String, opening: Opening) {
+        self.adopted.borrow_mut().insert(id, false);
+        let opening = Rc::new(Cell::new(Some(opening)));
+        let (state, page, waiting, address) = (self.clone(), webview.clone(), opening.clone(), url.clone());
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| {
+            let Some(opening) = waiting.take() else { return Ok(()) };
+            if let Err(error) = unsafe { opening.arguments.SetNewWindow(&page) } {
+                mark(&format!("ECHEC fenêtre demandée, page {id} : {error}"));
+                state.navigate(id, &page, &address);
+            }
+            Ok(())
+        }));
+        if let Err(error) = unsafe { webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(";"), &handler) } {
+            mark(&format!("ECHEC fenêtre demandée, page {id} : {error}"));
+            drop(opening.take());
+            self.navigate(id, webview, &url);
+        }
+    }
+
+    /// Une page ouverte par une autre naît visible, même si son cadre est
+    /// caché : derrière, elle dessinerait pour rien. Redire « cachée » ne fait
+    /// rien, il faut la montrer d'abord (elle n'a pas encore de taille).
+    fn hide_adopted(&self, id: TabId) {
+        if self.adopted.borrow().get(&id) != Some(&false) {
+            return;
+        }
+        self.with(id, |tab| unsafe {
+            let mut visible = BOOL(1);
+            if tab.controller.IsVisible(&mut visible).is_ok() && !visible.as_bool() {
+                let _ = tab.controller.SetIsVisible(true);
+                let _ = tab.controller.SetIsVisible(false);
+            }
+        });
     }
 
     /// Pose le script anti-pub de Twitch dans une page et retient son identifiant.
@@ -2057,6 +2152,15 @@ impl State {
                         return Ok(());
                     }
                     state.with(id, |tab| state.tweaks.navigating(id, &tab.webview, &url));
+                    let (mut clicked, mut redirected) = (BOOL(0), BOOL(0));
+                    unsafe {
+                        let _ = arguments.IsUserInitiated(&mut clicked);
+                        let _ = arguments.IsRedirected(&mut redirected);
+                    }
+                    let reusable = state.adopted.borrow().get(&id) == Some(&true);
+                    if reusable && clicked.as_bool() && !redirected.as_bool() && state.shown.get() != Some(id) {
+                        state.emit(Event::Reused { id });
+                    }
                 }
                 state.emit(Event::Loading { id, loading: true });
                 Ok(())
@@ -2090,6 +2194,7 @@ impl State {
             &ContentLoadingEventHandler::create(Box::new(move |_, _| {
                 // (rechargée à la main, elle n'est plus à recharger)
                 state.crashed.borrow_mut().remove(&id);
+                state.hide_adopted(id);
                 state.mark_painted(id);
                 Ok(())
             })),
@@ -2106,6 +2211,11 @@ impl State {
                 // Un fichier Markdown local : mis en page à la place du texte brut.
                 if let Some(webview) = webview {
                     let source = pwstr(|value| unsafe { webview.Source(value) });
+                    if source != "about:blank"
+                        && let Some(loaded) = state.adopted.borrow_mut().get_mut(&id)
+                    {
+                        *loaded = true;
+                    }
                     if let Some(script) = crate::markdown::local_file(&source).and_then(|path| crate::markdown::script(&path)) {
                         let _ = unsafe { webview.ExecuteScript(&HSTRING::from(script), None) };
                     }
@@ -2148,7 +2258,10 @@ impl State {
                     // (un fichier local, lui, peut ouvrir un autre fichier)
                     let opener = webview.map(|webview| pwstr(|value| unsafe { webview.Source(value) })).unwrap_or_default();
                     let from_file = opener.to_ascii_lowercase().starts_with("file:///");
-                    if !crate::store::is_web_address(&url, from_file) {
+                    // (une fenêtre vide, que la page remplit ou envoie ensuite
+                    // quelque part : c'est ainsi que s'ouvrent des connexions)
+                    let empty = url.is_empty() || url.eq_ignore_ascii_case("about:blank");
+                    if !empty && !crate::store::is_web_address(&url, from_file) {
                         unsafe { args.SetHandled(true)? };
                         mark("ouverture refusée : adresse qui n'est pas du web");
                         return Ok(());
@@ -2160,7 +2273,7 @@ impl State {
                     }
                     // Une fenêtre que personne n'a demandée (pas de clic) est
                     // une fenêtre surgissante : elle n'est pas ouverte.
-                    if !wanted.as_bool() || url.is_empty() {
+                    if !wanted.as_bool() {
                         mark("fenêtre surgissante bloquée");
                         return Ok(());
                     }
@@ -2168,16 +2281,20 @@ impl State {
                     // au dernier geste fait dans la page, et aux touches
                     // encore tenues. Un clic ordinaire : aperçu flottant.
                     // Tout le reste : un onglet, derrière.
+                    let window = state.next_window.get() + 1;
+                    state.next_window.set(window);
+                    let opening = unsafe { Opening { deferral: args.GetDeferral()?, arguments: args } };
+                    state.openings.borrow_mut().insert(window, opening);
                     let down = |key| unsafe { GetKeyState(key) } < 0;
                     let held = down(VK_CONTROL.0 as i32) || down(VK_SHIFT.0 as i32);
                     match intent.get() {
                         Intent::Plain(at) if !held => {
                             mark("nouvelle fenêtre : clic ordinaire, aperçu");
-                            state.emit(Event::Glance { source: id, url, at });
+                            state.emit(Event::Glance { source: id, url, window, at });
                         }
                         _ => {
                             mark("nouvelle fenêtre : ouverte à côté, onglet derrière");
-                            state.emit(Event::NewTab { url });
+                            state.emit(Event::NewTab { url, window });
                         }
                     }
                 }

@@ -83,7 +83,7 @@ use crate::{
     default_browser,
     import::Imported,
     settings::{self, th, Settings},
-    engine::{Cmd, Engine, Event, ExtensionState, TabId},
+    engine::{Cmd, Engine, Event, ExtensionState, TabId, WindowId},
     keys::{self, Command},
     safe::{self, Found},
     store::{self, History, Kind, SavedSpace, SavedTab, Session},
@@ -1303,7 +1303,7 @@ impl Browser {
 
     /// Ouvre un onglet en arrière-plan, juste après l'onglet courant (et après
     /// ceux déjà ouverts de cette façon depuis lui), comme Ctrl+clic ailleurs.
-    fn open_background(&mut self, url: String, cx: &mut Context<Self>) {
+    fn open_background(&mut self, url: String, asked: Option<WindowId>, cx: &mut Context<Self>) {
         let id = self.next_id;
         self.next_id += 1;
         let here = self.space_id();
@@ -1349,7 +1349,10 @@ impl Browser {
         );
         // Page créée cachée : elle charge sans être montrée.
         let url = self.recall_aim(url);
-        self.engine.send(Cmd::Create { id, url });
+        self.engine.send(match asked {
+            Some(window) => Cmd::Adopt { id, url, window },
+            None => Cmd::Create { id, url },
+        });
         match ruled {
             Some(space) => self.say_ruled(&space),
             None => {
@@ -2204,10 +2207,16 @@ impl Browser {
             }
             // Une page demande un onglet (target=_blank, Ctrl+clic…) : il
             // s'ouvre derrière, sans quitter la page ni lui prendre le clavier.
-            Event::NewTab { url } => self.open_background(url, cx),
+            Event::NewTab { url, window: asked } => self.open_background(url, Some(asked), cx),
             // (pris plus haut par l'aperçu flottant)
             Event::Glance { .. } | Event::Snapshot { .. } | Event::Thumbnail { .. } | Event::Escape { .. } => {}
             Event::Closed { id } => self.close(id, window, cx),
+            // (l'aperçu et la page d'à côté se voient déjà)
+            Event::Reused { id } => {
+                if self.tab(id).is_some() && self.active != Some(id) && self.split_companion() != Some(id) {
+                    self.select(id, window, cx);
+                }
+            }
             Event::Lost => self.engine_lost(window, cx),
             Event::NotStarting => {
                 let text = t(

@@ -233,7 +233,7 @@ impl Browser {
             return;
         }
         if background {
-            self.open_background(url, cx);
+            self.open_background(url, None, cx);
         } else {
             self.close_bookmarks_panel(cx);
             // Un favori est un onglet de la barre : c'est lui qui s'ouvre.
