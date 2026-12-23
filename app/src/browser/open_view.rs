@@ -179,7 +179,11 @@ impl Browser {
     /// Ce genre est-il partagé en ce moment ?
     fn docs_on(&self, index: usize) -> bool {
         let prefs = &self.live.live.prefs;
-        // (le rangement attend que les favoris du disque soient lus)
+        // (le rangement attend que les favoris du disque soient lus ; illisibles,
+        // ils passeraient pour retirés)
+        if matches!(index, 1 | 4) && self.history.unreadable() {
+            return false;
+        }
         !self.private && self.account.account.is_some() && prefs.enabled && wanted(&self.live.live.kinds(), index) && (index != 4 || self.favorites.ready)
     }
 

@@ -45,7 +45,13 @@ pub(super) struct HistState {
 }
 
 impl Browser {
+    /// (un historique qui n'a pas pu être lu ne reçoit rien : ce qui
+    /// arriverait serait compté comme reçu, et perdu à la fermeture)
     fn history_on(&self) -> bool {
+        self.history_shared() && !self.history.unreadable()
+    }
+
+    fn history_shared(&self) -> bool {
         let prefs = &self.live.live.prefs;
         !self.private && self.account.account.is_some() && prefs.enabled && self.live.live.kinds().history
     }
@@ -243,7 +249,7 @@ impl Browser {
         self.history.clear();
         self.closed.clear();
         self.closed_save();
-        if self.history_on() {
+        if self.history_shared() {
             let flow = &mut self.docs.history;
             flow.sent.clear();
             flow.discard = flow.pulling;
