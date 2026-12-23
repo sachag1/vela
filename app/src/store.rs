@@ -840,6 +840,46 @@ pub fn drop_damaged_copy() {
     safe::remove(data_dir().join("history.tsv.bad"));
 }
 
+/// « nom:motdepasse@site.example », sans schéma : une adresse, même si le mot
+/// de passe contient « # », « / » ou « ? ». L'envoyer en recherche donnerait
+/// le mot de passe au moteur.
+fn with_password(typed: &str) -> Option<String> {
+    // (ces mots-là, suivis de deux-points, ne sont pas un nom d'utilisateur)
+    const OTHER: &[&str] = &["mailto", "sip", "sips", "xmpp", "acct", "tel", "sms", "data", "blob", "javascript", "vbscript"];
+    let (user, rest) = typed.split_once(':')?;
+    if user.is_empty() || user.contains(['/', '?', '#']) || OTHER.contains(&user.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    // (« exemple.fr:8080/@moi » : un port, pas un mot de passe)
+    let port = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if port.len() < rest.len() && port.parse::<u16>().is_ok() && (user.contains('.') || user == "localhost") {
+        return None;
+    }
+    let host = |after: &str| after.split(['/', '?', '#']).next().unwrap_or(after).to_string();
+    let is_site = |after: &str| {
+        let host = host(after);
+        let name = host.split(':').next().unwrap_or(&host);
+        let last = name.rsplit('.').next().unwrap_or("");
+        name == "localhost"
+            || name.parse::<std::net::Ipv4Addr>().is_ok()
+            || (name.contains('.')
+                && !name.starts_with('.')
+                && last.starts_with(char::is_alphabetic)
+                && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_')))
+    };
+    // La lecture ordinaire d'abord : le site suit le dernier « @ » avant la
+    // première barre. Sinon, cette barre fait partie du mot de passe.
+    let ordinary = port.rfind('@').filter(|&at| is_site(&rest[at + 1..]));
+    let at = ordinary.or_else(|| rest.match_indices('@').map(|(at, _)| at).find(|&at| is_site(&rest[at + 1..])))?;
+    let (password, site) = (&rest[..at], &rest[at + 1..]);
+    if password.is_empty() {
+        return None;
+    }
+    let safe = |text: &str| text.replace('/', "%2F").replace('?', "%3F").replace('#', "%23").replace('@', "%40").replace('\\', "%5C");
+    let scheme = if matches!(host(site).split(':').next(), Some("localhost" | "127.0.0.1")) { "http" } else { "https" };
+    Some(format!("{scheme}://{}:{}@{site}", safe(user), safe(password)))
+}
+
 /// Ce qui est tapé est-il une adresse (et non une recherche) ? Les règles
 /// d'Orbit : un schéma, ou un hôte sans espace (pointé, ou local).
 pub fn as_address(typed: &str) -> Option<String> {
@@ -859,16 +899,16 @@ pub fn as_address(typed: &str) -> Option<String> {
             return None;
         }
     }
+    if let Some(address) = with_password(typed) {
+        return Some(address);
+    }
     let host = typed.split(['/', '?', '#']).next().unwrap_or(typed);
     let name = host.split(':').next().unwrap_or(host);
     if name == "localhost" || name == "127.0.0.1" || host.starts_with("[::1]") {
         return Some(format!("http://{typed}"));
     }
     // (« fichier.rs:abc » n'est pas une adresse : ce qui suit doit être un port)
-    // (« nom:motdepasse@site.example » en est une : l'envoyer en recherche
-    // donnerait le mot de passe au moteur)
-    let place = host.rsplit('@').next().unwrap_or(host);
-    if place.split_once(':').is_some_and(|(_, port)| !port.is_empty() && port.parse::<u16>().is_err()) {
+    if host.split_once(':').is_some_and(|(_, port)| !port.is_empty() && port.parse::<u16>().is_err()) {
         return None;
     }
     let last = name.rsplit('.').next().unwrap_or("");
@@ -1035,7 +1075,31 @@ mod address_tests {
         assert_eq!(as_address("example.com:99999"), None);
         assert_eq!(as_address("jean.dupont:secret@site.example/a").as_deref(), Some("https://jean.dupont:secret@site.example/a"));
         assert_eq!(as_address("jean.dupont:secret@site.example:8080").as_deref(), Some("https://jean.dupont:secret@site.example:8080"));
-        assert_eq!(as_address("jean.dupont:secret@site.example:abc"), None);
+        // Même mal écrit, un mot de passe ne part jamais en recherche.
+        for (typed, address) in [
+            ("jean.dupont:secret@site.example:abc", "https://jean.dupont:secret@site.example:abc"),
+            ("jean.dupont:se#cret@site.example", "https://jean.dupont:se%23cret@site.example"),
+            ("jean.dupont:se/cr?et@site.example/a?b#c", "https://jean.dupont:se%2Fcr%3Fet@site.example/a?b#c"),
+            ("admin:secret@site.example", "https://admin:secret@site.example"),
+            ("admin:s@cret@site.example/@moi", "https://admin:s%40cret@site.example/@moi"),
+            ("admin:s@cr/et@site.example", "https://admin:s%40cr%2Fet@site.example"),
+            ("admin:secret@192.168.1.1", "https://admin:secret@192.168.1.1"),
+            ("admin:secret@localhost:3000", "http://admin:secret@localhost:3000"),
+            ("jean@mail.example:secret@site.example", "https://jean%40mail.example:secret@site.example"),
+        ] {
+            assert_eq!(as_address(typed).as_deref(), Some(address), "{typed}");
+        }
+        // Un « @ » plus loin n'en fait pas un mot de passe.
+        for (typed, address) in [
+            ("example.com/a:b@c.example", Some("https://example.com/a:b@c.example")),
+            ("example.com:8080/@moi.example", Some("https://example.com:8080/@moi.example")),
+            ("localhost:3000/@vite.js", Some("http://localhost:3000/@vite.js")),
+            ("mailto:moi@exemple.fr", None),
+            ("npm:lodash@4.17.21", None),
+            ("to:@exemple.fr", None),
+        ] {
+            assert_eq!(as_address(typed).as_deref(), address, "{typed}");
+        }
         assert_eq!(as_address("example.com:/a").as_deref(), Some("https://example.com:/a"));
     }
 
