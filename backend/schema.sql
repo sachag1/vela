@@ -455,6 +455,9 @@ create table if not exists public.history (
   last bigint not null default 0,
   device text not null default '',
   updated_at timestamptz not null default clock_timestamp(),
+  -- A forgotten page stays as a "mark" for 90 days, so that the other
+  -- computers remove it at their next pull.
+  forgotten_at timestamptz,
   primary key (user_id, url_key),
   constraint history_url check (char_length(url) < 2000),
   constraint history_title check (char_length(title) < 300),
@@ -463,6 +466,8 @@ create table if not exists public.history (
 
 create index if not exists history_user_updated on public.history (user_id, updated_at);
 create index if not exists history_user_last on public.history (user_id, last desc);
+create index if not exists history_user_forgotten on public.history (user_id, forgotten_at)
+  where forgotten_at is not null;
 
 -- When the history was last cleared: visits older than this are not taken back.
 create table if not exists public.history_state (
@@ -509,7 +514,8 @@ end $$;
 revoke all on function public.announce_history(uuid, text) from public, anon, authenticated;
 
 -- Adds or updates visits (at most 500 per call): the larger visit count and
--- the later date win. Visits older than the last "clear history" are ignored.
+-- the later date win. Visits older than the last "clear history", or than the
+-- mark of a forgotten page, are ignored (a newer one brings the page back).
 create or replace function public.push_history(rows jsonb, device text default '') returns integer
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -554,19 +560,75 @@ begin
   -- Always in the same order, so that two calls at once cannot lock each other.
   order by url collate "C"
   on conflict (user_id, url_key) do update
-    set visits = greatest(h.visits, excluded.visits),
-        last = greatest(h.last, excluded.last),
-        title = case when excluded.title <> '' then excluded.title else h.title end,
+    set visits = case when h.forgotten_at is not null then excluded.visits else greatest(h.visits, excluded.visits) end,
+        last = case when h.forgotten_at is not null then excluded.last else greatest(h.last, excluded.last) end,
+        title = case when excluded.title <> '' then excluded.title when h.forgotten_at is not null then '' else h.title end,
         device = excluded.device,
-        updated_at = clock_timestamp();
+        forgotten_at = null,
+        updated_at = clock_timestamp()
+    -- (a visit older than the mark does not bring the page back)
+    where h.forgotten_at is null or excluded.last > floor(extract(epoch from h.forgotten_at));
   get diagnostics done = row_count;
 
-  -- Only the 5000 most recent addresses of the account are kept.
+  -- Only the 5000 most recent addresses of the account are kept (the marks
+  -- are not addresses: they leave after 90 days).
   delete from public.history
   where user_id = me and url_key in (
-    select url_key from public.history where user_id = me
+    select url_key from public.history where user_id = me and forgotten_at is null
     order by last desc, url_key offset 5000
   );
+  delete from public.history
+  where user_id = me and forgotten_at is not null
+    and forgotten_at < clock_timestamp() - interval '90 days';
+
+  if done > 0 then
+    perform public.announce_history(me, left(coalesce(device, ''), 79));
+  end if;
+  return done;
+end $$;
+
+-- Forgets pages (at most 500 per call). `clicked_at` is the moment of the
+-- click, clamped to now. A visit that another device made after that moment
+-- is kept. Calling it again with the same pages changes nothing more.
+create or replace function public.forget_history(urls text[], device text default '', clicked_at timestamptz default null) returns integer
+language plpgsql security definer set search_path = '' as $$
+declare
+  me uuid := (select auth.uid());
+  moment timestamptz := least(coalesce(clicked_at, clock_timestamp()), clock_timestamp());
+  done integer;
+begin
+  if me is null or public.session_revoked() then
+    raise exception 'not allowed';
+  end if;
+  if urls is null or cardinality(urls) = 0 then
+    return 0;
+  end if;
+  if cardinality(urls) > 500 then
+    raise exception 'too many addresses';
+  end if;
+
+  insert into public.history as h (user_id, url, title, visits, last, device, updated_at, forgotten_at)
+  select me, u, '', 1, 0, left(coalesce(device, ''), 79), clock_timestamp(), moment
+  from unnest(urls) as u
+  where u is not null and u <> '' and char_length(u) < 2000
+  group by u
+  -- Always in the same order, so that two calls at once cannot lock each other.
+  order by u collate "C"
+  on conflict (user_id, url_key) do update
+    set title = '',
+        visits = 1,
+        last = 0,
+        device = excluded.device,
+        forgotten_at = greatest(coalesce(h.forgotten_at, excluded.forgotten_at), excluded.forgotten_at),
+        updated_at = clock_timestamp()
+    -- (a visit made elsewhere after the click stays)
+    where h.last <= floor(extract(epoch from excluded.forgotten_at));
+  get diagnostics done = row_count;
+
+  -- Marks older than 90 days are of no use any more.
+  delete from public.history
+  where user_id = me and forgotten_at is not null
+    and forgotten_at < clock_timestamp() - interval '90 days';
 
   if done > 0 then
     perform public.announce_history(me, left(coalesce(device, ''), 79));
@@ -596,6 +658,8 @@ begin
 end $$;
 
 revoke all on function public.push_history(jsonb, text) from public, anon;
+revoke all on function public.forget_history(text[], text, timestamptz) from public, anon;
 revoke all on function public.clear_history(text, timestamptz) from public, anon;
 grant execute on function public.push_history(jsonb, text) to authenticated;
+grant execute on function public.forget_history(text[], text, timestamptz) to authenticated;
 grant execute on function public.clear_history(text, timestamptz) to authenticated;
