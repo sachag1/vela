@@ -30,7 +30,36 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 9] = [
+pub static RELEASES: [Release; 10] = [
+    Release {
+        version: "1.1.2",
+        notes: &[
+            Note {
+                lead: ("Les formulaires arrivent entiers.", "Forms arrive in full."),
+                text: (
+                    "Quand un site envoie un formulaire dans une nouvelle fenêtre, ce que vous avez rempli n'est plus perdu et la page ne tombe plus sur une erreur.",
+                    "When a site sends a form to a new window, what you filled in is no longer lost and the page no longer ends in an error.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Les fenêtres de connexion répondent.", "Sign-in windows report back."),
+                text: (
+                    "Une connexion ouverte dans une nouvelle fenêtre peut maintenant prévenir le site, puis se fermer toute seule.",
+                    "A sign-in opened in a new window can now tell the site it is done, then close by itself.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("L'onglet réutilisé passe devant.", "A reused tab comes to the front."),
+                text: (
+                    "Quand un site rouvre un lien dans un onglet qu'il avait déjà ouvert, Vela vous montre cet onglet.",
+                    "When a site opens a link in a tab it had already opened, Vela shows you that tab.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "1.1.1",
         notes: &[
