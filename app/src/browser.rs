@@ -738,6 +738,10 @@ impl Browser {
                 let early = std::mem::replace(&mut this.history, history);
                 this.history.absorb(early);
                 this.favorites_ready(cx);
+                // (lu après l'heure de ce message : il est dit maintenant)
+                if this.ticks >= 60 && !private {
+                    this.say_damage();
+                }
                 if !private {
                     this.recall_start();
                 }
