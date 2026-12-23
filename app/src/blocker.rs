@@ -44,10 +44,15 @@ pub fn extra_lists(french: bool) -> Vec<String> {
     lists.into_iter().map(String::from).collect()
 }
 
+/// Seul le silence du serveur est limité, pas la durée totale : une connexion
+/// lente finit par y arriver.
 fn get(url: &str) -> Result<ureq::Response, String> {
-    ureq::get(url)
-        .set("User-Agent", "vela-browser")
-        .timeout(Duration::from_secs(120))
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(30))
+        .timeout_read(Duration::from_secs(30))
+        .user_agent("vela-browser")
+        .build()
+        .get(url)
         .call()
         .map_err(|error| error.to_string())
 }
