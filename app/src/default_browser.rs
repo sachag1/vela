@@ -129,15 +129,24 @@ pub fn registered() -> bool {
         .is_ok()
 }
 
+/// Le programme d'une commande inscrite (`"C:\…\vela.exe" "%1"`).
+fn command_exe(command: &str) -> &str {
+    command.trim_start_matches('"').split('"').next().unwrap_or_default()
+}
+
 /// Au démarrage : « Ouvrir avec » propose Vela, et l'inscription suit le
-/// programme s'il a été déplacé. Rien n'est écrit quand tout est à jour.
+/// programme s'il a été déplacé. Rien n'est écrit quand tout est à jour, ni
+/// quand un autre Vela, toujours là, est inscrit : une copie lancée une fois
+/// (un essai, une ancienne version) ne prend pas la place de celui dont on se
+/// sert. Se désigner exprès comme navigateur reste possible (`register`).
 pub fn refresh() {
     let Ok(exe) = std::env::current_exe() else { return };
     let current = CURRENT_USER
         .open(format!("{}\\Classes\\VelaMarkdown\\shell\\open\\command", root()))
         .and_then(|key| key.get_string(""))
         .unwrap_or_default();
-    if current.contains(exe.to_string_lossy().as_ref()) {
+    let registered_exe = std::path::Path::new(command_exe(&current));
+    if registered_exe == exe || registered_exe.is_file() {
         return;
     }
     let written = if registered() { register() } else { register_files() };
@@ -170,4 +179,15 @@ pub fn open_windows_settings() {
         .raw_arg(format!("/d /c start \"\" \"ms-settings:defaultapps?registeredAppUser={NAME}\""))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command_exe;
+
+    #[test]
+    fn the_registered_program_is_read_from_its_command() {
+        assert_eq!(command_exe("\"C:\\Mes outils\\vela.exe\" \"%1\""), "C:\\Mes outils\\vela.exe");
+        assert_eq!(command_exe(""), "");
+    }
 }
