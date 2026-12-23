@@ -561,6 +561,11 @@ impl History {
         rows.into_iter().map(|visit| (visit.url.clone(), visit.title.clone(), visit.last)).collect()
     }
 
+    /// Combien de pages `timeline` rendrait sans recherche.
+    pub fn pages(&self) -> usize {
+        self.visits.iter().filter(|visit| visit.last > 0 && visit.visits > 0).count()
+    }
+
     /// Retire une page de la liste : un favori reste, sans visite ; le reste disparaît.
     fn remove_visit(&mut self, index: usize) {
         if self.visits[index].bookmark {
@@ -1118,6 +1123,7 @@ mod history_sync_tests {
         fs::write(&file, &bytes).unwrap();
         let again = History::load();
         assert_eq!(again.timeline("").len(), 2);
+        assert_eq!(again.pages(), 2);
         assert!(!again.search("été", 5).is_empty());
         assert_eq!(fs::read(dir.join("history.tsv.bad")).unwrap(), bytes, "the original is set aside");
         unsafe { std::env::remove_var("VELA_DATA_DIR") };

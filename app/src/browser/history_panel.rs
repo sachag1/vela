@@ -289,7 +289,7 @@ impl Browser {
         }
         let state = &mut self.history_panel;
         state.shown = pages.len() + self.recall.hits.len();
-        state.total = if stamp.1.is_empty() { pages.len() } else { self.history.timeline("").len() };
+        state.total = if stamp.1.is_empty() { pages.len() } else { self.history.pages() };
         state.rows = rows;
         state.stamp = Some(stamp);
         // La ligne choisie reste sur une page (ou disparaît s'il n'y en a plus).
