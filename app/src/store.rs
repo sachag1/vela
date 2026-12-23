@@ -610,6 +610,7 @@ impl History {
         self.forgets_dirty = true;
         self.touch();
         self.save_if_dirty();
+        drop_damaged_copy();
         safe::flush();
     }
 
@@ -822,6 +823,12 @@ fn is_scheme(text: &str) -> bool {
 pub fn is_web_address(url: &str, files: bool) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     lower.starts_with("https://") || lower.starts_with("http://") || (files && lower.starts_with("file:///"))
+}
+
+/// L'original d'un historique abîmé, gardé à côté, contient encore les pages
+/// retirées depuis : il part avec elles (ses lignes saines sont déjà reprises).
+pub fn drop_damaged_copy() {
+    safe::remove(data_dir().join("history.tsv.bad"));
 }
 
 /// Ce qui est tapé est-il une adresse (et non une recherche) ? Les règles
@@ -1126,6 +1133,11 @@ mod history_sync_tests {
         assert_eq!(again.pages(), 2);
         assert!(!again.search("été", 5).is_empty());
         assert_eq!(fs::read(dir.join("history.tsv.bad")).unwrap(), bytes, "the original is set aside");
+        // Une page retirée ne doit pas y rester.
+        let mut again = again;
+        again.forget(&["https://b.example/".to_string()]);
+        assert!(!dir.join("history.tsv.bad").exists(), "a removed page stays in no file");
+        assert!(!fs::read_to_string(&file).unwrap().contains("b.example"));
         unsafe { std::env::remove_var("VELA_DATA_DIR") };
         let _ = fs::remove_dir_all(&dir);
     }

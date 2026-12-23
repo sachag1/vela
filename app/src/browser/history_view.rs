@@ -141,6 +141,7 @@ impl Browser {
                     // (les heures d'ici sont ramenées à l'horloge du service)
                     if known && let Some(seconds) = model::seconds(&cleared) {
                         self.history.clear_before(seconds.saturating_add_signed(-offset));
+                        crate::store::drop_damaged_copy();
                     }
                     state.cleared_seen = cleared;
                 }
@@ -154,7 +155,9 @@ impl Browser {
                     // pas visitée depuis (l'heure du service est ramenée à la nôtre).
                     if let Some(forgotten) = row["forgotten_at"].as_str() {
                         if let Some(seconds) = model::seconds(forgotten) {
-                            self.history.apply_forgotten(url, seconds.saturating_add_signed(-offset));
+                            if self.history.apply_forgotten(url, seconds.saturating_add_signed(-offset)) {
+                                crate::store::drop_damaged_copy();
+                            }
                         }
                         continue;
                     }
