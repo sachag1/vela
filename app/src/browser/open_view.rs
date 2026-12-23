@@ -331,7 +331,7 @@ impl Browser {
             self.docs.seen.insert(active, now);
             self.docs_open_waiting(active);
         }
-        if self.ticks.is_multiple_of(600) {
+        if self.every(600) {
             self.docs_expire();
         }
         for index in 0..KINDS.len() {
@@ -345,11 +345,11 @@ impl Browser {
                 self.docs.flows[index].want = true;
             }
         }
-        if self.ticks.is_multiple_of(30) {
+        if self.every(30) {
             if self.docs.flows[0].active {
                 self.open_watch(now);
             }
-            if self.ticks.is_multiple_of(120) {
+            if self.every(120) {
                 self.lists_watch(now);
             }
         }

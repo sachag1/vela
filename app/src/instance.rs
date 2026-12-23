@@ -10,11 +10,11 @@ use std::{
     io::{Read, Write},
     mem::ManuallyDrop,
     os::windows::io::FromRawHandle,
-    sync::mpsc,
     thread,
     time::Duration,
 };
 
+use futures::channel::mpsc;
 use windows::{
     core::HSTRING,
     Win32::{
@@ -70,10 +70,10 @@ pub fn forward(url: Option<&str>) {
 
 /// Écoute ce que d'autres lancements envoient. Chaque message est une
 /// adresse à ouvrir, ou une chaîne vide pour seulement montrer la fenêtre.
-pub fn listen(first: Option<String>) -> mpsc::Receiver<String> {
-    let (sender, receiver) = mpsc::channel();
+pub fn listen(first: Option<String>) -> mpsc::UnboundedReceiver<String> {
+    let (sender, receiver) = mpsc::unbounded();
     if let Some(url) = first {
-        let _ = sender.send(url);
+        let _ = sender.unbounded_send(url);
     }
     let path = HSTRING::from(name("\\\\.\\pipe\\"));
     thread::spawn(move || {
@@ -87,7 +87,7 @@ pub fn listen(first: Option<String>) -> mpsc::Receiver<String> {
             let mut message = Vec::new();
             let _ = (&mut *file).take(8192).read_to_end(&mut message);
             let _ = unsafe { DisconnectNamedPipe(pipe) };
-            if sender.send(accepted(&String::from_utf8_lossy(&message))).is_err() {
+            if sender.unbounded_send(accepted(&String::from_utf8_lossy(&message))).is_err() {
                 return;
             }
         }

@@ -445,7 +445,7 @@ impl Browser {
             self.thumbs_load(cx);
         }
         // Un onglet fermé, ou parti vers une autre page, emporte la sienne.
-        if self.ticks % 64 == 0 && !self.thumbs.shelf.items.is_empty() {
+        if self.every(64) && !self.thumbs.shelf.items.is_empty() {
             let pages: HashMap<TabId, &str> = self.tabs.iter().map(|tab| (tab.id, page_key(&tab.url))).collect();
             let gone = self.thumbs.shelf.drop_where(|id, thumb| pages.get(&id).is_none_or(|page| *page != page_key(&thumb.url)));
             self.thumbs.taken.retain(|id, _| pages.contains_key(id));

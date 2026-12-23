@@ -26,7 +26,7 @@ pub fn open(cx: &mut App) {
     let (engine, events) = Engine::start(engine::private_profile_dir(), crate::engine_arguments(), true);
     // Personne n'écrit dans ce canal : les liens venus de Windows vont toujours
     // à la fenêtre normale.
-    let (_, urls) = std::sync::mpsc::channel();
+    let (_, urls) = futures::channel::mpsc::unbounded();
     let session = Session {
         spaces: vec![SavedSpace {
             id: "private".into(),

@@ -41,7 +41,7 @@ impl Browser {
     pub(super) fn extensions_tick(&mut self, cx: &mut Context<Self>) {
         if self.panel != Some(Section::Extensions) {
             self.extensions_panel.installed = None;
-        } else if self.extensions_panel.installed.is_none() || self.ticks % 60 == 0 {
+        } else if self.extensions_panel.installed.is_none() || self.every(60) {
             let found = extensions::list();
             if self.extensions_panel.installed.as_ref() != Some(&found) {
                 self.extensions_panel.installed = Some(found);

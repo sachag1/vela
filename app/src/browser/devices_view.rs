@@ -172,7 +172,7 @@ impl Browser {
             cx.notify();
         }
         let prefs = &self.live.live.prefs;
-        if self.ticks % PUBLISH_EVERY == 0 && self.account.account.is_some() && prefs.enabled && self.live.live.kinds().tabs {
+        if self.every(PUBLISH_EVERY) && self.account.account.is_some() && prefs.enabled && self.live.live.kinds().tabs {
             let tabs = self.open_tabs();
             self.live.live.publish(tabs);
         }

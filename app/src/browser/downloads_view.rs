@@ -276,10 +276,10 @@ impl Browser {
     }
 
     pub(super) fn downloads_tick(&mut self, cx: &mut Context<Self>) {
-        if self.ticks % 125 == 0 {
+        if self.every(125) {
             self.downloads.list.save_if_dirty();
         }
-        if self.ticks % 45 == 0 && self.downloads.list.active().next().is_some() {
+        if self.every(45) && self.downloads.list.active().next().is_some() {
             self.engine.send(Cmd::DownloadsPoll);
         }
         if self.downloads.finished.is_some_and(|(_, since)| since.elapsed() > LINGER) {

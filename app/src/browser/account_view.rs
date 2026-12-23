@@ -401,7 +401,7 @@ impl Browser {
             self.account.asked = false;
             return self.sync_now(false, cx);
         }
-        if self.ticks % CHECK_EVERY != 0 {
+        if !self.every(CHECK_EVERY) {
             return;
         }
         if self.ticks < self.account.not_before {

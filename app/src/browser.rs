@@ -107,6 +107,8 @@ const ICONS: &str = "Segoe Fluent Icons";
 // glisse en 210 ms ; ici c'est plus vif : on part presque aussitôt, et
 // le gros du chemin est fait dans les premières images.
 const TICK: Duration = Duration::from_millis(16); // une image à 60 Hz
+const NAP: u64 = 4; // les battements passés d'un coup quand rien ne bouge
+const NAP_AFTER: Duration = Duration::from_secs(1); // après le dernier dessin
 const EDGE_ZONE: f32 = 16.0; // pixels du bord gauche qui font venir la barre
 /// L'écart entre deux recherches de mise à jour, tant que Vela reste ouvert.
 /// Court : une version qu'on vient de publier doit se voir vite.
@@ -577,8 +579,6 @@ pub struct Browser {
     /// Ce qui est partagé avec le compte en dehors des espaces : onglets
     /// ouverts, favoris, extensions, historique.
     docs: open_view::DocsState,
-    /// Les adresses que Windows demande d'ouvrir (un lien cliqué ailleurs).
-    urls: std::sync::mpsc::Receiver<String>,
     /// Vela est-il le navigateur par défaut de Windows ?
     is_default: bool,
     /// L'aperçu flottant d'une page qu'un lien ouvre « ailleurs ».
@@ -596,6 +596,11 @@ pub struct Browser {
     past_last: past::Last,
     dirty: bool,
     ticks: u64,
+    /// `ticks` au battement d'avant : quand rien ne bouge, il avance de `NAP`.
+    ticks_before: u64,
+    /// La souris au battement d'avant, et le dernier dessin de la fenêtre.
+    cursor: (i32, i32),
+    drawn_at: Instant,
     tidy: tidy::Tidy,
     dev_actions: Vec<String>,
 }
@@ -622,7 +627,7 @@ impl Browser {
     pub fn new(
         engine: Rc<Engine>,
         events: UnboundedReceiver<Event>,
-        urls: std::sync::mpsc::Receiver<String>,
+        urls: UnboundedReceiver<String>,
         session: Session,
         favorites: Favorites,
         hwnd: isize,
@@ -668,6 +673,25 @@ impl Browser {
         })
         .detach();
 
+        // Un lien ouvert depuis Windows, ou un second lancement de Vela.
+        let mut urls = urls;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(url) = urls.next().await {
+                let opened = this.update_in(cx, |this, window, cx| {
+                    mark(if url.is_empty() { "ouverture demandée : la fenêtre" } else { "ouverture demandée : un lien" });
+                    if !url.is_empty() {
+                        this.panel = None;
+                        this.open_ruled(url, window, cx);
+                    }
+                    this.come_forward();
+                });
+                if opened.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         // Le battement : position de la souris, sauvegardes.
         let executor = cx.background_executor().clone();
         // Quand la fenêtre reprend la main (Alt+Tab, retour d'une autre
@@ -683,13 +707,18 @@ impl Browser {
         })
         .detach();
 
-        cx.spawn_in(window, async move |this, cx| loop {
-            executor.timer(TICK).await;
-            if this
-                .update_in(cx, |this, window, cx| this.tick(window, cx))
-                .is_err()
-            {
-                break;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut beats = 1;
+            loop {
+                executor.timer(TICK * beats as u32).await;
+                let next = this.update_in(cx, |this, window, cx| {
+                    this.tick(beats, window, cx);
+                    this.beats()
+                });
+                match next {
+                    Ok(next) => beats = next,
+                    Err(_) => break,
+                }
             }
         })
         .detach();
@@ -815,7 +844,6 @@ impl Browser {
             account,
             live: devices_view::LiveState::new(private, cx),
             docs: open_view::DocsState::default(),
-            urls,
             is_default: default_browser::is_default(),
             framed: Rc::default(),
             hwnd,
@@ -912,6 +940,9 @@ impl Browser {
             past_last: None,
             dirty: false,
             ticks: 0,
+            ticks_before: 0,
+            cursor: (0, 0),
+            drawn_at: Instant::now(),
             tidy: tidy::Tidy::default(),
             dev_actions,
         }
@@ -2162,8 +2193,8 @@ impl Browser {
                 cx.notify();
             }
             Event::Tweak { id, payload } => self.tweaks_event(id, &payload, cx),
-            // (déjà noté par live_event)
-            Event::Position { .. } => {}
+            // (déjà noté par live_event ; rien à redessiner)
+            Event::Position { .. } => return,
             Event::Dirty { id } => {
                 self.docs.dirty.insert(id);
             }
@@ -2236,8 +2267,32 @@ impl Browser {
         Some((cursor.x as f32 / scale, cursor.y as f32 / scale))
     }
 
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ticks += 1;
+    /// Dans combien de battements regarder de nouveau. Un seul dès que
+    /// quelque chose bouge ; `NAP` quand la souris est immobile et que rien ne
+    /// s'est dessiné depuis une seconde (au plus 64 ms avant de s'en rendre
+    /// compte : moins qu'il n'en faut à la souris pour gagner un bord).
+    fn beats(&mut self) -> u64 {
+        let mut cursor = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut cursor) };
+        let still = std::mem::replace(&mut self.cursor, (cursor.x, cursor.y)) == (cursor.x, cursor.y);
+        let gesture = self.split_drag
+            || self.edge_since.is_some()
+            || self.away_since.is_some()
+            || self.top_since.is_some()
+            || self.top_away_since.is_some();
+        let quiet = still && !gesture && self.dev_actions.is_empty() && self.drawn_at.elapsed() > NAP_AFTER;
+        // (les premières secondes : le démarrage compte ses battements un à un)
+        if quiet && self.ticks > 400 { NAP } else { 1 }
+    }
+
+    /// Vrai une fois tous les `period` battements, même quand `ticks` en saute.
+    fn every(&self, period: u64) -> bool {
+        self.ticks / period != self.ticks_before / period
+    }
+
+    fn tick(&mut self, beats: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.ticks_before = self.ticks;
+        self.ticks += beats;
         self.glance_tick(window, cx);
         self.thumbs_tick(window, cx);
         self.overview_tick(window, cx);
@@ -2369,10 +2424,12 @@ impl Browser {
             self.toast = None;
             cx.notify();
         }
-        if self.dirty && self.ticks % 125 == 0 {
+        if self.dirty && self.every(125) {
             self.save();
         }
-        if self.ticks % 1900 == 0 {
+        if self.every(1900) {
+            self.say_failing();
+            safe::retry();
             self.history.save_if_dirty();
         }
         // (la fenêtre est là depuis une seconde : le message a une chance d'être lu)
@@ -2389,16 +2446,7 @@ impl Browser {
         self.extensions_tick(cx);
         self.downloads_tick(cx);
 
-        // Un lien ouvert depuis Windows, ou un second lancement de Vela.
-        while let Ok(url) = self.urls.try_recv() {
-            mark(if url.is_empty() { "ouverture demandée : la fenêtre" } else { "ouverture demandée : un lien" });
-            if !url.is_empty() {
-                self.panel = None;
-                self.open_ruled(url, window, cx);
-            }
-            self.come_forward();
-        }
-        if self.ticks % 300 == 0 {
+        if self.every(300) {
             self.sleep_idle_tabs();
             let is_default = default_browser::is_default();
             if is_default != self.is_default {
@@ -2410,7 +2458,7 @@ impl Browser {
         // Essais : le fichier `VELA_DEV_FEED` donne d'autres actions (une par
         // ligne) pendant que l'application tourne ; il est vidé à la lecture.
         if self.ticks >= 95
-            && self.ticks % 30 == 15
+            && self.every(30)
             && let Some(feed) = dev::var("VELA_DEV_FEED")
             && let Ok(text) = std::fs::read_to_string(&feed)
             && !text.is_empty()
@@ -2420,7 +2468,7 @@ impl Browser {
         }
         // Essais : `VELA_DEV_ACTIONS=peek;bar;type:you` joue ces actions,
         // une toutes les demi-secondes, à partir de 1,5 s.
-        if !self.dev_actions.is_empty() && self.ticks >= 95 && self.ticks % 30 == 0 {
+        if !self.dev_actions.is_empty() && self.ticks >= 95 && self.every(30) {
             let action = self.dev_actions.remove(0);
             let (name, argument) = action.split_once(':').unwrap_or((&action, ""));
             match name {
@@ -4275,6 +4323,7 @@ impl Focusable for Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn_at = Instant::now();
         self.apply_palette();
         let view = window.viewport_size();
         let (width, height) = (f32::from(view.width), f32::from(view.height));

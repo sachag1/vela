@@ -2393,7 +2393,7 @@ fn read_capture(stream: &IStream) -> Option<Vec<u8>> {
 //
 // Vela charge dans le profil les extensions décompressées qu'il trouve dans
 // `<données>/Extensions` (aujourd'hui : uBlock Origin Lite, le bloqueur de
-// publicité, installé par `tools/install_ublock.py`).
+// publicité, installé par `blocker.rs`).
 //
 // WebView2 garde une extension d'un lancement à l'autre, mais peut aussi la
 // retirer (dossier modifié, profil refait). À chaque démarrage, on demande
