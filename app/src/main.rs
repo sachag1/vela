@@ -79,7 +79,9 @@ fn main() {
         };
         unsafe {
             if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-                WaitForSingleObject(process, 8000);
+                // (partir trop tôt, c'est trouver le profil encore pris et ne
+                // rien ouvrir du tout)
+                WaitForSingleObject(process, 30_000);
                 let _ = CloseHandle(process);
             }
         }

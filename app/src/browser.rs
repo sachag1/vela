@@ -3079,11 +3079,18 @@ impl Browser {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(exe) => {
                     mark("mise à jour installée, redémarrage");
-                    this.save();
-                    this.history.save_if_dirty();
-                    safe::flush();
-                    update::relaunch(&exe);
-                    cx.quit();
+                    this.save_all();
+                    if update::relaunch(&exe) {
+                        cx.quit();
+                        return;
+                    }
+                    // (antivirus, droits : mieux vaut rester ouvert que disparaître)
+                    mark("ECHEC redémarrage après la mise à jour");
+                    this.updating = false;
+                    this.update = None;
+                    let text = t("Mise à jour installée : fermez puis rouvrez Vela", "Update installed: close Vela, then open it again");
+                    this.toast = Some((text.into(), Instant::now(), 8.0));
+                    cx.notify();
                 }
                 Err(error) => {
                     mark(&format!("ECHEC mise à jour : {error}"));

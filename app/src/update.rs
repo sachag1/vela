@@ -269,7 +269,11 @@ pub fn install(release: &Release) -> Result<PathBuf, String> {
         .into());
     }
     let _ = fs::remove_file(&incoming);
-    fs::write(&incoming, &bytes).map_err(|error| error.to_string())?;
+    // (jusqu'au disque avant de prendre la place de l'ancienne : une coupure
+    // de courant ne doit pas laisser un programme vide)
+    if !crate::safe::write(&incoming, &bytes) {
+        return Err(crate::dev::t("impossible d'écrire la nouvelle version : le disque est peut-être plein", "the new version could not be written: the disk may be full").into());
+    }
     swap(&exe, &incoming, &previous)?;
     Ok(exe)
 }
@@ -288,12 +292,14 @@ fn swap(exe: &Path, incoming: &Path, previous: &Path) -> Result<(), String> {
 }
 
 /// Lance la nouvelle version, qui attendra la fin de celle-ci avant d'ouvrir
-/// le profil.
-pub fn relaunch(exe: &Path) {
-    let _ = std::process::Command::new(exe)
+/// le profil. Faux si Windows a refusé de la lancer.
+#[must_use]
+pub fn relaunch(exe: &Path) -> bool {
+    std::process::Command::new(exe)
         .env("VELA_WAIT_PID", std::process::id().to_string())
         .env_remove("VELA_FAKE_VERSION")
-        .spawn();
+        .spawn()
+        .is_ok()
 }
 
 #[cfg(test)]
