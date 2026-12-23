@@ -47,7 +47,8 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   "ask an AI" (`ai how do I…`, `Ctrl+E`, or `Ctrl+Enter`).
 - **Ad blocking** with [uBlock Origin Lite](https://github.com/uBlockOrigin/uBOL-home):
   one click in Settings installs it from its official repository and sets it to
-  its strongest mode.
+  its strongest mode. A separate switch removes the ads inside Twitch streams,
+  with the open source [vaft](https://github.com/ryanbr/TwitchAdSolutions) script.
 - **Extensions** from the Chrome Web Store: paste a link in Settings › Extensions
   and Vela downloads it, keeps its Store identity, and loads it. Turn each one
   on or off, open its window or options page in a tab, or remove it. Only the

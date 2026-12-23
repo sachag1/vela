@@ -29,6 +29,7 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 | `*.bak`, `*.bad` | The previous version of the session, settings and pinned favorites files, and a damaged one set aside, if that ever happens |
 | `account.bin` | Only if you signed in: your session with the sync service, encrypted by Windows for your user account |
 | `sync.json` | The name of this computer as your other devices see it, a random identifier for it, and what you chose to sync |
+| `sync_state.json` | Only if you signed in: what this computer and your account last agreed on, so that changes can be merged. It holds the same things as what you chose to sync |
 | `vela.log` | A start-up log of the last launch (timings, errors); no addresses you visit |
 
 If you ask Vela to become your default browser, it also adds its name and
@@ -40,7 +41,7 @@ Delete the folder to erase all of it.
 
 ## Requests Vela makes on its own
 
-Besides loading the pages you ask for, Vela itself makes two kinds of request:
+Besides loading the pages you ask for, Vela itself makes these requests:
 
 - **Search suggestions.** When what you type in the command bar is not an
   address, it is sent to your search engine's suggestion service (Google by

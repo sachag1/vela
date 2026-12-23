@@ -11,7 +11,9 @@ Mac d'Emil : une coquille en Rust et [gpui](https://www.gpui.rs/) (l'interface
 de l'éditeur Zed) autour de Chromium. Orbit n'est pas prévu pour Windows ;
 Vela est son portage, avec ce que Windows permet en plus.
 
-**État : première version utilisable, loin d'être complète.** L'application
+**État : publiée, avec des mises à jour signées.** Le niveau à tenir (qualité,
+sécurité, vitesse) est dans [STANDARDS.md](../STANDARDS.md) : le relire avant
+de publier. L'application
 (`app/`) tourne sur WebView2, le moteur d'Edge livré avec Windows : codecs,
 DRM, passkeys et mises à jour de sécurité viennent de Microsoft. Les deux
 prototypes de `spikes/` ont servi à choisir ce moteur ; ils restent pour
@@ -20,17 +22,19 @@ mémoire.
 ## Ce que fait Vela aujourd'hui
 
 - **La page, et rien d'autre.** Elle occupe toute la fenêtre. La barre
-  latérale glisse par-dessus quand la souris touche le bord gauche (210 ms à
-  l'aller, 140 ms au retour, les réglages d'Orbit) ; le bandeau des boutons de
+  latérale glisse par-dessus quand la souris touche le bord gauche (durées dans
+  `app/src/browser.rs` et `motion.rs`) ; le bandeau des boutons de
   la fenêtre descend quand elle touche le bord du haut. Tout le reste
   (navigation, adresse, onglets, espaces) est dans la barre latérale.
   `Ctrl+S` la fixe ou la libère. La page n'est jamais redimensionnée par ces
   mouvements.
 - **Bloqueur de publicité** : uBlock Origin Lite, chargé comme extension du
-  moteur (`python tools/install_ublock.py` le télécharge depuis son dépôt
-  officiel ; Vela charge au démarrage toute extension décompressée trouvée
-  dans `%LOCALAPPDATA%\Vela\Extensions`). Son panneau de réglages n'est pas
-  encore accessible.
+  moteur (`app/src/blocker.rs` le télécharge depuis son dépôt officiel et
+  vérifie son empreinte ; Vela charge au démarrage toute extension
+  décompressée trouvée dans `%LOCALAPPDATA%\Vela\Extensions`). Son panneau de
+  réglages s'ouvre depuis les réglages de Vela.
+- **Pubs de Twitch** : le script vaft (`app/src/twitch_vaft.js`, MIT), réglage
+  « Bloquer les pubs de Twitch ». Jamais confirmé sur une vraie pub.
 - **Noir et gris foncé, verre discret** : la réfraction et la matière des
   boutons du portfolio de l'auteur (`crates/vela-shell/src/glass.rs`).
 - **Espaces, Essentials, onglets épinglés, onglets**, comme dans Zen. Un
@@ -40,8 +44,8 @@ mémoire.
   suggestions du moteur de recherche, calculatrice, commandes, mots-clés
   (`gh`, `yt`, `w`), et « Demander à l'IA » (`ai …`, `Ctrl+E`, `Ctrl+Entrée`).
 - **Raccourcis** : ceux d'Orbit, Cmd devenant Ctrl (`app/src/keys.rs`).
-- **Import depuis Zen** : `python tools/import_zen.py` (espaces, Essentials,
-  épinglés, onglets, icônes, historique, favoris ; pas les mots de passe).
+- **Import** depuis un autre navigateur : `app/src/import.rs` (pas les mots de
+  passe). Celui d'Arc n'a été essayé que sur des fichiers fabriqués.
 - **Session** gardée dans `%LOCALAPPDATA%\Vela` (`session.json`, `history.tsv`,
   `bookmarks.tsv`, `icons/`, `Profile/` pour WebView2, `settings.json` facultatif).
 
@@ -61,20 +65,25 @@ crates/vela-shell/     ce qui ne dépend pas du moteur
   src/frame.rs         la fenêtre native dans laquelle le moteur dessine
   src/trace.rs         repères de temps depuis la création du processus
   vela.exe.manifest    manifeste Windows
-tools/import_zen.py    import depuis Zen
-tools/install_ublock.py  télécharge uBlock Origin Lite dans les données de Vela
+  src/import.rs        import depuis un autre navigateur
+site/                  le site (voir site/README.md)
+backend/               le côté serveur de la synchronisation
+vendor/gpui/           gpui 0.2.2, modifié pour Vela
+tools/                 traductions, polices et essai local du site
 spikes/                les deux prototypes de moteur (WebView2, CEF)
-bench/                 mesures et essais, tous en arrière-plan
+bench/                 mesures et essais (voir « Ce que touchent les essais »)
 ```
 
 ## Compiler
 
-Il faut Rust (MSVC), le développement C++ de Visual Studio avec le SDK
-Windows, CMake et Ninja.
+Il faut Rust (MSVC, essayé avec 1.100.1) et le développement C++ de Visual Studio avec le SDK Windows. CMake
+et Ninja ne servent qu'au prototype CEF.
 
 ```powershell
 $env:CEF_PATH = 'C:\vela\.cef'   # où CEF (≈ 600 Mo) est téléchargé une fois
-cargo build --release -p vela          # l'application
+cargo test --locked -p vela -p vela-shell            # les tests, comme sur GitHub
+cargo build --release -p vela          # l'application, pour travailler
+cargo build --locked --profile dist -p vela          # celle qui est publiée
 cargo build --release -p vela-wv2 -p vela-cef   # les prototypes
 ```
 
@@ -87,7 +96,9 @@ dossier `locales` de `.cef\<version>\cef_windows_x86_64`.
 Les variables `VELA_DEBUG_PORT`, `VELA_DEV_ACTIONS`, `VELA_FAKE_VERSION`,
 `VELA_UPDATE_REPO`, `VELA_EXTENSIONS_DIR`, `VELA_DOWNLOAD_DIR`, `VELA_DEV_FEED`,
 `VELA_MOTION_SLOW`, `VELA_MOTION_OFF`, `VELA_CAPTURE_DIR`, `VELA_CLIPBOARD_FILE`,
-`VELA_UPDATE_EVERY`, `VELA_BRAIN_URL`, `VELA_RECALL_LOCAL` et `VELA_TOUR_ALL`
+`VELA_UPDATE_EVERY`, `VELA_BRAIN_URL`, `VELA_RECALL_LOCAL`, `VELA_TOUR_ALL`,
+`VELA_REGISTRY_TEST`, `VELA_SYNC_SERVICE`, `VELA_SLEEP_AFTER`,
+`VELA_UPDATE_BASE`, `VELA_UPDATE_KEY` et `VELA_PRIVATE_ACTIONS`
 n'existent que dans un programme
 compilé avec `cargo build --release -p vela --features dev-tools` (c'est ce
 que demandent les outils de `bench/`). Une version publiée les ignore.
@@ -108,18 +119,35 @@ que demandent les outils de `bench/`). Une version publiée les ignore.
 | `VELA_TOUR_ALL=1` | Montre toutes les étapes du tour de bienvenue. |
 | `VELA_PROFILE_DIR` | Dossier du profil WebView2 seul. |
 | `VELA_DEBUG_PORT` | Ouvre le protocole DevTools sur ce port. Essais seulement : tout programme local pourrait alors piloter le navigateur. |
-| `VELA_EAGER=1` | Charge tous les onglets au démarrage. |
+| `VELA_EAGER=1` | Charge tous les onglets au démarrage (prototypes seulement). |
 | `VELA_MUTE=1` | Coupe le son. |
 | `VELA_DOWNLOAD_DIR` | Dossier où ranger les fichiers téléchargés, à la place du vrai dossier Téléchargements. **À mettre pour tout essai de téléchargement.** |
 | `VELA_AUTOPLAY=1` | Lit un média sans clic (`--autoplay-policy=no-user-gesture-required`), pour `bench/media_test.html`. |
 | `VELA_TRACE` | Fichier où écrire les repères de temps. |
-| `VELA_CEF_STYLE=alloy` | CEF en style Alloy, pour comparer. |
+| `VELA_REGISTRY_TEST=1` | Inscrit Vela comme navigateur ailleurs que dans les vraies clés de Windows. **À mettre pour tout essai.** |
+| `VELA_SYNC_SERVICE` | Adresse d'un faux service de synchronisation local (`bench/sync_mock.py`). |
+| `VELA_SLEEP_AFTER` | Délai avant la mise en veille d'un onglet, en secondes. |
+| `VELA_UPDATE_BASE`, `VELA_UPDATE_KEY` | Dossier et clé publique d'un dépôt de mises à jour d'essai. |
+| `VELA_PRIVATE_ACTIONS` | Comme `VELA_DEV_ACTIONS`, pour la fenêtre privée. |
+| `VELA_CEF_STYLE=alloy` | CEF en style Alloy, pour comparer (prototype seulement). |
+
+## Ce que touchent les essais
+
+- **Le vrai service de synchronisation** : `bench/sync_test.py` crée des comptes
+  dans la vraie base. Demander avant de le lancer ; les autres essais de
+  synchronisation passent par `sync_mock.py`.
+- **Tous les programmes du même nom** : `probe_all.py`, `errlog.ps1` et
+  `shot.ps1` arrêtent ce qu'ils visent par son nom. Ils datent des prototypes :
+  ne pas les lancer sur `vela.exe`.
+- Les autres pilotent une fenêtre cachée sur un dossier de données à part, à
+  condition que l'exe soit compilé avec `dev-tools` : sans lui, les variables
+  du tableau sont ignorées et l'essai toucherait le vrai Vela.
 
 ## Ce que les prototypes ont appris (les mines déjà trouvées)
 
 - **Ne jamais arrêter Vela par son nom (`taskkill /IM vela.exe`) pendant un
-  essai** : l'utilisateur peut avoir le sien ouvert. Les outils de `bench/`
-  n'arrêtent que le processus qu'ils ont lancé et ses enfants. Pour recompiler
+  essai** : l'utilisateur peut avoir le sien ouvert. Arrêter seulement le
+  processus lancé et ses enfants, par son numéro. Pour recompiler
   pendant qu'il s'en sert : renommer `target\release\vela.exe`, Windows le
   permet pour un programme en cours.
 - **uBlock ne fait pas échouer toutes les publicités** : les scripts connus de
@@ -153,7 +181,8 @@ que demandent les outils de `bench/`). Une version publiée les ignore.
 - **CEF garde un seul processus par profil** : un second lancement sur le
   même profil rend la main au premier et `initialize()` échoue.
 - **Les processus enfants de Chromium survivent parfois à leur parent** quand
-  on le tue : les outils de `bench/` les arrêtent par leur nom.
+  on le tue : arrêter l'arbre du processus lancé (`taskkill /T /PID`), jamais
+  par nom.
 
 ## Licence
 
@@ -306,8 +335,7 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   la page source navigue ailleurs, est fermée ou déchargée.
 - Les espaces portent un glyphe Segoe Fluent (`SavedSpace.icon`, vide = celui de
   son rang, synchronisé par le compte). Le sélecteur (clic sur l'icône active ou
-  clic droit) vit dans la barre latérale : pas de suppression d'espace, elle
-  n'existe pas encore dans Vela.
+  clic droit) vit dans la barre latérale.
 - Essais : `bench/media_test.html` avec `VELA_AUTOPLAY=1`, et les actions
   `media:toggle|next|previous|mute`, `space-add`, `space-icon:<rang|hex|glyphe>`,
   `space-picker`.
