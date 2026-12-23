@@ -856,7 +856,10 @@ pub fn as_address(typed: &str) -> Option<String> {
         return Some(format!("http://{typed}"));
     }
     // (« fichier.rs:abc » n'est pas une adresse : ce qui suit doit être un port)
-    if host.split_once(':').is_some_and(|(_, port)| !port.is_empty() && port.parse::<u16>().is_err()) {
+    // (« nom:motdepasse@site.example » en est une : l'envoyer en recherche
+    // donnerait le mot de passe au moteur)
+    let place = host.rsplit('@').next().unwrap_or(host);
+    if place.split_once(':').is_some_and(|(_, port)| !port.is_empty() && port.parse::<u16>().is_err()) {
         return None;
     }
     let last = name.rsplit('.').next().unwrap_or("");
@@ -1021,6 +1024,9 @@ mod address_tests {
         // Ce qui suit les deux-points doit être un port.
         assert_eq!(as_address("foo.bar:baz"), None);
         assert_eq!(as_address("example.com:99999"), None);
+        assert_eq!(as_address("jean.dupont:secret@site.example/a").as_deref(), Some("https://jean.dupont:secret@site.example/a"));
+        assert_eq!(as_address("jean.dupont:secret@site.example:8080").as_deref(), Some("https://jean.dupont:secret@site.example:8080"));
+        assert_eq!(as_address("jean.dupont:secret@site.example:abc"), None);
         assert_eq!(as_address("example.com:/a").as_deref(), Some("https://example.com:/a"));
     }
 
