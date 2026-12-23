@@ -8,6 +8,7 @@
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
+    mem::ManuallyDrop,
     os::windows::io::FromRawHandle,
     sync::mpsc,
     thread,
@@ -18,9 +19,9 @@ use windows::{
     core::HSTRING,
     Win32::{
         Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE},
-        Storage::FileSystem::PIPE_ACCESS_INBOUND,
+        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND},
         System::{
-            Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT},
+            Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT},
             Threading::CreateMutexW,
         },
         UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY},
@@ -75,13 +76,35 @@ pub fn listen(first: Option<String>) -> mpsc::Receiver<String> {
         let _ = sender.send(url);
     }
     let path = HSTRING::from(name("\\\\.\\pipe\\"));
-    thread::spawn(move || loop {
-        // Un canal par message ; il n'est ouvert qu'à cet utilisateur, sur
-        // cet ordinateur.
+    thread::spawn(move || {
+        let pipe = open_pipe(&path);
+        // (le canal vit autant que le programme : refermé entre deux messages,
+        // un autre programme pourrait en prendre le nom)
+        let mut file = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe.0 as _) });
+        loop {
+            // (un client déjà là avant l'attente donne une « erreur » qui n'en est pas une)
+            let _ = unsafe { ConnectNamedPipe(pipe, None) };
+            let mut message = Vec::new();
+            let _ = (&mut *file).take(8192).read_to_end(&mut message);
+            let _ = unsafe { DisconnectNamedPipe(pipe) };
+            if sender.send(accepted(&String::from_utf8_lossy(&message))).is_err() {
+                return;
+            }
+        }
+    });
+    receiver
+}
+
+/// Le canal, au nom que ce programme est seul à tenir. Refusé si un autre l'a
+/// déjà pris : le Vela d'avant qui finit de se fermer, ou un programme qui
+/// voudrait lire les adresses à sa place. On attend alors qu'il le rende.
+fn open_pipe(path: &HSTRING) -> HANDLE {
+    let mut told = false;
+    loop {
         let pipe = unsafe {
             CreateNamedPipeW(
-                &path,
-                PIPE_ACCESS_INBOUND,
+                path,
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 0,
@@ -90,20 +113,15 @@ pub fn listen(first: Option<String>) -> mpsc::Receiver<String> {
                 None,
             )
         };
-        if pipe.is_invalid() {
-            return;
+        if !pipe.is_invalid() {
+            return pipe;
         }
-        let connected = unsafe { ConnectNamedPipe(pipe, None) };
-        let mut file = unsafe { File::from_raw_handle(pipe.0 as _) };
-        // (un client déjà là avant l'attente donne une « erreur » qui n'en est pas une)
-        let _ = connected;
-        let mut message = String::new();
-        let _ = (&mut file).take(8192).read_to_string(&mut message);
-        if sender.send(accepted(&message)).is_err() {
-            return;
+        if !told {
+            told = true;
+            crate::mark("ECHEC canal : les liens ouverts depuis Windows attendent");
         }
-    });
-    receiver
+        thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// Ce qu'on garde d'un message reçu : une adresse du web ou d'un fichier, ou
