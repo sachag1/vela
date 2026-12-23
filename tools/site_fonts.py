@@ -1,7 +1,11 @@
 """Découpe la police Geist du site : `python tools/site_fonts.py` (demande
 fonttools et brotli). Les .ttf de site/fonts sont les originaux, les .woff2 ce
 que le site charge. Les alphabets ci-dessous sont recopiés dans les
-@font-face de site/css/style.css : changer l'un oblige à changer l'autre."""
+@font-face de site/css/style.css : changer l'un oblige à changer l'autre.
+
+Les navigateurs gardent ces fichiers un an sans les redemander (site/vercel.json) :
+une police modifiée doit prendre un nouveau nom, ici, dans style.css et dans les
+`preload` des pages."""
 
 import os
 

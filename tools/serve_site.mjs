@@ -32,6 +32,12 @@ createServer((request, response) => {
   if (!found) file = join(root, "404.html");
   const size = statSync(file).size;
   const headers = { "Content-Type": types[extname(file)] ?? "application/octet-stream", ...configured(path), "Accept-Ranges": "bytes" };
+  // (comme chez l'hébergeur : un fichier inchangé n'est pas renvoyé)
+  headers.ETag = `"${size}-${statSync(file).mtimeMs}"`;
+  if (cache && found && request.headers["if-none-match"] === headers.ETag) {
+    response.writeHead(304, headers).end();
+    return;
+  }
   const range = found && /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
   if (range && Number(range[1]) < size) {
     const start = Number(range[1]);
