@@ -5,6 +5,14 @@
 #   to the draft release of that tag, then publishes the release;
 # - without a tag: only builds, to check that the build works.
 #
+# The work is split so that the code that compiles never sits next to a secret:
+# - `build` compiles (every dependency's build script runs there) with read-only
+#   rights, no secret and no cache left by an earlier run;
+# - `publish` receives the finished vela.exe, signs it and publishes it. It
+#   compiles nothing. It runs in the `release` environment, where GitHub can
+#   ask for an approval (Settings > Environments > release).
+# Third-party actions are pinned to an exact commit: a tag can be moved.
+#
 # Signing runs once the SIGNPATH_ORGANIZATION_ID variable and the
 # SIGNPATH_API_TOKEN secret exist. From then on a release is never published
 # unsigned: if signing fails, the job fails.
@@ -24,33 +32,53 @@ on:
         default: ""
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 jobs:
+  # Rien d'autre qu'un numéro de version ne passe dans les commandes.
+  check:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$TAG" ] && ! printf '%s' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::The tag must look like v1.2.3."
+            exit 1
+          fi
+
   # Les tests d'abord : un test qui échoue arrête la publication.
   tests:
+    needs: check
     uses: ./.github/workflows/tests.yml
     permissions:
       contents: read
     with:
-      ref: ${{ inputs.tag }}
+      ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+      cache: false
 
   build:
     needs: tests
     runs-on: windows-latest
     timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+      artifact: ${{ steps.unsigned.outputs.artifact-id }}
+      sha256: ${{ steps.commit.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
 
       - name: Rust toolchain
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
-
-      - uses: Swatinem/rust-cache@v2
 
       - name: Build
         env:
@@ -58,31 +86,71 @@ jobs:
           RUSTFLAGS: -C control-flow-guard
         run: cargo build --locked --profile dist -p vela
 
+      # `publish` reprend exactement ce code et ce fichier.
+      - name: Note the commit and the fingerprint
+        id: commit
+        shell: pwsh
+        run: |
+          "commit=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash target/dist/vela.exe -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+
       - name: Upload the unsigned build
         id: unsigned
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: vela-unsigned
           path: target/dist/vela.exe
           if-no-files-found: error
 
+  publish:
+    needs: build
+    if: inputs.tag != ''
+    runs-on: windows-latest
+    # (SignPath peut attendre une validation jusqu'à une journée)
+    timeout-minutes: 1500
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: vela-unsigned
+          path: unsigned
+
+      - name: Check the build received
+        shell: pwsh
+        env:
+          EXPECTED: ${{ needs.build.outputs.sha256 }}
+        run: |
+          if ((Get-FileHash unsigned/vela.exe -Algorithm SHA256).Hash -ne $env:EXPECTED) {
+            throw "vela.exe is not the file that was built."
+          }
+
       - name: Sign with SignPath
-        if: inputs.tag != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: signpath/github-action-submit-signing-request@v3
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'vela' }}
           signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          github-artifact-id: ${{ needs.build.outputs.artifact }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 86400
           output-artifact-directory: signed
 
       - name: Package
         shell: pwsh
+        env:
+          SIGNPATH: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
         run: |
-          $exe = if (Test-Path signed/vela.exe) { "signed/vela.exe" } else { "target/dist/vela.exe" }
+          $exe = if (Test-Path signed/vela.exe) { "signed/vela.exe" } else { "unsigned/vela.exe" }
           New-Item -ItemType Directory -Force out/Vela | Out-Null
           Copy-Item $exe out/Vela/vela.exe
           Copy-Item LEGAL.md, LICENSE, NOTICE.md, PRIVACY.md, README.md, SECURITY.md, THIRD-PARTY.md out/Vela/
@@ -95,7 +163,7 @@ jobs:
           Get-FileHash out/vela.exe, out/Vela-windows-x64.zip | Format-Table -AutoSize
           $signature = (Get-AuthenticodeSignature out/vela.exe).Status
           "Signature: $signature"
-          if ("${{ vars.SIGNPATH_ORGANIZATION_ID }}" -ne "" -and "${{ inputs.tag }}" -ne "" -and $signature -ne "Valid") {
+          if ($env:SIGNPATH -and $signature -ne "Valid") {
             throw "vela.exe is not signed: the release is not published."
           }
 
@@ -104,7 +172,6 @@ jobs:
       # app/src/update.rs). Elle est relue ici avec la clé publique du code :
       # une clé privée qui ne lui correspond pas arrête la publication.
       - name: Sign the update
-        if: inputs.tag != ''
         shell: bash
         env:
           VELA_UPDATE_SIGNING_KEY: ${{ secrets.VELA_UPDATE_SIGNING_KEY }}
@@ -128,7 +195,7 @@ jobs:
           test "$(wc -c < out/vela.exe.sig)" -eq 128
 
       - name: Keep the package
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: vela-package
           path: |
@@ -138,9 +205,9 @@ jobs:
             out/Vela-windows-x64.zip
 
       - name: Attach to the release and publish it
-        if: inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
         run: |
           gh release upload $env:TAG out/vela.exe out/vela.exe.sha256 out/vela.exe.sig out/Vela-windows-x64.zip --clobber

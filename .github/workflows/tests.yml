@@ -15,6 +15,11 @@ on:
         type: string
         required: false
         default: ""
+      cache:
+        description: "Reuse what an earlier run compiled. Not for a release."
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -24,8 +29,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ inputs.ref || github.ref }}
 
       - name: Rust toolchain
@@ -33,7 +39,9 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
 
-      - uses: Swatinem/rust-cache@v2
+      # (`inputs.cache` est vide hors d'un appel : le cache sert alors)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: inputs.cache != false || github.event_name != 'workflow_dispatch'
 
       # Le même code que la version publiée : sans `dev-tools`.
       - name: Tests
