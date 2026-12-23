@@ -159,6 +159,8 @@ const script = new URL("js/i18n.js", site);
 writeFileSync(script, read(script).replace(/const LANGUAGES = "[^"]*"/, `const LANGUAGES = "${LANGUAGES.join(" ")}"`));
 if (process.argv[2] === "--sources") { console.log(sources.join("\n")); process.exit(); }
 const wanted = process.argv.slice(2).filter((word) => word !== "--redo");
+const unknown = wanted.filter((word) => !LANGUAGES.includes(word));
+if (unknown.length) { console.error(`Langue inconnue : ${unknown.join(", ")}`); process.exit(1); }
 const queue = wanted.length ? wanted : [...LANGUAGES];
 console.log(`${sources.length} textes, ${queue.length} langues`);
 await Promise.all([1, 2, 3].map(async () => { while (queue.length) await translate(queue.shift()); }));
