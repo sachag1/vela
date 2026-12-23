@@ -262,8 +262,16 @@ impl WindowsPlatform {
                         break;
                     };
                     for hwnd in all_windows.read().iter() {
+                        // Vela: this window alone. Without RDW_NOCHILDREN, the web
+                        // engine's child windows (another thread, another process)
+                        // are repainted on every vblank for nothing.
                         unsafe {
-                            let _ = RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE);
+                            let _ = RedrawWindow(
+                                Some(hwnd.as_raw()),
+                                None,
+                                None,
+                                RDW_INVALIDATE | RDW_NOCHILDREN,
+                            );
                         }
                     }
                 }
