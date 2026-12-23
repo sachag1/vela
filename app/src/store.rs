@@ -217,6 +217,10 @@ pub struct History {
     waiting: bool,
     /// Le fichier n'a pas pu être lu (tenu par un autre programme).
     unreadable: bool,
+    /// Le dernier fichier lu était abîmé ; puis, celui des favoris.
+    damaged: bool,
+    /// Un favori a été retiré : l'original abîmé, qui l'a encore, doit partir.
+    mark_removed: bool,
     /// L'historique de ce PC (pas un provisoire, ni celui d'un essai) : ce qui
     /// en sort quitte aussi l'index du texte des pages (`recall`).
     indexed: bool,
@@ -251,6 +255,7 @@ impl History {
             }
         }
         {
+            history.damaged = false;
             let text = history.text(&dir.join("bookmarks.tsv"));
             for line in text.lines() {
                 let mut fields = line.splitn(2, '\t');
@@ -311,6 +316,7 @@ impl History {
             Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
         };
         if damaged {
+            self.damaged = true;
             mark(&format!("{} abîmé : lignes saines reprises", file.display()));
             let _ = fs::copy(file, file.with_extension("tsv.bad"));
         }
@@ -321,6 +327,11 @@ impl History {
     /// le prochain démarrage.
     pub fn unreadable(&self) -> bool {
         self.unreadable
+    }
+
+    /// Vrai si la liste des favoris était abîmée : il peut en manquer.
+    pub fn marks_damaged(&self) -> bool {
+        self.damaged
     }
 
     /// L'historique provisoire du démarrage, le temps de lire le fichier.
@@ -515,6 +526,7 @@ impl History {
 
     /// Met ou retire un favori (la page est créée, sans visite, si besoin).
     pub fn set_bookmark(&mut self, url: &str, title: &str, on: bool) {
+        self.mark_removed |= !on;
         match self.by_url.get(url) {
             Some(&index) => self.visits[index].bookmark = on,
             None if on => self.insert(Visit::new(url.to_string(), title.to_string(), 1, 0, true)),
@@ -768,6 +780,9 @@ impl History {
                     .map(|(at, url)| format!("{at}\t{url}\n"))
                     .collect(),
             );
+        }
+        if std::mem::take(&mut self.mark_removed) {
+            safe::remove(dir.join("bookmarks.tsv.bad"));
         }
         if !self.dirty {
             return;
@@ -1217,6 +1232,33 @@ mod history_sync_tests {
         again.forget(&["https://b.example/".to_string()]);
         assert!(!dir.join("history.tsv.bad").exists(), "a removed page stays in no file");
         assert!(!fs::read_to_string(&file).unwrap().contains("b.example"));
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_bookmarks_are_known_to_be_incomplete() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch_dir("marks");
+        let mut history = History::default();
+        history.set_bookmark("https://a.example/", "A", true);
+        history.set_bookmark("https://b.example/", "B", true);
+        history.save_if_dirty();
+        assert!(!History::load().marks_damaged());
+        // La première ligne tient encore, la suite est perdue.
+        let file = dir.join("bookmarks.tsv");
+        fs::write(&file, b"https://a.example/\tA\n\xff\0\0\0").unwrap();
+        let mut again = History::load();
+        assert!(again.marks_damaged() && again.is_bookmark("https://a.example/") && !again.is_bookmark("https://b.example/"));
+        assert!(dir.join("bookmarks.tsv.bad").exists());
+        // Un favori retiré ne doit pas y rester.
+        again.set_bookmark("https://a.example/", "", false);
+        again.save_if_dirty();
+        safe::flush();
+        assert!(!dir.join("bookmarks.tsv.bad").exists());
+        // Un historique abîmé ne dit rien des favoris.
+        fs::write(dir.join("history.tsv"), b"\xff\0").unwrap();
+        assert!(!History::load().marks_damaged());
         unsafe { std::env::remove_var("VELA_DATA_DIR") };
         let _ = fs::remove_dir_all(&dir);
     }

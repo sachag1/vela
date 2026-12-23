@@ -1219,6 +1219,10 @@ impl Browser {
         }
         let found: Vec<Found> = ["session.json", "settings.json", "favorites.json"].into_iter().filter_map(safe::damage).collect();
         if found.is_empty() {
+            if self.history.marks_damaged() {
+                let text = t("La liste des favoris était abîmée : elle a été refaite", "The bookmark list was damaged: it has been rebuilt");
+                self.toast = Some((text.into(), Instant::now(), 5.0));
+            }
             return;
         }
         let text = if past::rescued() {

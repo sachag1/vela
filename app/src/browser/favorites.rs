@@ -432,8 +432,9 @@ impl Browser {
             // Le premier lancement avec des dossiers : une copie de la liste d'avant.
             let _ = fs::copy(dir.join("bookmarks.tsv"), copy);
         }
-        if self.history.bookmarks().is_empty() && !self.favorites.known.is_empty() {
-            // La liste a disparu, pas leur rangement : elle est refaite.
+        if self.history.bookmarks().is_empty() || self.history.marks_damaged() {
+            // La liste a disparu, ou il en manque ; pas leur rangement : elle
+            // est refaite.
             for tab in self.tabs.iter().filter(|tab| tab.is_mark() && self.favorites.known.contains_key(&tab.home)) {
                 self.history.set_bookmark(&tab.home, tab.label(), true);
             }
