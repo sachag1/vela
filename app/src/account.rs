@@ -534,6 +534,13 @@ fn settle_spaces(common: &[Value], local: &[Value], remote: &[Value], mut spaces
     spaces
 }
 
+/// Ce qui a changé ici pendant l'échange (`current`), depuis l'état envoyé
+/// (`sent`), remis dans ce que le compte vient de rendre : sans quoi un onglet
+/// épinglé pendant ces quelques secondes disparaîtrait.
+pub fn catch_up(sent: &Value, current: &Value, received: Value) -> Value {
+    if sent == current { received } else { merge(Some(sent), current, &received) }
+}
+
 /// Fusionne l'état d'ici et celui du compte, par rapport à leur dernière
 /// version commune (`base`, absente à la première connexion d'un ordinateur :
 /// ce qu'il a déjà s'ajoute alors à ce que le compte contient).
@@ -632,6 +639,20 @@ mod tests {
         assert_eq!(merge(Some(&base), &same_space, &remote)["tabs"], json!([]));
         let other_space = document(&["vela", "s2"], &[("pinned", "s2", "a")], "graphite");
         assert_eq!(merge(Some(&base), &other_space, &remote)["tabs"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn what_changes_here_during_an_exchange_is_kept() {
+        let sent = document(&["vela", "s2"], &[("pinned", "vela", "a"), ("pinned", "vela", "b")], "graphite");
+        // Pendant l'échange : « b » retiré, « c » épinglé, un espace créé, le thème changé.
+        let current = document(&["vela", "s2", "s3"], &[("pinned", "vela", "a"), ("pinned", "s3", "c")], "moka");
+        // Et un autre ordinateur avait épinglé « d ».
+        let received = document(&["vela", "s2"], &[("pinned", "vela", "a"), ("pinned", "vela", "b"), ("pinned", "s2", "d")], "graphite");
+        let caught = catch_up(&sent, &current, received.clone());
+        let expected = document(&["vela", "s2", "s3"], &[("pinned", "vela", "a"), ("pinned", "s2", "d"), ("pinned", "s3", "c")], "moka");
+        assert_eq!(caught, expected);
+        // Rien n'a bougé ici : ce que le compte rend est pris tel quel.
+        assert_eq!(catch_up(&sent, &sent, received.clone()), received);
     }
 
     #[test]

@@ -317,16 +317,19 @@ impl Browser {
         let local = self.sync_document();
         let working = cx.background_spawn(async move {
             let result = account.sync(&local);
-            (account, result)
+            (account, local, result)
         });
         cx.spawn(async move |this, cx| {
-            let (account, result) = working.await;
+            let (account, sent, result) = working.await;
             let _ = this.update(cx, |this, cx| {
                 this.account.syncing = false;
                 // Déconnecté entre-temps : on ne ramène rien.
                 if this.account.account.as_ref().is_none_or(|current| current.user != account.user) {
                     return;
                 }
+                // (lu avant de remplacer le compte : un type de données coupé
+                // y est redit d'après la même version que dans l'envoi)
+                let current = this.sync_document();
                 this.account.account = Some(account);
                 match &result {
                     Ok(Outcome::Same) => mark("compte : rien de nouveau"),
@@ -340,6 +343,7 @@ impl Browser {
                         this.account.synced_at = Some(Instant::now());
                         match outcome {
                             Outcome::Received(document) => {
+                                let document = account::catch_up(&sent, &current, document);
                                 // (un type coupé n'est pas reçu non plus)
                                 let document = model::mask_incoming(document, &this.whole_document(), this.sync_kinds());
                                 this.apply_document(&document, cx);
