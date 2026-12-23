@@ -30,7 +30,44 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 8] = [
+pub static RELEASES: [Release; 9] = [
+    Release {
+        version: "1.1.1",
+        notes: &[
+            Note {
+                lead: ("Rien ne se perd quand Windows s'éteint.", "Nothing is lost when Windows shuts down."),
+                text: (
+                    "Vos onglets et votre historique sont enregistrés avant l'arrêt, et un fichier abîmé est récupéré autant que possible.",
+                    "Your tabs and history are saved before it shuts down, and a damaged file is recovered as far as possible.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Une synchronisation plus sûre.", "Safer syncing."),
+                text: (
+                    "Un onglet épinglé ou un espace changé pendant un échange n'est plus effacé.",
+                    "A pinned tab or a space you change during a sync is no longer undone.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Vos mots de passe restent hors des recherches.", "Passwords stay out of searches."),
+                text: (
+                    "Une adresse de site tapée avec un nom et un mot de passe ne part plus au moteur de recherche.",
+                    "A site address typed with a name and password no longer goes to the search engine.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Plus léger au repos.", "Lighter at rest."),
+                text: (
+                    "Vela demande environ deux fois moins de processeur quand vous ne faites rien.",
+                    "Vela uses about half as much processor when you are not doing anything.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "1.1.0",
         notes: &[
