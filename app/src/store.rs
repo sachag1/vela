@@ -215,6 +215,8 @@ pub struct History {
     forgets_dirty: bool,
     /// Le fichier n'est pas encore lu : rien ne doit être écrit par-dessus.
     waiting: bool,
+    /// Le fichier n'a pas pu être lu (tenu par un autre programme).
+    unreadable: bool,
     /// L'historique de ce PC (pas un provisoire, ni celui d'un essai) : ce qui
     /// en sort quitte aussi l'index du texte des pages (`recall`).
     indexed: bool,
@@ -297,6 +299,7 @@ impl History {
             Err(error) => {
                 mark(&format!("ECHEC lecture {} : {error}", file.display()));
                 self.waiting = true;
+                self.unreadable = true;
                 return String::new();
             }
         };
@@ -312,6 +315,12 @@ impl History {
             let _ = fs::copy(file, file.with_extension("tsv.bad"));
         }
         text.replace('\0', "")
+    }
+
+    /// Vrai si un fichier n'a pas pu être lu : rien ne sera enregistré avant
+    /// le prochain démarrage.
+    pub fn unreadable(&self) -> bool {
+        self.unreadable
     }
 
     /// L'historique provisoire du démarrage, le temps de lire le fichier.

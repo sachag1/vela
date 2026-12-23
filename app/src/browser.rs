@@ -1200,6 +1200,14 @@ impl Browser {
 
     /// Dit au démarrage ce qui a été trouvé abîmé et repris.
     fn say_damage(&mut self) {
+        if self.history.unreadable() {
+            let text = t(
+                "Historique et favoris illisibles : rien n’y sera enregistré avant de rouvrir Vela",
+                "History and bookmarks could not be read: nothing will be saved there until Vela is reopened",
+            );
+            self.toast = Some((text.into(), Instant::now(), 8.0));
+            return;
+        }
         let found: Vec<Found> = ["session.json", "settings.json", "favorites.json"].into_iter().filter_map(safe::damage).collect();
         if found.is_empty() {
             return;
