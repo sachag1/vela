@@ -405,6 +405,8 @@ struct State {
     generation: Cell<u32>,
     /// Les derniers redémarrages, pour les espacer s'ils s'enchaînent.
     restarts: RefCell<Vec<Instant>>,
+    /// L'échec du démarrage a déjà été dit (une fois par panne).
+    told: Cell<bool>,
     /// Les pages demandées et pas encore créées.
     pending: RefCell<HashMap<TabId, Pending>>,
     next_serial: Cell<u32>,
@@ -492,6 +494,7 @@ fn run(
         arguments,
         generation: Cell::new(0),
         restarts: RefCell::new(Vec::new()),
+        told: Cell::new(false),
         pending: RefCell::new(HashMap::new()),
         next_serial: Cell::new(0),
         crashed: RefCell::new(HashSet::new()),
@@ -697,7 +700,7 @@ impl State {
     fn start_failed(&self, error: &windows::core::Error) {
         mark(&format!("ECHEC environnement WebView2 : {error}"));
         self.start_later();
-        if self.restarts.borrow().len() >= 4 {
+        if self.restarts.borrow().len() >= 4 && !self.told.replace(true) {
             self.emit(Event::NotStarting);
         }
     }
@@ -802,6 +805,7 @@ impl State {
                 };
                 mark("moteur : environnement prêt");
                 *state.environment.borrow_mut() = Some(environment);
+                state.told.set(false);
                 let waiting: Vec<TabId> = state.pending.borrow().keys().copied().collect();
                 for id in waiting {
                     state.clone().request(id);
