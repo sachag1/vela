@@ -542,7 +542,8 @@ fn run(
             } else if message.hwnd.0.is_null() && message.message == WM_EXTENSIONS {
                 state.clone().sync_extensions();
             } else if message.hwnd.0.is_null() && message.message == WM_SERVICE_DONE {
-                if let Some(service) = state.service.borrow_mut().take() {
+                let service = state.service.borrow_mut().take();
+                if let Some(service) = service {
                     let _ = service.Close();
                 }
             } else if message.hwnd.0.is_null() && message.message == WM_ENGINE_LOST {
@@ -560,7 +561,8 @@ fn run(
         }
         // La fenêtre est fermée : on ferme les pages et on lâche
         // l'environnement, pour que le moteur libère son dossier.
-        for (_, tab) in state.tabs.borrow_mut().drain() {
+        let tabs = state.tabs.take();
+        for (_, tab) in tabs {
             let _ = tab.controller.Close();
         }
         if let Some(service) = state.service.borrow_mut().take() {
@@ -901,7 +903,9 @@ impl State {
                 // (pas encore créée : elle sera jetée en arrivant)
                 self.pending.borrow_mut().remove(&id);
                 self.twitch_scripts.borrow_mut().remove(&id);
-                if let Some(tab) = self.tabs.borrow_mut().remove(&id) {
+                // (sorti de la liste avant `Close`, qui peut rappeler Vela)
+                let closed = self.tabs.borrow_mut().remove(&id);
+                if let Some(tab) = closed {
                     if self.download_tabs.borrow().values().any(|tab| *tab == id) {
                         unsafe {
                             let _ = tab.controller.SetIsVisible(false);
