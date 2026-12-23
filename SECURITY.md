@@ -46,6 +46,9 @@ Vela is an early, personal project. Please read this before relying on it.
 - **Ad blocker**: uBlock Origin Lite is downloaded only when you ask, over
   HTTPS from its official repository, and checked against the SHA-256 GitHub
   reports for it before it is unpacked.
+- **Twitch ads**: a switch in the settings (on by default) adds the open-source
+  [vaft](https://github.com/ryanbr/TwitchAdSolutions) script, embedded in
+  the executable, never downloaded. It stops at once on any other site.
 - **Extensions**: Vela loads any unpacked extension found in
   `%LOCALAPPDATA%\Vela\Extensions`. Only put extensions there that you trust.
   An extension installed from the Chrome Web Store is downloaded over HTTPS
