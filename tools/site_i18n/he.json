@@ -124,7 +124,6 @@
 "Sorting by subject needs a 72 MB language model, downloaded once, the first time, if you agree. You can delete it in Settings.": "מיון לפי נושא דורש מודל שפה של 72 MB, שיורד פעם אחת, בשימוש הראשון, אם תסכימו. אפשר למחוק אותו בהגדרות.",
 "The text of the pages you read is indexed on your computer by default. You can turn it off or exclude a site. The search is approximate too: the best match is not always first, and meaning is only guessed at when the model is there.": "הטקסט של הדפים שקראתם נשמר באינדקס במחשב שלכם כברירת מחדל. אפשר לכבות אותו או להחריג אתר. גם החיפוש אינו מדויק תמיד: ההתאמה הטובה ביותר אינה תמיד ראשונה, והמשמעות מנוחשת רק כשהמודל מותקן.",
 "The Arc import follows Arc's file format, but has only been tried on test files so far. Arc is left untouched.": "הייבוא מ-Arc פועל לפי מבנה הקבצים של Arc, אך נוסה עד כה רק על קובצי בדיקה. Arc עצמו נשאר ללא שינוי.",
-"Bookmark folders sync. Folders of ordinary tabs and tab names stay on the computer where you made them.": "תיקיות הסימניות מסתנכרנות. תיקיות של לשוניות רגילות ושמות של לשוניות נשארים במחשב שבו יצרתם אותם.",
 "No extension toolbar: an extension's window opens in a tab, and only recent (Manifest V3) extensions load.": "אין סרגל הרחבות: החלון של הרחבה נפתח בלשונית, ורק הרחבות חדשות (Manifest V3) נטענות.",
 "Saved passwords cannot be listed or imported, a limit of WebView2.": "אי אפשר להציג או לייבא סיסמאות שמורות, מגבלה של WebView2.",
 "The executable is not code-signed, so SmartScreen warns on first launch.": "קובץ ההפעלה אינו חתום, ולכן SmartScreen מזהיר בהפעלה הראשונה.",

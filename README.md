@@ -168,8 +168,9 @@ through, the blocker's own settings (Privacy › Advanced) let you add lists.
 
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-Releases are built on GitHub Actions from this repository and each signing is approved by hand: see
+Releases do not carry a Windows (Authenticode) signature yet. They are built on
+GitHub Actions from this repository, list the SHA-256 of their files, and
+updates are installed only if they carry Vela's own signature: see
 [CODE_SIGNING.md](CODE_SIGNING.md).
 
 ## Shortcuts
@@ -227,8 +228,6 @@ also need CMake and Ninja, and download CEF (about 600 MB).
   [PRIVACY.md](PRIVACY.md)).
 - No extension toolbar: extensions are managed from Settings › Extensions, and
   their window opens in a tab ("Open"). Manifest V2 extensions do not load.
-- Bookmark folders sync; folders of ordinary tabs and the names you give tabs
-  stay on the computer where you made them.
 - The Arc import was written from the documented format and tested on files made
   to match it, not yet on many real Arc installations: please report what does
   not come across.
