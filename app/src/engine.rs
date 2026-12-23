@@ -910,9 +910,7 @@ impl State {
                 if let Some(pending) = self.pending.borrow_mut().get_mut(&id) {
                     pending.url = url;
                 } else {
-                    self.with(id, |tab| unsafe {
-                        let _ = tab.webview.Navigate(&HSTRING::from(url.as_str()));
-                    });
+                    self.with(id, |tab| self.navigate(id, &tab.webview, &url));
                 }
             }
             Cmd::Back { id } => self.with(id, |tab| unsafe {
@@ -1287,6 +1285,15 @@ impl State {
                     let _ = find.Start(&options, &handler);
                 }
             }
+        }
+    }
+
+    /// Envoie la page à cette adresse. Refusée (mal écrite), la page cesse au
+    /// moins de faire semblant de charger.
+    fn navigate(&self, id: TabId, webview: &ICoreWebView2, url: &str) {
+        if let Err(error) = unsafe { webview.Navigate(&HSTRING::from(url)) } {
+            mark(&format!("page {id} : adresse refusée ({error})"));
+            self.emit(Event::Loading { id, loading: false });
         }
     }
 
@@ -1746,7 +1753,8 @@ impl State {
             state.clone().listen(id, &controller, &webview)?;
             let url = state.pending.borrow().get(&id).map(|pending| pending.url.clone()).unwrap_or_default();
             state.tweaks.furnish(id, &webview, &url);
-            webview.Navigate(&HSTRING::from(url.as_str()))?;
+            // (une adresse que le moteur refuse n'est pas une page à refaire)
+            state.navigate(id, &webview, &url);
         }
         state.pending.borrow_mut().remove(&id);
         mark(&format!("moteur : page {id} créée"));

@@ -843,6 +843,10 @@ pub fn as_address(typed: &str) -> Option<String> {
     if name == "localhost" || name == "127.0.0.1" || host.starts_with("[::1]") {
         return Some(format!("http://{typed}"));
     }
+    // (« fichier.rs:abc » n'est pas une adresse : ce qui suit doit être un port)
+    if host.split_once(':').is_some_and(|(_, port)| !port.is_empty() && port.parse::<u16>().is_err()) {
+        return None;
+    }
     let last = name.rsplit('.').next().unwrap_or("");
     (name.contains('.') && !last.is_empty() && !name.starts_with('.'))
         .then(|| format!("https://{typed}"))
@@ -1002,6 +1006,10 @@ mod address_tests {
         // Un port, puis une adresse en paramètre : un hôte, pas un genre d'adresse.
         assert_eq!(as_address("example.com:8080/?u=http://a.example").as_deref(), Some("https://example.com:8080/?u=http://a.example"));
         assert_eq!(as_address("deux mots"), None);
+        // Ce qui suit les deux-points doit être un port.
+        assert_eq!(as_address("foo.bar:baz"), None);
+        assert_eq!(as_address("example.com:99999"), None);
+        assert_eq!(as_address("example.com:/a").as_deref(), Some("https://example.com:/a"));
     }
 
     #[test]
