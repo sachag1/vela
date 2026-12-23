@@ -3,14 +3,16 @@
 //! (`VELA_DATA_DIR` pour un autre dossier, par exemple pendant les essais).
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
+    fmt::Write as _,
     fs,
-    io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+use vela_shell::trace::mark;
 
 use crate::safe;
 
@@ -226,7 +228,9 @@ impl History {
     pub fn load() -> Self {
         let mut history = History { indexed: true, ..History::default() };
         let dir = data_dir();
-        if let Ok(text) = fs::read_to_string(dir.join("history.tsv")) {
+        safe::flush();
+        {
+            let text = history.text(&dir.join("history.tsv"));
             for line in text.lines() {
                 let mut fields = line.splitn(4, '\t');
                 let (Some(last), Some(visits), Some(url)) =
@@ -244,7 +248,8 @@ impl History {
                 ));
             }
         }
-        if let Ok(text) = fs::read_to_string(dir.join("bookmarks.tsv")) {
+        {
+            let text = history.text(&dir.join("bookmarks.tsv"));
             for line in text.lines() {
                 let mut fields = line.splitn(2, '\t');
                 let Some(url) = fields.next() else { continue };
@@ -280,6 +285,33 @@ impl History {
         }
         history.dirty = false;
         history
+    }
+
+    /// Le texte d'un de ces fichiers. Abîmé (une coupure de courant y laisse
+    /// des zéros), ses lignes saines sont reprises et l'original est gardé à
+    /// côté. Tenu par un autre programme, il n'est pas écrasé : rien ne
+    /// s'écrira avant le prochain démarrage.
+    fn text(&mut self, file: &Path) -> String {
+        let bytes = match safe::contents(file) {
+            Ok(bytes) => bytes.unwrap_or_default(),
+            Err(error) => {
+                mark(&format!("ECHEC lecture {} : {error}", file.display()));
+                self.waiting = true;
+                return String::new();
+            }
+        };
+        let (text, damaged) = match String::from_utf8(bytes) {
+            Ok(text) => {
+                let damaged = text.contains('\0');
+                (text, damaged)
+            }
+            Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
+        };
+        if damaged {
+            mark(&format!("{} abîmé : lignes saines reprises", file.display()));
+            let _ = fs::copy(file, file.with_extension("tsv.bad"));
+        }
+        text.replace('\0', "")
     }
 
     /// L'historique provisoire du démarrage, le temps de lire le fichier.
@@ -495,8 +527,12 @@ impl History {
         // (l'effacement du compte couvre aussi ce qui attendait d'être oublié)
         self.forgets.clear();
         self.forgets_dirty = false;
-        let _ = fs::remove_file(data_dir().join("history-forget.txt"));
-        let _ = fs::remove_file(data_dir().join("history.tsv"));
+        // (par le fil d'écriture : une écriture encore en route ne ramène rien)
+        for name in ["history-forget.txt", "history-pending.txt", "history.tsv", "history.tsv.bad"] {
+            safe::remove(data_dir().join(name));
+        }
+        safe::flush();
+        self.pending_saved = 0;
         self.dirty = false;
         self.generation += 1;
         if self.indexed {
@@ -569,6 +605,7 @@ impl History {
         self.forgets_dirty = true;
         self.touch();
         self.save_if_dirty();
+        safe::flush();
     }
 
     pub fn has_forgets(&self) -> bool {
@@ -688,81 +725,64 @@ impl History {
             .map(|(_, host)| host)
     }
 
+    /// Confie au fil d'écriture ce qui a changé. L'interface ne l'attend pas.
     pub fn save_if_dirty(&mut self) {
         if self.waiting {
             return;
         }
+        let dir = data_dir();
+        let put = |name: &str, text: String| {
+            if text.is_empty() {
+                safe::remove(dir.join(name));
+            } else {
+                safe::keep_text(dir.join(name), text);
+            }
+        };
         if self.pending.len() != self.pending_saved {
             // Ce qui reste à envoyer survit à la fermeture : renvoyé au prochain démarrage.
             self.pending_saved = self.pending.len();
-            let dir = data_dir();
-            if self.pending.is_empty() {
-                let _ = fs::remove_file(dir.join("history-pending.txt"));
-            } else {
-                let _ = fs::create_dir_all(&dir);
-                let text: String = self.pending.iter().filter(|url| !url.contains(['\n', '\r'])).map(|url| format!("{url}\n")).collect();
-                let temporary = dir.join("history-pending.txt.tmp");
-                if fs::write(&temporary, text).is_ok() {
-                    let _ = fs::rename(&temporary, dir.join("history-pending.txt"));
-                }
-            }
+            put("history-pending.txt", self.pending.iter().filter(|url| !url.contains(['\n', '\r'])).map(|url| format!("{url}\n")).collect());
         }
         if self.forgets_dirty {
             self.forgets_dirty = false;
-            let dir = data_dir();
-            if self.forgets.is_empty() {
-                let _ = fs::remove_file(dir.join("history-forget.txt"));
-            } else {
-                let _ = fs::create_dir_all(&dir);
-                let text: String = self
-                    .forgets
+            put(
+                "history-forget.txt",
+                self.forgets
                     .iter()
                     .filter(|(_, url)| !url.contains(['\n', '\r', '\t']))
                     .map(|(at, url)| format!("{at}\t{url}\n"))
-                    .collect();
-                let temporary = dir.join("history-forget.txt.tmp");
-                if fs::write(&temporary, text).is_ok() {
-                    let _ = fs::rename(&temporary, dir.join("history-forget.txt"));
-                }
-            }
+                    .collect(),
+            );
         }
         if !self.dirty {
             return;
         }
         self.dirty = false;
-        let dir = data_dir();
-        let _ = fs::create_dir_all(&dir);
-        let temporary = dir.join("history.tsv.tmp");
-        let Ok(mut file) = fs::File::create(&temporary) else {
-            return;
-        };
-        for visit in self.visits.iter().filter(|visit| visit.last > 0) {
-            let _ = writeln!(
-                file,
-                "{}\t{}\t{}\t{}",
-                visit.last,
-                visit.visits,
-                visit.url,
-                visit.title.replace(['\t', '\n', '\r'], " ")
-            );
-        }
-        drop(file);
-        let _ = fs::rename(&temporary, dir.join("history.tsv"));
+        safe::keep_text(dir.join("history.tsv"), self.history_text());
         // Les favoris, relus au démarrage (ceux reçus d'un autre ordinateur
         // n'ont pas de visite à garder).
-        let marks: Vec<&Visit> = self.visits.iter().filter(|visit| visit.bookmark).collect();
-        if marks.is_empty() {
-            let _ = fs::remove_file(dir.join("bookmarks.tsv"));
-        } else {
-            let text: String = marks.iter().map(|visit| format!("{}\t{}\n", visit.url, visit.title.replace(['\t', '\n', '\r'], " "))).collect();
-            // (écrit à côté, puis renommé : un arrêt en plein milieu ne laisse
-            // jamais un fichier tronqué)
-            let temporary = dir.join("bookmarks.tsv.tmp");
-            if fs::write(&temporary, text).is_ok() {
-                let _ = fs::rename(&temporary, dir.join("bookmarks.tsv"));
-            }
-        }
+        put(
+            "bookmarks.tsv",
+            self.visits
+                .iter()
+                .filter(|visit| visit.bookmark)
+                .map(|visit| format!("{}\t{}\n", visit.url, one_line(&visit.title)))
+                .collect(),
+        );
     }
+
+    fn history_text(&self) -> String {
+        let mut text = String::with_capacity(self.visits.len() * 140);
+        for visit in self.visits.iter().filter(|visit| visit.last > 0) {
+            let _ = writeln!(text, "{}\t{}\t{}\t{}", visit.last, visit.visits, visit.url, one_line(&visit.title));
+        }
+        text
+    }
+}
+
+/// Un titre sur une seule ligne et dans une seule colonne.
+fn one_line(title: &str) -> Cow<'_, str> {
+    if title.contains(['\t', '\n', '\r']) { title.replace(['\t', '\n', '\r'], " ").into() } else { title.into() }
 }
 
 /// L'hôte d'une adresse : « https://www.exemple.fr/a » -> « www.exemple.fr ».
@@ -1057,6 +1077,7 @@ mod history_sync_tests {
         let mut old = History::default();
         old.record("https://old.example/", "Old", true);
         old.save_if_dirty();
+        safe::flush();
         let mut early = History::waiting();
         early.record("https://new.example/", "New", true);
         early.set_bookmark("https://new.example/", "New", true);
@@ -1065,9 +1086,96 @@ mod history_sync_tests {
         let mut loaded = History::load();
         loaded.absorb(early);
         loaded.save_if_dirty();
+        safe::flush();
         let written = fs::read_to_string(dir.join("history.tsv")).unwrap();
         assert!(written.contains("old.example") && written.contains("new.example"));
         assert!(loaded.is_bookmark("https://new.example/") && !loaded.is_bookmark("https://old.example/"));
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_history_keeps_its_healthy_lines() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch_dir("damaged");
+        let mut history = History::default();
+        history.record("https://a.example/", "Été\tà la mer", true);
+        history.record("https://b.example/", "B", true);
+        history.save_if_dirty();
+        safe::flush();
+        // Une coupure de courant : la fin n'est pas du texte.
+        let file = dir.join("history.tsv");
+        let mut bytes = fs::read(&file).unwrap();
+        bytes.extend([0xff, 0, 0, 0, 0]);
+        fs::write(&file, &bytes).unwrap();
+        let again = History::load();
+        assert_eq!(again.timeline("").len(), 2);
+        assert!(!again.search("été", 5).is_empty());
+        assert_eq!(fs::read(dir.join("history.tsv.bad")).unwrap(), bytes, "the original is set aside");
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_disk_never_shortens_the_history() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch_dir("full");
+        let mut history = History::default();
+        history.record("https://a.example/", "A", true);
+        history.save_if_dirty();
+        safe::flush();
+        // (l'écriture est refusée, comme sur un disque plein)
+        fs::create_dir(dir.join("history.tsv.tmp")).unwrap();
+        history.record("https://b.example/", "B", true);
+        history.save_if_dirty();
+        assert_eq!(History::load().timeline("").len(), 1, "what was there is still there");
+        fs::remove_dir(dir.join("history.tsv.tmp")).unwrap();
+        // Rien de neuf entre-temps, et pourtant la page finit par y être.
+        safe::retry();
+        assert_eq!(History::load().timeline("").len(), 2);
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cleared_history_leaves_no_file() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch_dir("cleared");
+        let mut history = History::default();
+        history.record("https://a.example/", "A", true);
+        history.save_if_dirty();
+        history.clear();
+        for name in ["history.tsv", "history-pending.txt", "history-forget.txt"] {
+            assert!(!dir.join(name).exists(), "{name}");
+        }
+        unsafe { std::env::remove_var("VELA_DATA_DIR") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `cargo test --release -p vela saving_a_big_history -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measure"]
+    fn saving_a_big_history() {
+        let _disk = DISK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch_dir("big");
+        for size in [6_000, 50_000] {
+            let mut history = History::default();
+            for index in 0..size {
+                history.record(&format!("https://site{index}.example/une/page/assez/longue?id={index}"), "Un titre de page de longueur ordinaire", true);
+            }
+            let mut times: Vec<u128> = (0..3)
+                .map(|_| {
+                    history.touch();
+                    let start = std::time::Instant::now();
+                    history.save_if_dirty();
+                    let spent = start.elapsed().as_micros();
+                    safe::flush();
+                    spent
+                })
+                .collect();
+            times.sort();
+            println!("{size} pages: {} µs on the interface thread", times[1]);
+        }
         unsafe { std::env::remove_var("VELA_DATA_DIR") };
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,14 +1,14 @@
 //! Les fichiers qu'on ne peut pas se permettre de perdre : la session, les
-//! réglages, le rangement des favoris.
+//! réglages, les favoris, l'historique.
 //!
-//! Chacun garde à côté de lui sa version précédente (`.bak`). Un fichier
+//! Un fichier JSON garde à côté de lui sa version précédente (`.bak`). Un fichier
 //! abîmé (coupure de courant, disque plein) est mis de côté (`.bad`) et sa
 //! copie reprise, au lieu de repartir de zéro et d'écraser ce qui restait.
 //! L'écriture va jusqu'au disque, sur un fil à part : l'interface ne
-//! l'attend jamais.
+//! l'attend jamais. Ce qui n'a pas pu être écrit (disque plein) est gardé et
+//! retenté (`retry`).
 
 use std::{
-    collections::HashMap,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -51,7 +51,7 @@ fn beside(file: &Path, suffix: &str) -> PathBuf {
 
 /// Le contenu, s'il y en a un. Un antivirus peut tenir le fichier un instant :
 /// on insiste avant de le croire illisible.
-fn contents(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
+pub fn contents(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
     let mut tries = 0;
     loop {
         match fs::read(file) {
@@ -118,10 +118,10 @@ pub fn write(file: &Path, bytes: &[u8]) -> bool {
 }
 
 /// Écrit en gardant la version précédente à côté.
-fn replace(file: &Path, bytes: &[u8]) {
+fn replace(file: &Path, bytes: &[u8]) -> bool {
     if let Ok(before) = fs::read(file) {
         if before == bytes {
-            return;
+            return true;
         }
         // Une version abîmée depuis ne remplace pas la bonne copie.
         if serde_json::from_slice::<serde::de::IgnoredAny>(&before).is_ok() {
@@ -132,39 +132,87 @@ fn replace(file: &Path, bytes: &[u8]) {
             }
         }
     }
-    write(file, bytes);
+    write(file, bytes)
 }
 
+/// Ce qu'il faut faire d'un fichier.
+enum Job {
+    /// Du JSON : la version précédente est gardée à côté.
+    Json(Vec<u8>),
+    /// Un texte simple, sans copie (une page oubliée ne doit pas y survivre).
+    Text(Vec<u8>),
+    Remove,
+}
+
+impl Job {
+    fn run(&self, file: &Path) -> bool {
+        match self {
+            Job::Json(bytes) => replace(file, bytes),
+            Job::Text(bytes) => write(file, bytes),
+            Job::Remove => match fs::remove_file(file) {
+                Err(error) => error.kind() == ErrorKind::NotFound,
+                Ok(()) => true,
+            },
+        }
+    }
+}
+
+/// Faits dans l'ordre des demandes : la liste des favoris et leur rangement
+/// comptent dessus (voir `favorites`).
 #[derive(Default)]
 struct Queue {
-    waiting: HashMap<PathBuf, Vec<u8>>,
+    waiting: Vec<(PathBuf, Job)>,
+    /// Ce qui n'a pas pu être écrit.
+    failed: Vec<(PathBuf, Job)>,
     writing: bool,
 }
 
-static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { waiting: Vec::new(), failed: Vec::new(), writing: false });
 static MOVED: Condvar = Condvar::new();
 
 /// Confie un fichier JSON au fil d'écriture. Deux demandes rapprochées pour le
 /// même fichier n'en font qu'une.
 pub fn keep(file: PathBuf, bytes: Vec<u8>) {
+    ask(file, Job::Json(bytes));
+}
+
+/// Confie un fichier texte au fil d'écriture.
+pub fn keep_text(file: PathBuf, text: String) {
+    ask(file, Job::Text(text.into_bytes()));
+}
+
+/// Fait supprimer ce fichier, après ce qui était déjà demandé pour lui.
+pub fn remove(file: PathBuf) {
+    ask(file, Job::Remove);
+}
+
+fn ask(file: PathBuf, job: Job) {
     static WRITER: OnceLock<()> = OnceLock::new();
-    locked(&QUEUE).get_or_insert_default().waiting.insert(file, bytes);
+    {
+        let mut queue = locked(&QUEUE);
+        queue.waiting.retain(|(known, _)| *known != file);
+        queue.failed.retain(|(known, _)| *known != file);
+        queue.waiting.push((file, job));
+    }
     WRITER.get_or_init(|| {
         std::thread::spawn(|| {
             let mut queue = locked(&QUEUE);
             loop {
-                let state = queue.get_or_insert_default();
-                let next = state.waiting.keys().next().cloned();
-                let Some(file) = next else {
+                if queue.waiting.is_empty() {
                     queue = MOVED.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
                     continue;
-                };
-                let bytes = state.waiting.remove(&file).unwrap_or_default();
-                state.writing = true;
+                }
+                let (file, job) = queue.waiting.remove(0);
+                queue.writing = true;
                 drop(queue);
-                replace(&file, &bytes);
+                let done = job.run(&file);
                 queue = locked(&QUEUE);
-                queue.get_or_insert_default().writing = false;
+                queue.writing = false;
+                // (une demande plus récente pour ce fichier l'emporte)
+                if !done && !queue.waiting.iter().any(|(known, _)| *known == file) {
+                    mark(&format!("ECHEC écriture : {}", file.display()));
+                    queue.failed.push((file, job));
+                }
                 MOVED.notify_all();
             }
         });
@@ -172,10 +220,26 @@ pub fn keep(file: PathBuf, bytes: Vec<u8>) {
     MOVED.notify_all();
 }
 
-/// Attend que tout ce qui a été confié soit sur le disque (avant de fermer).
+/// Retente ce qui n'a pas pu être écrit.
+pub fn retry() {
+    let mut queue = locked(&QUEUE);
+    if !queue.failed.is_empty() {
+        let again = std::mem::take(&mut queue.failed);
+        queue.waiting.extend(again);
+        MOVED.notify_all();
+    }
+}
+
+/// Quelque chose attend encore d'être écrit, après un échec.
+pub fn failing() -> bool {
+    !locked(&QUEUE).failed.is_empty()
+}
+
+/// Attend que tout ce qui a été confié soit sur le disque (avant de fermer),
+/// ou ait échoué.
 pub fn flush() {
     let mut queue = locked(&QUEUE);
-    while queue.as_ref().is_some_and(|queue| queue.writing || !queue.waiting.is_empty()) {
+    while queue.writing || !queue.waiting.is_empty() {
         queue = MOVED.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 }
@@ -266,5 +330,38 @@ mod tests {
         store(&folder.file(), &json!({"tabs": 3}));
         assert_eq!(fs::read(beside(&folder.file(), ".bak")).unwrap(), br#"{"tabs":1}"#);
         assert_eq!(read(&folder.file()), (Some(json!({"tabs": 3})), Found::Healthy));
+    }
+
+    #[test]
+    fn what_could_not_be_written_is_kept_and_tried_again() {
+        let folder = Folder::new("refused");
+        let file = folder.0.join("list.tsv");
+        fs::write(&file, "before").unwrap();
+        // (un dossier à la place du fichier provisoire : l'écriture est
+        // refusée, comme sur un disque plein)
+        let obstacle = beside(&file, ".tmp");
+        fs::create_dir(&obstacle).unwrap();
+        keep_text(file.clone(), "after".into());
+        flush();
+        let refused = |file: &Path| locked(&QUEUE).failed.iter().any(|(known, _)| known == file);
+        assert!(refused(&file) && failing());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "before", "the file in place is untouched");
+        fs::remove_dir(&obstacle).unwrap();
+        retry();
+        flush();
+        assert!(!refused(&file));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "after");
+    }
+
+    #[test]
+    fn a_removal_wins_over_what_was_waiting() {
+        let folder = Folder::new("removed");
+        let file = folder.0.join("list.tsv");
+        for _ in 0..20 {
+            keep_text(file.clone(), "page".into());
+            remove(file.clone());
+        }
+        flush();
+        assert!(!file.exists());
     }
 }

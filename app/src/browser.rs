@@ -441,6 +441,8 @@ pub struct Browser {
     history: History,
     /// Fenêtre de navigation privée : rien n'est écrit sur le disque.
     private: bool,
+    /// Le disque refusait une écriture au dernier regard.
+    write_failed: bool,
 
     spaces: Vec<SavedSpace>,
     current_space: usize,
@@ -694,8 +696,8 @@ impl Browser {
 
         // L'historique et les icônes : lus hors du fil de l'interface, la
         // fenêtre n'attend pas après eux.
-        // (jamais en navigation privée : ni lu, ni montré)
-        let loading = cx.background_spawn(async move { if private { History::default() } else { History::load() } });
+        // (jamais en navigation privée : ni lu, ni montré, ni écrit)
+        let loading = cx.background_spawn(async move { if private { History::waiting() } else { History::load() } });
         cx.spawn(async move |this, cx| {
             let history = loading.await;
             let _ = this.update(cx, |this, cx| {
@@ -823,6 +825,7 @@ impl Browser {
             history: History::waiting(),
             recall: recall_view::RecallUi::new(cx),
             private,
+            write_failed: false,
             spaces: session.spaces,
             current_space: session.current_space,
             tabs,
@@ -1143,11 +1146,25 @@ impl Browser {
             crate::recall::flush();
             past::flush();
         }
+        safe::retry();
         safe::flush();
     }
 
     fn say(&mut self, text: impl Into<SharedString>) {
         self.toast = Some((text.into(), Instant::now(), 0.0));
+    }
+
+    /// Dit, une fois par panne, que le disque refuse ce qu'on y écrit.
+    fn say_failing(&mut self) {
+        let failing = safe::failing();
+        if failing && !self.write_failed {
+            let text = t(
+                "Vela n’arrive plus à enregistrer : le disque est peut-être plein",
+                "Vela can no longer save: the disk may be full",
+            );
+            self.toast = Some((text.into(), Instant::now(), 5.0));
+        }
+        self.write_failed = failing;
     }
 
     /// Dit au démarrage ce qui a été trouvé abîmé et repris.
