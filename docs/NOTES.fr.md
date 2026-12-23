@@ -59,14 +59,14 @@ app/                   l'application
   src/command_bar.rs   les lignes proposées pour ce qui est tapé
   src/keys.rs          commandes et raccourcis
   src/store.rs         session, historique, adresses, calculatrice
+  src/import.rs        import depuis un autre navigateur
   src/text_input.rs    champ de texte (exemple de gpui, Apache-2.0)
 crates/vela-shell/     ce qui ne dépend pas du moteur
   src/glass.rs         le verre liquide (calcul de liquid-glass-js, porté en Rust)
   src/frame.rs         la fenêtre native dans laquelle le moteur dessine
   src/trace.rs         repères de temps depuis la création du processus
   vela.exe.manifest    manifeste Windows
-  src/import.rs        import depuis un autre navigateur
-site/                  le site (voir site/README.md)
+site/                  le site
 backend/               le côté serveur de la synchronisation
 vendor/gpui/           gpui 0.2.2, modifié pour Vela
 tools/                 traductions, polices et essai local du site

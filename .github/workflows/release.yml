@@ -106,8 +106,9 @@ jobs:
     needs: build
     if: inputs.tag != ''
     runs-on: windows-latest
-    # (SignPath peut attendre une validation jusqu'à une journée)
-    timeout-minutes: 1500
+    # (GitHub coupe un travail à 6 h : la validation SignPath doit arriver avant ;
+    # passé ce délai rien n'est publié, et on relance)
+    timeout-minutes: 350
     environment: release
     permissions:
       contents: write
@@ -142,7 +143,7 @@ jobs:
           signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
           github-artifact-id: ${{ needs.build.outputs.artifact }}
           wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 86400
+          wait-for-completion-timeout-in-seconds: 18000
           output-artifact-directory: signed
 
       - name: Package
