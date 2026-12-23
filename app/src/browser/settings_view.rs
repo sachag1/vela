@@ -206,6 +206,12 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let found = checking.await;
             let _ = this.update(cx, |this, cx| {
+                // (posée pendant la recherche : il n'y a plus qu'à rouvrir)
+                if update::installed() {
+                    this.say(update_waits_restart());
+                    cx.notify();
+                    return;
+                }
                 match &found {
                     Ok(Some(release)) => this.say(format!("{} {}", t("Nouvelle version :", "New version:"), release.version)),
                     Ok(None) => this.say(t("Vela est à jour", "Vela is up to date")),
