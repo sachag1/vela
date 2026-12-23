@@ -632,7 +632,6 @@ impl History {
         self.touch();
         self.save_if_dirty();
         drop_damaged_copy();
-        safe::flush();
     }
 
     pub fn has_forgets(&self) -> bool {
@@ -1230,6 +1229,7 @@ mod history_sync_tests {
         // Une page retirée ne doit pas y rester.
         let mut again = again;
         again.forget(&["https://b.example/".to_string()]);
+        safe::flush();
         assert!(!dir.join("history.tsv.bad").exists(), "a removed page stays in no file");
         assert!(!fs::read_to_string(&file).unwrap().contains("b.example"));
         unsafe { std::env::remove_var("VELA_DATA_DIR") };
