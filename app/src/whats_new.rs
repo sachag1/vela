@@ -30,7 +30,36 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 10] = [
+pub static RELEASES: [Release; 11] = [
+    Release {
+        version: "1.1.3",
+        notes: &[
+            Note {
+                lead: ("La connexion au compte tient mieux.", "Your account stays signed in."),
+                text: (
+                    "Un fichier occupé un instant par un autre programme ne vous déconnecte plus du compte Vela.",
+                    "A file held for a moment by another program no longer signs you out of your Vela account.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Vos pages arrivent sur l'autre ordinateur.", "Your pages reach your other computer."),
+                text: (
+                    "Changer de page juste après avoir ouvert un onglet synchronisé est maintenant bien envoyé.",
+                    "Going to another page right after opening a synced tab is now sent as it should be.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Un envoi refusé est refait.", "A refused update is sent again."),
+                text: (
+                    "Quand deux ordinateurs changent leurs onglets en même temps, aucune page ouverte ne se perd en route.",
+                    "When two computers change their tabs at the same time, no page you opened gets lost on the way.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "1.1.2",
         notes: &[
