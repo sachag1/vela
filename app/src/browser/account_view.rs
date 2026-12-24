@@ -358,10 +358,9 @@ impl Browser {
                     }
                     Err(error) => {
                         this.account.not_before = this.ticks + RETRY_AFTER;
-                        let lower = error.to_lowercase();
                         // La session a été fermée ou le compte supprimé ailleurs.
-                        if ["refresh token", "refresh_token", "user from sub claim", "foreign key"].iter().any(|sign| lower.contains(sign)) {
-                            Account::forget();
+                        if account::session_over(&error) || error.to_lowercase().contains("foreign key") {
+                            Account::forget("session fermée par le service");
                             this.account.account = None;
                             this.say(t("Session expirée : reconnectez-vous", "Session expired: please sign in again"));
                         } else {
@@ -564,7 +563,7 @@ impl Browser {
         self.leave_account();
         // Oublié tout de suite ici ; la session est fermée sur le service
         // en tâche de fond.
-        Account::forget();
+        Account::forget("déconnexion demandée");
         self.docs_forget();
         let device = (!self.private).then(|| self.device_id());
         cx.background_spawn(async move { account.sign_out(device.as_deref()) }).detach();

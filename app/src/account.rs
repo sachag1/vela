@@ -11,7 +11,13 @@
 //! Tout ce qui parle au réseau ici est bloquant : à appeler hors du fil de
 //! l'interface.
 
-use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,6 +32,8 @@ use windows::{
         },
     },
 };
+
+use vela_shell::trace::mark;
 
 use crate::{safe, store};
 
@@ -56,6 +64,33 @@ pub fn public_key() -> &'static str {
 /// renouvellement ne sert qu'une fois.
 static RENEWING: Mutex<()> = Mutex::new(());
 
+/// Un jeton d'accès est renouvelé quand il lui reste moins que cela, en secondes.
+pub const RENEW_BEFORE: u64 = 90;
+
+/// Les jetons renouvelés qui n'ont pas encore pu être écrits (fichier tenu par
+/// un antivirus, disque plein) : l'ancien ne vaut déjà plus rien, les perdre
+/// fermerait la session.
+static UNWRITTEN: Mutex<Option<Tokens>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct Tokens {
+    user: String,
+    access: String,
+    refresh: String,
+    expires: u64,
+}
+
+fn unwritten() -> MutexGuard<'static, Option<Tokens>> {
+    UNWRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Le service dit-il que la session n'existe plus ? Un fichier illisible ou un
+/// service injoignable n'en sont pas la preuve.
+pub fn session_over(error: &str) -> bool {
+    let error = error.to_lowercase();
+    ["refresh token", "refresh_token", "user from sub claim"].iter().any(|sign| error.contains(sign))
+}
+
 /// De quoi parler au service au nom du compte connecté : son identifiant et
 /// un jeton d'accès valable encore au moins une minute.
 pub struct Session {
@@ -68,7 +103,7 @@ pub struct Session {
 /// La session du compte gardé sur cet ordinateur, jeton renouvelé au besoin.
 /// Bloquant. `Ok(None)` : personne n'est connecté.
 pub fn session() -> Result<Option<Session>, String> {
-    let Some(mut account) = Account::load() else { return Ok(None) };
+    let Some(mut account) = Account::read()? else { return Ok(None) };
     account.fresh()?;
     Ok(Some(Session { user: account.user, access: account.access, expires: account.expires }))
 }
@@ -77,7 +112,7 @@ pub fn session() -> Result<Option<Session>, String> {
 /// bon : on le renouvelle sans attendre sa fin. Une erreur de renouvellement
 /// dit que la session elle-même n'existe plus.
 pub fn renew() -> Result<(), String> {
-    let Some(mut account) = Account::load() else { return Ok(()) };
+    let Some(mut account) = Account::read()? else { return Ok(()) };
     account.expires = 0;
     account.fresh()
 }
@@ -313,35 +348,78 @@ impl Account {
 
     /// Le compte gardé sur cet ordinateur, s'il y en a un.
     pub fn load() -> Option<Self> {
-        let sealed = fs::read(file()).ok()?;
-        serde_json::from_slice(&protect(&sealed, false)?).ok()
+        Self::read().ok().flatten()
     }
 
-    pub fn save(&self) {
-        let Ok(json) = serde_json::to_vec(self) else { return };
-        if let Some(sealed) = protect(&json, true) {
-            // (sans copie : un ancien jeton ne vaut plus rien)
-            safe::write(&file(), &sealed);
+    /// Le compte gardé sur cet ordinateur. `Ok(None)` : il n'y en a pas. Une
+    /// erreur : il y en a un, mais il ne se lit pas pour l'instant ; ce n'est
+    /// pas une déconnexion.
+    fn read() -> Result<Option<Self>, String> {
+        let unreadable = || "compte illisible pour l'instant".to_string();
+        let Some(sealed) = safe::contents(&file()).map_err(|_| unreadable())? else { return Ok(None) };
+        let mut account: Self =
+            protect(&sealed, false).and_then(|json| serde_json::from_slice(&json).ok()).ok_or_else(unreadable)?;
+        account.adopt(unwritten().as_ref());
+        Ok(Some(account))
+    }
+
+    /// Prend ces jetons s'ils sont de ce compte et plus récents que les siens.
+    fn adopt(&mut self, tokens: Option<&Tokens>) {
+        if let Some(tokens) = tokens.filter(|tokens| tokens.user == self.user && tokens.expires >= self.expires) {
+            self.access = tokens.access.clone();
+            self.refresh = tokens.refresh.clone();
+            self.expires = tokens.expires;
         }
     }
 
-    pub fn forget() {
-        let _ = fs::remove_file(file());
+    pub fn save(&self) {
+        let written = serde_json::to_vec(self)
+            .ok()
+            .and_then(|json| protect(&json, true))
+            // (sans copie : un ancien jeton ne vaut plus rien)
+            .is_some_and(|sealed| safe::write(&file(), &sealed));
+        // (gardés en mémoire sinon : la prochaine écriture les reprendra)
+        *unwritten() = (!written).then(|| Tokens {
+            user: self.user.clone(),
+            access: self.access.clone(),
+            refresh: self.refresh.clone(),
+            expires: self.expires,
+        });
+        if !written {
+            mark("compte : pas encore écrit sur le disque, gardé en mémoire");
+        }
+    }
+
+    /// Oublie le compte sur cet ordinateur. `why` va au journal : sans lui, rien
+    /// ne dirait pourquoi la synchronisation s'est arrêtée.
+    pub fn forget(why: &str) {
+        *unwritten() = None;
+        // (un antivirus peut tenir le fichier un instant)
+        for _ in 0..6 {
+            match fs::remove_file(file()) {
+                Ok(()) => return mark(&format!("compte oublié sur cet ordinateur : {why}")),
+                Err(error) if error.kind() == ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(Duration::from_millis(40)),
+            }
+        }
+        mark(&format!("compte pas encore effacé de cet ordinateur, son fichier est tenu ({why})"));
     }
 
     /// Renouvelle le jeton d'accès s'il arrive à sa fin.
     fn fresh(&mut self) -> Result<(), String> {
-        if self.expires > store::now() + 90 {
+        if self.expires > store::now() + RENEW_BEFORE {
             return Ok(());
         }
         let _one_at_a_time = RENEWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // Un autre fil vient peut-être de le renouveler : on reprend le sien
         // plutôt que de rejouer un jeton de renouvellement déjà servi.
-        if let Some(saved) = Self::load().filter(|saved| saved.user == self.user && saved.refresh != self.refresh) {
-            self.access = saved.access;
-            self.refresh = saved.refresh;
+        // (illisible pour l'instant : on n'use pas un jeton qui ne sert qu'une fois)
+        let kept = Self::read()?.filter(|saved| saved.user == self.user);
+        if let Some(saved) = kept.as_ref().filter(|saved| saved.refresh != self.refresh) {
+            self.access = saved.access.clone();
+            self.refresh = saved.refresh.clone();
             self.expires = saved.expires;
-            if self.expires > store::now() + 90 {
+            if self.expires > store::now() + RENEW_BEFORE {
                 return Ok(());
             }
         }
@@ -355,8 +433,10 @@ impl Account {
         // tout de suite. (Seulement les jetons : `synced` et `base` du fichier
         // appartiennent à la synchronisation du compte.)
         // Si le compte a été oublié entre-temps (déconnexion), on ne le
-        // ressuscite pas.
-        if let Some(mut kept) = Self::load().filter(|saved| saved.user == self.user) {
+        // ressuscite pas. (Devenu illisible, il est réécrit d'après ce qu'on en
+        // a lu juste avant.)
+        let now = Self::read().map_or(kept, |saved| saved.filter(|saved| saved.user == self.user));
+        if let Some(mut kept) = now {
             kept.access = self.access.clone();
             kept.refresh = self.refresh.clone();
             kept.expires = self.expires;
@@ -462,7 +542,7 @@ impl Account {
 
     /// Garde `synced` et `base`, sans toucher aux jetons du fichier : l'autre
     /// fil les a peut-être renouvelés pendant cette synchronisation.
-    fn save_sync(&mut self) {
+    pub fn save_sync(&mut self) {
         let _one_at_a_time = RENEWING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // (un compte oublié entre-temps, par une déconnexion, le reste)
         let Some(saved) = Self::load().filter(|saved| saved.user == self.user) else { return };
@@ -484,14 +564,14 @@ impl Account {
             }
             let _ = post("/auth/v1/logout?scope=local", Some(&self.access), &json!({}));
         }
-        Self::forget();
+        Self::forget("déconnexion demandée");
     }
 
     /// Supprime le compte et sa ligne sur le service.
     pub fn delete(mut self) -> Result<(), String> {
         self.fresh()?;
         post("/rest/v1/rpc/delete_account", Some(&self.access), &json!({}))?;
-        Self::forget();
+        Self::forget("compte supprimé");
         Ok(())
     }
 }
@@ -614,6 +694,30 @@ mod tests {
             "tabs": tabs.iter().map(|(kind, space, url)| json!({ "kind": kind, "space": space, "title": url, "url": url })).collect::<Vec<_>>(),
             "settings": { "theme": theme, "glass": true },
         })
+    }
+
+    #[test]
+    fn only_the_service_can_end_a_session() {
+        assert!(session_over("Invalid Refresh Token: Already Used"));
+        assert!(session_over("User from sub claim in JWT does not exist"));
+        for passing in ["service injoignable", "compte illisible pour l'instant", "aucun compte sur cet ordinateur", "erreur 503"] {
+            assert!(!session_over(passing), "{passing}");
+        }
+    }
+
+    #[test]
+    fn a_renewed_token_replaces_an_older_one_of_the_same_account_only() {
+        let session = |user: &str| json!({ "user": { "id": user }, "access_token": "old", "refresh_token": "old", "expires_in": 60 });
+        let mut account = Account::from_session(&session("me"), "test").unwrap();
+        let renewed = Tokens { user: "me".into(), access: "new".into(), refresh: "new".into(), expires: account.expires + 10 };
+
+        account.adopt(None);
+        account.adopt(Some(&Tokens { user: "other".into(), ..renewed.clone() }));
+        account.adopt(Some(&Tokens { expires: account.expires - 1, ..renewed.clone() }));
+        assert_eq!(account.refresh, "old");
+
+        account.adopt(Some(&renewed));
+        assert_eq!((account.access.as_str(), account.refresh.as_str(), account.expires), ("new", "new", renewed.expires));
     }
 
     #[test]

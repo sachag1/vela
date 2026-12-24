@@ -1509,6 +1509,7 @@ impl Browser {
         let Some(tab) = self.tab_mut(id) else { return };
         if tab.loaded {
             let url = tab.home.clone();
+            self.docs_steered(id);
             self.engine.send(Cmd::Navigate { id, url });
         }
     }
@@ -1993,11 +1994,13 @@ impl Browser {
             Command::SelectSpace(index) => self.switch_space(index, window, cx),
             Command::Back => {
                 if let Some(id) = active {
+                    self.docs_steered(id);
                     self.engine.send(Cmd::Back { id });
                 }
             }
             Command::Forward => {
                 if let Some(id) = active {
+                    self.docs_steered(id);
                     self.engine.send(Cmd::Forward { id });
                 }
             }
@@ -2229,8 +2232,13 @@ impl Browser {
             Event::Tweak { id, payload } => self.tweaks_event(id, &payload, cx),
             // (déjà noté par live_event ; rien à redessiner)
             Event::Position { .. } => return,
+            Event::Steered { id } => {
+                self.docs_steered(id);
+                return;
+            }
             Event::Dirty { id } => {
                 self.docs.dirty.insert(id);
+                self.docs_steered(id);
             }
             Event::Command(command) => self.run(command, window, cx),
             Event::Found { id, active, total } => self.find_found(id, active, total, cx),
@@ -2900,6 +2908,7 @@ impl Browser {
                     if let Some(tab) = self.tab_mut(id) {
                         tab.loading = true;
                     }
+                    self.docs_steered(id);
                     self.resume_if_remote(id, &url);
                     let url = self.recall_aim(url);
                     self.engine.send(Cmd::Navigate { id, url });

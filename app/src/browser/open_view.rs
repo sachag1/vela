@@ -69,6 +69,8 @@ struct Pending {
     base: Value,
     sent: Value,
     closed: Vec<String>,
+    /// Les onglets navigués ici et la place envoyée : convenue s'il aboutit.
+    places: Vec<(String, (String, String))>,
 }
 
 #[derive(Default)]
@@ -485,7 +487,7 @@ impl Browser {
         }
         if publish {
             let flow = &mut self.docs.flows[4];
-            flow.pending = Some(Pending { base: merged.clone(), sent: merged.clone(), closed: Vec::new() });
+            flow.pending = Some(Pending { base: merged.clone(), sent: merged.clone(), closed: Vec::new(), places: Vec::new() });
             flow.inflight = true;
             mark("documents : folders envoyé");
             self.live.live.put_doc("folders", merged, remote.at);
@@ -538,7 +540,7 @@ impl Browser {
         }
         let flow = &mut self.docs.flows[3];
         if publish {
-            flow.pending = Some(Pending { base: model::agreed_settings(&merged, &local), sent: merged.clone(), closed: Vec::new() });
+            flow.pending = Some(Pending { base: model::agreed_settings(&merged, &local), sent: merged.clone(), closed: Vec::new(), places: Vec::new() });
             flow.inflight = true;
             mark("documents : settings envoyé");
             self.live.live.put_doc("settings", merged, remote.at);
@@ -661,6 +663,7 @@ impl Browser {
                 state.open.base = serde_json::from_value(pending.base).ok();
                 state.open.closed.retain(|uid| !pending.closed.contains(uid));
                 state.open.at = at;
+                state.shown.extend(pending.places);
             }
             1 => {
                 state.bookmarks.base = serde_json::from_value(pending.base).ok();
@@ -759,10 +762,12 @@ impl Browser {
             },
             &mut mint,
         );
-        state.shown = outcome.shown.clone();
+        // (ce qui a changé ici n'est convenu qu'une fois l'envoi accepté)
+        let places = outcome.moved.iter().filter_map(|uid| Some((uid.clone(), outcome.shown.get(uid)?.clone()))).collect();
+        state.shown = if outcome.publish { open::settled(&outcome, &state.shown) } else { outcome.shown.clone() };
         let remote_uids: HashSet<&str> = entries.iter().map(|entry| entry.uid.as_str()).collect();
         let sent_closed = state.open.closed.clone();
-        let pending = Pending { base: serde_json::to_value(&outcome.base).unwrap_or(Value::Null), sent: serde_json::to_value(&outcome.merged).unwrap_or(Value::Null), closed: sent_closed };
+        let pending = Pending { base: serde_json::to_value(&outcome.base).unwrap_or(Value::Null), sent: serde_json::to_value(&outcome.merged).unwrap_or(Value::Null), closed: sent_closed, places };
         if !outcome.publish {
             // Rien à envoyer : la base est ce qu'on vient de convenir.
             state.open.closed.retain(|uid| remote_uids.contains(uid.as_str()));
@@ -1152,6 +1157,13 @@ impl Browser {
         }
     }
 
+    /// L'utilisateur a pris la main sur la page (un clic, une saisie, une
+    /// adresse demandée) : ce qui suit est sa navigation, pas une redirection
+    /// de la page venue du compte.
+    pub(super) fn docs_steered(&mut self, id: TabId) {
+        self.docs.sync_loads.remove(&id);
+    }
+
     /// L'adresse d'un onglet a changé : pendant le délai de grâce, c'est le
     /// nouvel affichage convenu.
     pub(super) fn docs_url_changed(&mut self, id: TabId) {
@@ -1289,7 +1301,7 @@ impl Browser {
         }
         if outcome.publish {
             let flow = &mut self.docs.flows[index];
-            flow.pending = Some(Pending { base: Value::Array(merged.clone()), sent: Value::Array(merged.clone()), closed: sent_closed });
+            flow.pending = Some(Pending { base: Value::Array(merged.clone()), sent: Value::Array(merged.clone()), closed: sent_closed, places: Vec::new() });
             flow.inflight = true;
             mark(&format!("documents : {} envoyé ({} éléments)", KINDS[index], merged.len()));
             self.live.live.put_doc(KINDS[index], Value::Array(merged), remote.at);

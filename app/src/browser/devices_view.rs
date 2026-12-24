@@ -150,7 +150,7 @@ impl Browser {
                     }
                 }
                 sync::Event::Revoked => {
-                    Account::forget();
+                    Account::forget("appareil retiré du compte");
                     self.account.account = None;
                     self.docs_forget();
                     self.live.live.reset_device();
@@ -158,7 +158,7 @@ impl Browser {
                 }
                 sync::Event::Expired => {
                     if self.account.account.take().is_some() {
-                        Account::forget();
+                        Account::forget("session fermée par le service");
                         self.docs_forget();
                         self.say(t("Session expirée : reconnectez-vous", "Session expired: please sign in again"));
                     }
@@ -293,7 +293,10 @@ impl Browser {
         {
             account.base = None;
             account.synced.clear();
-            account.save();
+            // (les jetons du fichier sont peut-être plus récents que ceux d'ici)
+            // (à part : un renouvellement en cours ferait attendre la fenêtre)
+            let mut account = account.clone();
+            std::thread::spawn(move || account.save_sync());
         }
         self.live.live.configure();
     }

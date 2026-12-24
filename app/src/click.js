@@ -21,4 +21,11 @@
   for (const kind of ["mousedown", "click", "auxclick", "contextmenu"]) {
     window.addEventListener(kind, post, true);
   }
+  // Entrée sur un lien : une navigation voulue, comme un clic.
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.isTrusted) return;
+    try {
+      window.chrome.webview.postMessage({ vela: "enter" });
+    } catch (_) {}
+  }, true);
 })();

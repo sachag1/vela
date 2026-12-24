@@ -290,6 +290,10 @@ pub enum Event {
     /// Un clic, dans une autre page, vient de charger quelque chose dans la page
     /// cachée `id` : un site réutilise la fenêtre qu'il avait ouverte.
     Reused { id: TabId },
+    /// L'utilisateur a cliqué dans la page, ou y a appuyé sur Entrée.
+    /// (`IsUserInitiated` ne le dit pas : vrai aussi pour les adresses que
+    /// Vela ouvre elle-même.)
+    Steered { id: TabId },
     /// La photographie demandée par [`Cmd::Snapshot`] (vide si elle a échoué).
     Snapshot { id: TabId, jpeg: Vec<u8> },
     /// La photographie demandée par [`Cmd::Thumbnail`] (vide si elle a échoué).
@@ -2054,6 +2058,7 @@ impl State {
                 let Ok(message) = serde_json::from_str::<serde_json::Value>(&json) else { return Ok(()) };
                 if message["vela"] == "click" {
                     clicked.set(Intent::read(&message));
+                    state.emit(Event::Steered { id });
                 }
                 if message["vela"] == "media" {
                     let text = |key: &str| message[key].as_str().unwrap_or_default().chars().take(200).collect::<String>();
@@ -2065,6 +2070,8 @@ impl State {
                         next: message["next"].as_bool().unwrap_or(false),
                         previous: message["previous"].as_bool().unwrap_or(false),
                     });
+                } else if message["vela"] == "enter" {
+                    state.emit(Event::Steered { id });
                 } else if message["vela"] == "dirty" {
                     state.emit(Event::Dirty { id });
                 } else if message["vela"] == "position" {

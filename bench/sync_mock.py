@@ -21,6 +21,10 @@ Extra endpoints for tests:
     POST /mock/down     {"seconds": n}  answers 503 to everything for a while
     POST /mock/reset    forgets everything (documents and history included,
                         and any /mock/refuse)
+    POST /mock/close    {"session": "..."}  ends a session: its next renewal
+                        is refused (VELA_MOCK_LIFE: seconds a token lasts)
+    POST /mock/overtake {"kind": "open"}  another computer writes just before
+                        the next write to that document, which is then stale
     POST /mock/refuse   {"kind": "open"|null}  every write to that kind of
                         document answers 400 (null lifts it)
 
@@ -56,6 +60,9 @@ USER = os.environ.get("MOCK_USER", "11111111-2222-4333-8444-555555555555")  # (a
 TOPIC = f"realtime:vela:{USER}"
 LOCK = threading.RLock()
 
+LIFE = int(os.environ.get("VELA_MOCK_LIFE", "3600"))  # how long an access token lasts, in seconds
+renewals = {}  # session id -> how many times its token was renewed
+tokens_told = 0  # renewed tokens given to the realtime link
 sessions = {}  # session id -> {"refresh": str, "access": str}
 tokens = {}  # access token -> session id
 shared = None  # {"data":…, "updated_at":…, "device":…}
@@ -70,6 +77,7 @@ sockets = []  # (connection, lock, session id)
 down_until = 0.0
 visits = 0
 writes = {}  # the successful writes of each kind of document
+overtaken = None  # /mock/overtake: the next write to this kind of document comes second
 requests = 0  # every request that is not a /mock/ control (the realtime link included)
 hop = False  # /mock/hop: /hop pages redirect to a sign-in page
 log = []
@@ -98,7 +106,7 @@ def session_reply(session):
     return {
         "access_token": access,
         "refresh_token": refresh,
-        "expires_in": 3600,
+        "expires_in": LIFE,
         "user": {"id": USER, "email": "", "app_metadata": {"provider": "test"}},
     }
 
@@ -244,13 +252,14 @@ class Handler(BaseHTTPRequestHandler):
             self.later = None
 
     def answer(self, method, path, query, body):
-        global shared, down_until, history_cleared, refused_kind
+        global shared, down_until, history_cleared, refused_kind, overtaken
         # ---- test controls ----
         if path == "/mock/state":
             return self.reply(200, {"sync": shared, "devices": list(devices.values()), "tabs": list(tabs.values()),
                                     "sessions": len(sessions), "listeners": len(sockets), "log": log[-40:],
                                     "documents": documents, "history": sorted(history.values(), key=lambda row: -row["last"]),
                                     "history_cleared": history_cleared, "requests": requests, "writes": writes,
+                                    "renewals": renewals, "tokens_told": tokens_told,
                                     "recent": recent[-30:], "orders": orders})
         if path == "/mock/latency":
             latency["max"] = float(body.get("max", 0))
@@ -263,6 +272,10 @@ class Handler(BaseHTTPRequestHandler):
             history_cleared = None
             refused_kind = None
             tabs.clear()
+            return self.reply(200, {})
+        if path == "/mock/close":
+            # The session is over for good: no renewal, whatever the token.
+            sessions[body["session"]]["refresh"] = None
             return self.reply(200, {})
         if path == "/mock/hop":
             global hop
@@ -282,6 +295,9 @@ class Handler(BaseHTTPRequestHandler):
             for kind in ("open", "bookmarks"):
                 announce({"what": "doc", "kind": kind, "at": documents[kind]["updated_at"], "device": "fill"})
             announce({"what": "history", "device": "fill"})
+            return self.reply(200, {})
+        if path == "/mock/overtake":
+            overtaken = body.get("kind")
             return self.reply(200, {})
         if path == "/mock/refuse":
             refused_kind = body.get("kind")
@@ -355,6 +371,7 @@ class Handler(BaseHTTPRequestHandler):
             session = next((key for key, value in sessions.items() if value.get("refresh") == wanted), None)
             if session is None:
                 return self.reply(400, {"error_description": "Invalid Refresh Token: Refresh Token Not Found"})
+            renewals[session] = renewals.get(session, 0) + 1
             return self.reply(200, session_reply(session))
 
         session = self.session()
@@ -506,6 +523,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, {"code": "23514", "message": "refused by /mock/refuse"})
             if len(json.dumps(body.get("data"), separators=(",", ":")).encode()) >= 400000:
                 return self.reply(413, {"code": "23514", "message": "documents_size"})
+            if kind is not None and kind == overtaken and kind in documents:
+                overtaken = None
+                documents[kind] = dict(documents[kind], device="elsewhere", updated_at=stamp())
+                announce({"what": "doc", "kind": kind, "at": documents[kind]["updated_at"], "device": "elsewhere"})
             if method == "POST":
                 if kind in documents:
                     return self.reply(409, {"code": "23505", "message": "duplicate key value"})
@@ -591,6 +612,8 @@ class Handler(BaseHTTPRequestHandler):
                         send({"topic": topic, "event": "phx_reply", "ref": ref,
                               "payload": {"status": "error", "response": {"reason": "Unauthorized: You do not have permissions to read from this Channel topic"}}})
                 elif event == "access_token":
+                    global tokens_told
+                    tokens_told += 1
                     with LOCK:
                         session = tokens.get(message["payload"].get("access_token"))
                         if entry in sockets and session is not None:

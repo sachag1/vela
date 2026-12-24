@@ -109,6 +109,9 @@ pub struct Outcome {
     pub base: Vec<Entry>,
     /// Le nouvel affichage connu, pour les onglets de `base`.
     pub shown: HashMap<String, (String, String)>,
+    /// Les onglets navigués ou déplacés ici : tant que le compte n'a pas pris
+    /// `merged`, leur affichage connu reste l'ancien (`settled`).
+    pub moved: Vec<String>,
     pub ops: Vec<Op>,
     /// Les noms et les dossiers à changer ici, une fois `ops` fait.
     pub labels: Vec<Label>,
@@ -145,6 +148,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
             merged: input.local.iter().take(CAP).cloned().collect(),
             base: input.base.unwrap_or(&[]).to_vec(),
             shown: input.shown.clone(),
+            moved: Vec::new(),
             ops: Vec::new(),
             labels: Vec::new(),
             publish: false,
@@ -214,6 +218,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
     let mut slots: Vec<Slot> = Vec::new();
     let mut deferred: Vec<Entry> = Vec::new();
     let mut shown: HashMap<String, Place> = HashMap::new();
+    let mut moved: Vec<String> = Vec::new();
     for (uid, l) in locals {
         let here: Place = (l.space.clone(), l.url.clone());
         let prot = input.protected.contains(&l.uid);
@@ -227,6 +232,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
                     local_order.push(uid.to_string());
                     slots.push(Slot { entry, added: false });
                     shown.insert(uid.to_string(), here);
+                    moved.push(uid.to_string());
                 } else {
                     let want = target(r, input);
                     // Une page chargée à l'arrière-plan garde sa page comme un onglet
@@ -344,7 +350,22 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
     let sequence = |list: &[Entry]| -> Vec<String> { list.iter().map(|e| e.uid.clone()).collect() };
     let order = sequence(&merged);
     let publish = triples(&merged) != triples(input.remote) || order != sequence(input.remote) || labels::differ(&merged, input.remote);
-    Outcome { merged, base: new_base, shown, ops, labels, publish, unknown_space, order, held }
+    Outcome { merged, base: new_base, shown, moved, ops, labels, publish, unknown_space, order, held }
+}
+
+/// L'affichage connu à garder pendant qu'un envoi est en route : ce qui a
+/// changé ici n'est pas encore convenu. Sans cela, un envoi refusé (un autre
+/// ordinateur a écrit entre-temps) ou perdu passerait pour accepté au tour
+/// suivant : l'adresse d'ici ne partirait jamais et l'ancienne reviendrait.
+pub fn settled(outcome: &Outcome, before: &HashMap<String, (String, String)>) -> HashMap<String, (String, String)> {
+    let mut shown = outcome.shown.clone();
+    for uid in &outcome.moved {
+        match before.get(uid) {
+            Some(place) => shown.insert(uid.clone(), place.clone()),
+            None => shown.remove(uid),
+        };
+    }
+    shown
 }
 
 /// L'ordre du document. Les identités communes à la base, à ici et au compte
@@ -607,6 +628,35 @@ mod tests {
         assert!(out.ops.is_empty());
         assert!(!out.publish);
         assert_eq!(uids(&out.merged), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_refused_send_does_not_lose_the_page_opened_here() {
+        // Ici on va sur « five » ; au même moment l'autre ordinateur écrit
+        // autre chose, et l'envoi est refusé : le second essai repart avec
+        // l'adresse d'ici, même pour l'onglet qu'on regarde.
+        for known in [true, false] {
+            let base = vec![e("a", "s1", "https://a/shared"), e("b", "s1", "https://b/")];
+            let mut case = Case::new(Some(base.clone()), vec![e("a", "s1", "https://a/five"), e("b", "s1", "https://b/")], base);
+            if known {
+                case.shown.insert("a".into(), ("s1".into(), "https://a/shared".into()));
+            }
+            case.protected = set(&["a"]);
+            let first = case.run();
+            assert!(first.publish);
+            case.shown = settled(&first, &case.shown);
+            case.remote = vec![e("a", "s1", "https://a/shared"), e("b", "s1", "https://b/next")];
+            let second = case.run();
+            assert!(second.publish);
+            assert_eq!(second.merged, vec![e("a", "s1", "https://a/five"), e("b", "s1", "https://b/next")]);
+            // Accepté : l'adresse d'ici est convenue, plus rien à dire.
+            case.shown = second.shown.clone();
+            case.base = Some(second.base.clone());
+            case.remote = second.merged.clone();
+            case.local = second.merged;
+            let third = case.run();
+            assert!(!third.publish && third.moved.is_empty() && third.ops.is_empty());
+        }
     }
 
     #[test]

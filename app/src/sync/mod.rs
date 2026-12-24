@@ -633,7 +633,8 @@ impl Worker {
             self.emit(Event::Revoked);
             self.set_status(Status::SignedOut);
             self.next_try = Instant::now() + Duration::from_secs(30);
-        } else if ["refresh token", "refresh_token", "user from sub claim"].iter().any(|sign| lower.contains(sign)) {
+        } else if account::session_over(&error) {
+            mark(&format!("direct : session refusée par le service ({error})"));
             self.forget_account();
             self.emit(Event::Expired);
             self.set_status(Status::SignedOut);
@@ -791,8 +792,11 @@ impl Worker {
 
         let Some(link) = &mut self.link else { return Ok(()) };
         // Le jeton arrive à sa fin : le canal reçoit le nouveau.
-        if link.session.expires < store::now() + 120 {
-            let session = account::session()?.ok_or("refresh token: signed out")?;
+        // (au même seuil que le renouvellement : plus tôt, l'ancien jeton serait
+        // redonné au canal à chaque tour)
+        if link.session.expires <= store::now() + account::RENEW_BEFORE {
+            // (plus de compte ici : la reconnexion le constatera, sans rien effacer)
+            let session = account::session()?.ok_or("aucun compte sur cet ordinateur")?;
             link.channel.token(&session.access)?;
             link.session = session;
         }
