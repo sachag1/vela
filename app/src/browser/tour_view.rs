@@ -278,6 +278,8 @@ impl Browser {
             run.rise.go(1.0, motion::spec(RISE));
         }
         Saved::save(tour::RUNNING, run.step().id());
+        // (chaque étape se lit depuis son début, même si la précédente avait défilé)
+        self.tour.scroll.set_offset(Default::default());
         self.tour_focus(window, cx);
     }
 

@@ -208,8 +208,9 @@ PANELS = {"reglages": "settings:appearance", "historique": "history", "accueil-r
 
 def play_interface(case, vela, other):
     """L'accueil sans page, ou un panneau ouvert : au retour, le clavier est à
-    l'interface, et il sert. Échap ferme le panneau et rend le clavier à la
-    page ; sur l'accueil, Ctrl+T puis une adresse ouvrent une page."""
+    l'interface, et il sert. Sur une page, Échap ferme le panneau et lui rend le
+    clavier. Sur l'accueil, Ctrl+T puis une adresse ouvrent une page ; que le
+    panneau y soit bien ouvert puis fermé n'est pas vérifié."""
     home, good = case.startswith("accueil"), 0
     for index in range(TRIES):
         if home:
