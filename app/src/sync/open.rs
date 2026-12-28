@@ -56,8 +56,11 @@ pub struct Input<'a> {
     /// Pour chaque onglet, (espace, adresse) tels qu'affichés ici après le
     /// dernier réglage sur le compte.
     pub shown: &'a HashMap<String, (String, String)>,
-    /// Les onglets d'ici dont la valeur gagne, même si le compte a bougé
-    /// (page récente gardée, ou jamais chargée depuis le changement).
+    /// Les adresses gardées ici alors que le compte en avait déjà une plus
+    /// récente, à la dernière déconnexion : elles ne sont pas un choix d'ici.
+    pub behind: &'a HashMap<String, String>,
+    /// Les pages chargées ici : elles gardent leur adresse à l'écran. Celle du
+    /// compte reste dans le document, et vient plus tard.
     pub keep: &'a HashSet<String>,
     /// Ce qu'on fait quand le compte retirerait la plupart des onglets d'ici.
     pub mass: Mass,
@@ -109,9 +112,9 @@ pub struct Outcome {
     pub base: Vec<Entry>,
     /// Le nouvel affichage connu, pour les onglets de `base`.
     pub shown: HashMap<String, (String, String)>,
-    /// Les onglets navigués ou déplacés ici : tant que le compte n'a pas pris
-    /// `merged`, leur affichage connu reste l'ancien (`settled`).
-    pub moved: Vec<String>,
+    /// Les onglets navigués ou déplacés ici, avec leur ancien affichage : il
+    /// reste le leur tant que le compte n'a pas pris `merged` (`settled`).
+    pub moved: HashMap<String, (String, String)>,
     pub ops: Vec<Op>,
     /// Les noms et les dossiers à changer ici, une fois `ops` fait.
     pub labels: Vec<Label>,
@@ -148,7 +151,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
             merged: input.local.iter().take(CAP).cloned().collect(),
             base: input.base.unwrap_or(&[]).to_vec(),
             shown: input.shown.clone(),
-            moved: Vec::new(),
+            moved: HashMap::new(),
             ops: Vec::new(),
             labels: Vec::new(),
             publish: false,
@@ -185,19 +188,21 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         locals.push((uid, l));
     }
 
-    // Changé ici depuis le dernier réglage sur le compte. Sans version
-    // convenue pour cet onglet (déconnexion, nouveau compte), une adresse qui
-    // diffère du compte est celle d'ici : elle reste.
-    let changed_here = |uid: &str, l: &Entry| -> bool {
-        let here: Place = (l.space.clone(), l.url.clone());
-        match base.get(uid) {
-            None => remote.get(uid).is_some_and(|r| here != target(r, input)),
-            Some(b) => match input.shown.get(uid) {
-                Some(s) => here != *s,
-                None => here != target(b, input),
-            },
+    // L'affichage convenu : ce que l'onglet montrait ici après le dernier
+    // réglage sur le compte. Sans version convenue pour cet onglet
+    // (déconnexion, nouveau compte), une adresse qui diffère du compte est
+    // celle d'ici : elle reste, sauf si on la savait déjà remplacée.
+    let agreed = |uid: &str, l: &Entry| -> Option<Place> {
+        if let Some(b) = base.get(uid) {
+            return Some(input.shown.get(uid).cloned().unwrap_or_else(|| target(b, input)));
         }
+        let mut place = target(remote.get(uid)?, input);
+        if input.behind.get(uid) == Some(&l.url) {
+            place.1 = l.url.clone();
+        }
+        Some(place)
     };
+    let changed_here = |uid: &str, l: &Entry| -> bool { agreed(uid, l).is_some_and(|place| place.0 != l.space || place.1 != l.url) };
     // Les retraits que le compte demande : une masse n'est pas appliquée.
     let removals = locals
         .iter()
@@ -218,7 +223,7 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
     let mut slots: Vec<Slot> = Vec::new();
     let mut deferred: Vec<Entry> = Vec::new();
     let mut shown: HashMap<String, Place> = HashMap::new();
-    let mut moved: Vec<String> = Vec::new();
+    let mut moved: HashMap<String, Place> = HashMap::new();
     for (uid, l) in locals {
         let here: Place = (l.space.clone(), l.url.clone());
         let prot = input.protected.contains(&l.uid);
@@ -226,30 +231,40 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
         let changed = changed_here(uid, l);
         match (remote.get(uid), b) {
             (Some(r), _) => {
-                if changed {
-                    // Les deux ont bougé : l'ici gagne.
-                    let entry = Entry { uid: uid.to_string(), space: l.space.clone(), url: l.url.clone(), title: l.title.clone(), pinned: mark(uid, l, Some(r)), name: None, folder: None };
-                    local_order.push(uid.to_string());
-                    slots.push(Slot { entry, added: false });
-                    shown.insert(uid.to_string(), here);
-                    moved.push(uid.to_string());
-                } else {
-                    let want = target(r, input);
-                    // Une page chargée à l'arrière-plan garde sa page comme un onglet
-                    // protégé : l'adresse du compte s'applique plus tard, et rien
-                    // d'ancien n'est renvoyé au compte.
-                    let aside = prot || input.keep.contains(uid);
-                    if want != here && !aside {
-                        ops.push(Op::Update { uid: uid.to_string(), space: want.0.clone(), url: want.1.clone() });
-                        shown.insert(uid.to_string(), want);
-                    } else {
-                        // Rien à faire, ou différé : l'affichage garde l'ancien.
-                        shown.insert(uid.to_string(), here);
-                    }
-                    let entry = Entry { uid: uid.to_string(), space: r.space.clone(), url: r.url.clone(), title: l.title.clone(), pinned: mark(uid, l, Some(r)), name: None, folder: None };
-                    local_order.push(uid.to_string());
-                    slots.push(Slot { entry, added: false });
+                // L'espace et l'adresse se décident chacun de leur côté : ce qui a
+                // bougé ici gagne, le reste suit le compte. (déplacer un onglet
+                // ne renvoie pas son ancienne adresse par-dessus la nouvelle)
+                let from = agreed(uid, l).unwrap_or_else(|| here.clone());
+                let (space_moved, url_moved) = (from.0 != here.0, from.1 != here.1);
+                let want = target(r, input);
+                let mut now = here.clone();
+                if !space_moved && !prot {
+                    now.0 = want.0;
                 }
+                // Une page chargée ici garde son adresse : celle du compte
+                // s'applique plus tard, et rien d'ancien ne lui est renvoyé.
+                if !url_moved && !prot && !input.keep.contains(uid) {
+                    now.1 = want.1;
+                }
+                if now != here {
+                    ops.push(Op::Update { uid: uid.to_string(), space: now.0.clone(), url: now.1.clone() });
+                }
+                if changed {
+                    let before = (if space_moved { from.0 } else { now.0.clone() }, if url_moved { from.1 } else { now.1.clone() });
+                    moved.insert(uid.to_string(), before);
+                }
+                shown.insert(uid.to_string(), now);
+                let entry = Entry {
+                    uid: uid.to_string(),
+                    space: if space_moved { l.space.clone() } else { r.space.clone() },
+                    url: if url_moved { l.url.clone() } else { r.url.clone() },
+                    title: l.title.clone(),
+                    pinned: mark(uid, l, Some(r)),
+                    name: None,
+                    folder: None,
+                };
+                local_order.push(uid.to_string());
+                slots.push(Slot { entry, added: false });
             }
             (None, Some(b)) => {
                 let keep_aside = !changed && !prot && (input.suspect || (mass_hit && input.mass == Mass::Keep));
@@ -357,14 +372,9 @@ pub fn merge(input: &Input, new_uid: &mut dyn FnMut() -> String) -> Outcome {
 /// changé ici n'est pas encore convenu. Sans cela, un envoi refusé (un autre
 /// ordinateur a écrit entre-temps) ou perdu passerait pour accepté au tour
 /// suivant : l'adresse d'ici ne partirait jamais et l'ancienne reviendrait.
-pub fn settled(outcome: &Outcome, before: &HashMap<String, (String, String)>) -> HashMap<String, (String, String)> {
+pub fn settled(outcome: &Outcome) -> HashMap<String, (String, String)> {
     let mut shown = outcome.shown.clone();
-    for uid in &outcome.moved {
-        match before.get(uid) {
-            Some(place) => shown.insert(uid.clone(), place.clone()),
-            None => shown.remove(uid),
-        };
-    }
+    shown.extend(outcome.moved.clone());
     shown
 }
 
@@ -430,6 +440,7 @@ mod tests {
         remote_ok: bool,
         protected: HashSet<String>,
         shown: HashMap<String, (String, String)>,
+        behind: HashMap<String, String>,
         keep: HashSet<String>,
         mass: Mass,
         suspect: bool,
@@ -446,6 +457,7 @@ mod tests {
                 remote_ok: true,
                 protected: HashSet::new(),
                 shown: HashMap::new(),
+                behind: HashMap::new(),
                 keep: HashSet::new(),
                 mass: Mass::Ask,
                 suspect: false,
@@ -465,6 +477,7 @@ mod tests {
                 spaces: &spaces,
                 fallback: "s1",
                 shown: &self.shown,
+                behind: &self.behind,
                 keep: &self.keep,
                 mass: self.mass,
                 suspect: self.suspect,
@@ -644,7 +657,7 @@ mod tests {
             case.protected = set(&["a"]);
             let first = case.run();
             assert!(first.publish);
-            case.shown = settled(&first, &case.shown);
+            case.shown = settled(&first);
             case.remote = vec![e("a", "s1", "https://a/shared"), e("b", "s1", "https://b/next")];
             let second = case.run();
             assert!(second.publish);
@@ -744,7 +757,18 @@ mod tests {
             here.base = Some(out.base);
             here.shown = out.shown;
         }
-        // Une fois la page ouverte (plus retenue), la nouvelle adresse s'applique, sans rien envoyer.
+        // L'onglet change d'espace ailleurs : il suit, la page reste, rien ne repart.
+        here.remote[0].space = "s2".into();
+        let out = here.run();
+        assert!(!out.publish);
+        assert_eq!(out.ops, vec![Op::Update { uid: "t0".into(), space: "s2".into(), url: "https://old".into() }]);
+        assert_eq!((out.merged[0].space.as_str(), out.merged[0].url.as_str()), ("s2", "https://new"));
+        here.local[0].space = "s2".into();
+        here.base = Some(out.base);
+        here.shown = out.shown;
+        let out = here.run();
+        assert!(!out.publish && out.ops.is_empty());
+        // Une fois la page plus chargée, la nouvelle adresse s'applique, sans rien envoyer.
         here.keep.clear();
         let out = here.run();
         assert!(!out.publish);
@@ -754,6 +778,66 @@ mod tests {
         moved.keep = set(&["t0"]);
         moved.shown.insert("t0".into(), ("s1".into(), "https://old".into()));
         let out = moved.run();
+        assert!(out.publish);
+        assert_eq!(out.merged[0].url, "https://mine");
+    }
+
+    #[test]
+    fn a_kept_page_moved_to_another_space_here_keeps_the_newer_address_of_the_account() {
+        let (old, new) = (e("t0", "s1", "https://old"), e("t0", "s1", "https://new"));
+        // (la base suit déjà le compte, la page d'ici est restée sur « old »)
+        let mut case = Case::new(Some(vec![new.clone()]), vec![e("t0", "s2", "https://old")], vec![new]);
+        case.keep = set(&["t0"]);
+        case.shown.insert("t0".into(), ("s1".into(), old.url.clone()));
+        let out = case.run();
+        assert!(out.publish && out.ops.is_empty());
+        assert_eq!(out.merged, vec![e("t0", "s2", "https://new")]);
+        // Envoi refusé : le déplacement repart, l'adresse toujours pas.
+        case.shown = settled(&out);
+        assert_eq!(case.shown["t0"], ("s1".to_string(), old.url.clone()));
+        let again = case.run();
+        assert_eq!(again.merged, out.merged);
+        // Accepté : plus rien à dire, puis l'adresse vient une fois la page fermée.
+        case.shown = again.shown.clone();
+        case.base = Some(again.base.clone());
+        case.remote = again.merged;
+        let out = case.run();
+        assert!(!out.publish && out.ops.is_empty());
+        case.keep.clear();
+        let out = case.run();
+        assert!(!out.publish);
+        assert_eq!(out.ops, vec![Op::Update { uid: "t0".into(), space: "s2".into(), url: "https://new".into() }]);
+    }
+
+    #[test]
+    fn an_address_changed_here_does_not_undo_a_space_chosen_elsewhere() {
+        let old = e("t0", "s1", "https://old");
+        let mut case = Case::new(Some(vec![old.clone()]), vec![e("t0", "s1", "https://mine")], vec![e("t0", "s2", "https://old")]);
+        case.shown.insert("t0".into(), ("s1".into(), old.url));
+        case.keep = set(&["t0"]);
+        let out = case.run();
+        assert_eq!(out.merged, vec![e("t0", "s2", "https://mine")]);
+        assert_eq!(out.ops, vec![Op::Update { uid: "t0".into(), space: "s2".into(), url: "https://mine".into() }]);
+        // Regardé en ce moment : il ne quitte pas l'espace affiché, le compte est juste.
+        case.protected = set(&["t0"]);
+        let out = case.run();
+        assert_eq!(out.merged, vec![e("t0", "s2", "https://mine")]);
+        assert!(out.ops.is_empty());
+        assert_eq!(out.shown["t0"].0, "s1");
+    }
+
+    #[test]
+    fn an_address_known_as_replaced_does_not_win_after_signing_in_again() {
+        let new = e("t0", "s1", "https://new");
+        let mut case = Case::new(None, vec![e("t0", "s1", "https://old")], vec![new.clone()]);
+        case.keep = set(&["t0"]);
+        case.behind.insert("t0".into(), "https://old".into());
+        let out = case.run();
+        assert!(!out.publish && out.ops.is_empty());
+        assert_eq!(out.merged, vec![new]);
+        // Naviguée ici depuis : c'est un choix d'ici, il gagne.
+        case.local[0].url = "https://mine".into();
+        let out = case.run();
         assert!(out.publish);
         assert_eq!(out.merged[0].url, "https://mine");
     }
@@ -800,6 +884,7 @@ mod tests {
             spaces: &spaces,
             fallback: "s1",
             shown: &device.shown,
+            behind: &HashMap::new(),
             keep: &keep,
             mass: Mass::Ask,
             suspect: false,
@@ -888,6 +973,7 @@ mod tests {
                             spaces: &spaces,
                             fallback: "s1",
                             shown: &b.shown,
+                            behind: &HashMap::new(),
                             keep: &all,
                             mass: Mass::Ask,
                             suspect: false,

@@ -67,9 +67,9 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, POINT, WPARAM},
     Graphics::Gdi::ScreenToClient,
     UI::{
-        Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, SetFocus, VK_LBUTTON},
+        Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, SetFocus, VK_LBUTTON, VK_RBUTTON},
         WindowsAndMessaging::{
-            GetAncestor, GetCursorPos, IsZoomed, PostMessageW, ShowWindowAsync, WindowFromPoint,
+            GetAncestor, GetCursorPos, IsChild, IsZoomed, PostMessageW, ShowWindowAsync, WindowFromPoint,
             GA_ROOT, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
         },
     },
@@ -490,6 +490,9 @@ pub struct Browser {
     peek: Anim,
     peek_open: bool,
     hold_peek: bool,
+    /// Le clavier est-il dans la page ? Sert au retour sur la fenêtre, où
+    /// Windows l'a donné entre-temps à la fenêtre elle-même.
+    page_has_keyboard: bool,
     edge_since: Option<Instant>,
     away_since: Option<Instant>,
     top: Anim,
@@ -699,15 +702,15 @@ impl Browser {
 
         // Le battement : position de la souris, sauvegardes.
         let executor = cx.background_executor().clone();
-        // Quand la fenêtre reprend la main (Alt+Tab, retour d'une autre
-        // fenêtre), Windows donne le clavier à la fenêtre elle-même, pas à la
-        // page : sans ceci, plus aucune touche n'atteindrait le site.
         // Le champ qui avait le clavier vient de disparaître (panneau fermé) :
         // sans cela les raccourcis de l'interface partiraient dans le vide.
         cx.on_focus_lost(window, |this, window, _cx| window.focus(&this.focus)).detach();
+        // Quand la fenêtre reprend la main (Alt+Tab, retour d'une autre
+        // fenêtre), Windows donne le clavier à la fenêtre elle-même, pas à la
+        // page : sans ceci, plus aucune touche n'atteindrait le site.
         cx.observe_window_activation(window, |this, window, _cx| {
             if window.is_window_active() {
-                this.keyboard_to_page();
+                this.keyboard_back();
             }
         })
         .detach();
@@ -895,6 +898,7 @@ impl Browser {
             peek: Anim::at(0.0),
             peek_open: false,
             hold_peek: false,
+            page_has_keyboard: false,
             edge_since: None,
             away_since: None,
             top: Anim::at(0.0),
@@ -1069,6 +1073,18 @@ impl Browser {
     /// L'interface attend-elle des frappes (barre de commande, réglages,
     /// nom d'un espace) ?
     fn interface_has_keyboard(&self) -> bool {
+        self.panel_over_page()
+            || self.capture.wants_keyboard()
+            || self.renaming()
+            || self.find.open
+            || self.tweaks.open
+            || self.tab_menu.is_some()
+            || self.tour_keys()
+    }
+
+    /// Un panneau qu'un clic dans la page referme, ou la vue d'ensemble qui la
+    /// cache : ouvert, c'est qu'on s'en sert.
+    fn panel_over_page(&self) -> bool {
         self.bar.is_some()
             || self.panel.is_some()
             || self.whats_new.is_some()
@@ -1076,13 +1092,7 @@ impl Browser {
             || self.history_panel.open
             || self.bookmarks_panel.open
             || self.closed_panel.open
-            || self.capture.wants_keyboard()
-            || self.renaming()
-            || self.find.open
             || self.picker.is_some()
-            || self.tweaks.open
-            || self.tab_menu.is_some()
-            || self.tour_keys()
             || self.overview.is_some()
     }
 
@@ -1090,9 +1100,50 @@ impl Browser {
     /// que l'interface n'en a pas besoin. Les raccourcis des sites (pause,
     /// plein écran, Échap…) n'arrivent que si la page a le clavier.
     fn keyboard_to_page(&mut self) {
-        if self.interface_has_keyboard() {
+        if !self.interface_has_keyboard() {
+            self.rescue_keyboard();
+        }
+    }
+
+    /// La fenêtre reprend la main : le clavier retourne où il était. Un
+    /// panneau peut être resté ouvert (recherche, retouches, menu d'un onglet)
+    /// alors qu'un clic avait déjà donné le clavier à la page.
+    fn keyboard_back(&mut self) {
+        let page_had_it = self.page_has_keyboard && !self.pressing_interface();
+        if returns_to_page(page_had_it, self.interface_has_keyboard(), self.panel_over_page()) {
+            self.rescue_keyboard();
+        }
+    }
+
+    /// Un bouton de la souris est enfoncé sur l'interface, pas sur la page :
+    /// on revient en cliquant dans un champ, c'est là qu'on va écrire.
+    fn pressing_interface(&self) -> bool {
+        let mut cursor = Default::default();
+        unsafe {
+            // (les deux : gauche et droite peuvent être échangées dans Windows)
+            [VK_LBUTTON, VK_RBUTTON].iter().any(|button| GetAsyncKeyState(button.0 as i32) as u16 & 0x8000 != 0)
+                && GetCursorPos(&mut cursor).is_ok()
+                && WindowFromPoint(cursor) == HWND(self.hwnd as *mut _)
+        }
+    }
+
+    /// Retient où est le clavier tant que la fenêtre a la main. (demandé à
+    /// Windows à chaque battement : l'avis du moteur arrive avant que ce soit
+    /// vrai, et l'interface reprend le clavier à bien des endroits)
+    fn keyboard_watch(&mut self, window: &Window) {
+        if !window.is_window_active() {
             return;
         }
+        let me = HWND(self.hwnd as *mut _);
+        let focus = unsafe { GetFocus() };
+        if focus == me {
+            self.page_has_keyboard = false;
+        } else if !focus.is_invalid() && unsafe { IsChild(me, focus) }.as_bool() {
+            self.page_has_keyboard = true;
+        }
+    }
+
+    fn rescue_keyboard(&mut self) {
         let Some(id) = self.glance_page().or(self.active) else { return };
         let stranded = unsafe { GetFocus() } == HWND(self.hwnd as *mut _);
         if stranded {
@@ -1883,9 +1934,12 @@ impl Browser {
     // ---------- lecteur ----------
 
     fn media_action(&mut self, action: &'static str) {
-        if let Some(media) = &self.media {
-            self.engine.send(Cmd::Media { id: media.tab, action });
+        let Some(id) = self.media.as_ref().map(|media| media.tab) else { return };
+        // La piste demandée ici est un choix d'ici, pas une page qui bouge seule.
+        if matches!(action, "next" | "previous") {
+            self.docs_steered(id);
         }
+        self.engine.send(Cmd::Media { id, action });
     }
 
     fn toggle_mute(&mut self) {
@@ -2139,16 +2193,12 @@ impl Browser {
                 let url = crate::recall::without_passage(&url).to_string();
                 if let Some(tab) = self.tab_mut(id) {
                     if tab.url != url {
-                        // (une autre page : ce qu'on avait écrit dans l'ancienne n'est plus là)
                         let moved = crate::sync::model::page_key(&tab.url) != crate::sync::model::page_key(&url);
-                        tab.url = url.clone();
-                        if moved {
-                            self.docs.dirty.remove(&id);
-                        }
+                        let old = std::mem::replace(&mut tab.url, url.clone());
                         if !self.private && self.docs_visit_counts(id, &url) {
                             self.history.record(&url, "", true);
                         }
-                        self.docs_url_changed(id);
+                        self.docs_url_changed(id, &old);
                         if moved && self.active == Some(id) {
                             self.close_find(cx);
                         }
@@ -2236,10 +2286,7 @@ impl Browser {
                 self.docs_steered(id);
                 return;
             }
-            Event::Dirty { id } => {
-                self.docs.dirty.insert(id);
-                self.docs_steered(id);
-            }
+            Event::Dirty { id } => self.docs_steered(id),
             Event::Command(command) => self.run(command, window, cx),
             Event::Found { id, active, total } => self.find_found(id, active, total, cx),
             Event::Zoom { id, factor } => self.zoom_reported(id, factor, cx),
@@ -2335,6 +2382,7 @@ impl Browser {
     fn tick(&mut self, beats: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.ticks_before = self.ticks;
         self.ticks += beats;
+        self.keyboard_watch(window);
         self.glance_tick(window, cx);
         self.thumbs_tick(window, cx);
         self.overview_tick(window, cx);
@@ -4786,9 +4834,28 @@ impl Render for Browser {
     }
 }
 
+/// Au retour sur la fenêtre, le clavier va-t-il à la page ? Oui si elle
+/// l'avait, même avec un panneau resté ouvert, ou si l'interface n'attend rien.
+/// Un panneau posé sur la page garde toujours le clavier.
+fn returns_to_page(page_had_it: bool, interface_waits: bool, over_page: bool) -> bool {
+    !over_page && (page_had_it || !interface_waits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_comes_back_where_it_was() {
+        // La recherche ouverte, mais un clic avait donné le clavier à la page.
+        assert!(returns_to_page(true, true, false));
+        // Le champ de la recherche avait le clavier : il le garde.
+        assert!(!returns_to_page(false, true, false));
+        // Rien d'ouvert : la page, quoi qu'on ait retenu.
+        assert!(returns_to_page(false, false, false));
+        // Un panneau qu'un clic dans la page aurait refermé.
+        assert!(!returns_to_page(true, true, true));
+    }
 
     #[test]
     fn bar_stays_in_the_window() {

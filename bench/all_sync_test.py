@@ -26,6 +26,7 @@ Extensions are not covered: installing needs the Chrome Web Store.
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -117,11 +118,14 @@ class Instance:
         env = dict(os.environ, VELA_DEV_BACKGROUND="1", VELA_MUTE="1", VELA_REGISTRY_TEST="1", VELA_DATA_DIR=str(self.data),
                    VELA_TRACE=str(self.trace), VELA_SYNC_SERVICE=self.service, VELA_DEV_ACTIONS=steps, VELA_DEV_FEED=str(self.feed))
         process = subprocess.Popen([str(self.exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.pid = process.pid
+        self.process, self.pid = process, process.pid
         started.append(self.pid)
 
     def kill(self):
         shot.kill(self.pid)
+        # Started again before this one is gone, the next would take it for
+        # open on the same profile and stop at once.
+        self.process.wait(30)
         started.remove(self.pid)
         time.sleep(1)
 
@@ -226,6 +230,12 @@ def open_tab(instance, url):
     instance.act("bar", f"type:{url}", "enter")
 
 
+# Windows lets two stand-in services listen on one port: two runs of this test
+# at once would share an account and spoil each other.
+for port in (PORT, 8767):
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            sys.exit(f"port {port} is taken: is this test already running?")
 mock = subprocess.Popen([sys.executable, str(HERE / "sync_mock.py"), str(PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
     for _ in range(100):
@@ -463,10 +473,12 @@ try:
     other_url = next(url for url in a.snap()["urls"] if url != P_REMOTE)
     select_url(a, other_url)
     converged = lambda s: P_LOCAL in s["urls"] and P_REMOTE not in s["urls"]
-    # (a page seen a minute ago is kept as it is; once it has not been looked at
-    # for a long time, A adopts B's address by itself, with no further change)
-    a.act("docs:age")
-    a.until("A, having left the tab, ends on B's address with no further change", converged, 60)
+    # (a page open on A never changes because of B; A adopts B's address once
+    # the page is no longer loaded, here at its next start)
+    a.holds("A keeps its page as long as it is open", lambda s: P_REMOTE in s["urls"], 15)
+    a.kill()
+    a.launch(False)
+    a.until("A, started again, ends on B's address with no further change", converged, 60)
     b.holds("... and B keeps it", lambda s: P_LOCAL in s["urls"] and P_REMOTE not in s["urls"], 5)
     time.sleep(10)
     writes_after = call("/mock/state")["writes"].get("open", 0)
@@ -528,18 +540,18 @@ try:
     select_url(b, P_BG)
     b.until("B loaded it", lambda s: tab_of(s, P_BG)["loaded"])
     select_url(b, next(url for url in b.snap()["urls"] if url != P_BG))
-    b.act("docs:age")  # (not looked at for a long time)
     time.sleep(1)
     writes_bg = call("/mock/state")["writes"].get("open", 0)
     select_url(a, P_BG)
     a.act("address", f"type:{P_BG2}", "enter")
-    b.until("A navigated it: B shows the new address", lambda s: tab_of(s, P_BG2) is not None)
+    a.until("A navigated it", lambda s: P_BG2 in s["urls"])
     time.sleep(12)
     puts_bg = call("/mock/state")["writes"].get("open", 0) - writes_bg
     check(f"... without a ping-pong: few writes of the open tabs ({puts_bg})", puts_bg <= 3)
-    check("... the page of B was kept alive, not closed", tab_of(b.snap(), P_BG2)["loaded"], b.snap()["tabs"])
-    select_url(b, P_BG2)
-    b.holds("... and when B opens it, it is still one tab with the new address", lambda s: sum(1 for url in s["urls"] if url == P_BG2) == 1 and P_BG not in s["urls"], 8)
+    check("... the page of B is untouched", tab_of(b.snap(), P_BG)["loaded"], b.snap()["tabs"])
+    select_url(b, P_BG)
+    b.holds("... and stays when B opens it", lambda s: P_BG in s["urls"] and P_BG2 not in s["urls"], 8)
+    check("... and the account keeps the new address", P_BG2 in stored_urls() and P_BG not in stored_urls(), stored_urls())
 
     # ---- clearing the history while the service is down ----
     V4 = "https://example.com/cleared-while-down"

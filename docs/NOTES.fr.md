@@ -234,6 +234,13 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   un numéro `rev` qui ne recule jamais. Hors ligne, seul le dernier état
   attend ; il part au retour, après une réinscription et une relecture
   complète. Reconnexion : 1 s, puis le double jusqu'à 60 s, avec du hasard.
+- Une page chargée ici ne change ni ne se recharge jamais à cause d'un autre
+  ordinateur (`keep`, `sync/open.rs`) : l'adresse plus récente du compte y
+  reste, et sert à la prochaine ouverture de l'onglet. L'espace et l'adresse
+  se fusionnent séparément, pour qu'un déplacement fait ici ne renvoie pas
+  une vieille adresse. Essai : `bench/self_reload_test.py`.
+- Une page qui se recharge laisse une ligne au journal (numéro de page, geste
+  ou page seule, affichée ou non), jamais son adresse.
 - Reprise : `position.js` (injecté avec `media.js`) dit à la fenêtre la part
   de page défilée et l'instant de la vidéo ; `Cmd::Restore` les remet à la
   fin du chargement. YouTube passe par `t=` dans l'adresse ; Netflix,
@@ -305,6 +312,14 @@ GPL-3.0, comme Orbit, dont Vela reprendra du code. Le calcul du verre vient de
   sont acceptés.
 - Essais : `VELA_REGISTRY_TEST=1` inscrit sous `HKCU\Software\VelaTest` au lieu
   des vrais réglages ; l'action `make-default` joue le bouton.
+
+## Clavier au retour sur la fenêtre
+
+- Au retour (Alt+Tab, barre des tâches, fenêtre réduite), Windows donne le
+  clavier à la fenêtre et non à la page, qui est une fenêtre enfant.
+  `keyboard_back` le rend à la page si elle l'avait, ou si rien de l'interface
+  ne l'attend (`returns_to_page`) ; un champ ouvert de Vela le garde.
+- Essai : `bench/return_focus.py`, sur un bureau Windows à part.
 
 ## Mémoire
 
