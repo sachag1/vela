@@ -253,6 +253,24 @@ html { scroll-padding-top: 5rem; }
   transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart), box-shadow 200ms var(--ease-quart);
 }
 .top__nav a:not(.button):hover, .foot nav a:hover { color: var(--moon-100); background: oklch(0.7 0.1 255 / 0.16); box-shadow: 0 0 0 1px oklch(0.82 0.1 250 / 0.28) inset, 0 0 18px -6px oklch(0.72 0.14 255 / 0.6); text-shadow: none; }
+/* La lueur : une seule pour toute la capsule, elle glisse jusqu'au lien visé.
+   Les liens ne s'allument plus chacun de leur côté. */
+.top__nav, .foot nav { position: relative; }
+.glow {
+  position: absolute; left: 0; top: 0; width: var(--gw, 0); height: var(--gh, 0); translate: var(--gx, 0) var(--gy, 0);
+  border-radius: 999px; pointer-events: none; opacity: 0;
+  background: radial-gradient(120% 140% at 50% 120%, oklch(0.78 0.13 250 / 0.42), oklch(0.7 0.1 255 / 0.14) 60%, oklch(0.7 0.1 255 / 0.1));
+  box-shadow: 0 0 0 1px oklch(0.84 0.1 248 / 0.42) inset, 0 1px 0 oklch(0.97 0.03 245 / 0.35) inset, 0 0 22px -4px oklch(0.72 0.14 255 / 0.7);
+  transition: opacity 260ms var(--ease-quart), translate 420ms var(--ease-out), width 420ms var(--ease-out), height 420ms var(--ease-out);
+}
+.is-still > .glow { transition: none; }
+.is-lit > .glow { opacity: 1; }
+.has-glow a:not(.button) { position: relative; }
+.has-glow a:not(.button):hover { background: none; box-shadow: none; }
+/* La section où l'on se trouve : une petite étoile sous son nom, comme sur la carte du ciel. */
+.top__nav a[aria-current] { color: var(--moon-100); }
+.top__nav a[aria-current]::after { content: ""; position: absolute; left: 50%; bottom: 0.12rem; width: 0.22rem; height: 0.22rem; translate: -50% 0; border-radius: 50%; background: var(--star); box-shadow: 0 0 8px 2px oklch(0.72 0.14 255 / 0.85); }
+.top__nav a[aria-current] { position: relative; }
 .top__nav a:not(.button):active, .foot nav a:active { background: oklch(0.7 0.1 255 / 0.26); }
 .top__nav .button { margin-inline-start: 0.35rem; }
 
@@ -490,7 +508,7 @@ html:not(.is-live) .sky__text::before { inset: -2.5rem -2rem; border-radius: 2re
 /* Le pied de page est posé sur le même ciel : ni bloc ni trait, une ombre qui
    monte doucement du bas, et ses liens dans le même verre que le menu. */
 .foot { padding: 2.25rem var(--gutter) 2.5rem; font-size: var(--text-sm); }
-.foot::before { content: ""; position: absolute; inset: -9rem 0 0 0; z-index: -1; pointer-events: none; background: linear-gradient(to bottom, transparent, oklch(0.09 0.028 262 / 0.5) 45%, oklch(0.09 0.028 262 / 0.78)); }
+.foot::before { content: ""; position: absolute; inset: -18rem 0 0 0; z-index: -1; pointer-events: none; background: linear-gradient(to bottom, transparent, oklch(0.09 0.028 262 / 0.04) 18%, oklch(0.09 0.028 262 / 0.14) 38%, oklch(0.09 0.028 262 / 0.3) 58%, oklch(0.09 0.028 262 / 0.46) 78%, oklch(0.09 0.028 262 / 0.6)); }
 .plain .foot::before { content: none; }
 .foot__row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.75rem 2rem; }
 .foot__made { color: var(--moon-100); font-weight: 500; font-size: var(--text-base); }

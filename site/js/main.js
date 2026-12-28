@@ -521,6 +521,39 @@ void main() {
     run();
   }
 
+  // ---------- la lueur des menus ----------
+  // Dans le menu du haut et celui du pied de page, une seule lueur d'étoile
+  // glisse d'un lien à l'autre, sous la souris comme au clavier.
+  function glows() {
+    for (const nav of document.querySelectorAll(".top__nav, .foot nav")) {
+      const glow = document.createElement("span");
+      glow.className = "glow";
+      glow.setAttribute("aria-hidden", "true");
+      nav.prepend(glow);
+      const links = [...nav.querySelectorAll("a:not(.button)")];
+      const to = (link) => {
+        if (!nav.classList.contains("is-lit")) { nav.classList.add("is-still"); }
+        glow.style.setProperty("--gx", link.offsetLeft + "px");
+        glow.style.setProperty("--gy", link.offsetTop + "px");
+        glow.style.setProperty("--gw", link.offsetWidth + "px");
+        glow.style.setProperty("--gh", link.offsetHeight + "px");
+        if (nav.classList.contains("is-still")) { void glow.offsetWidth; nav.classList.remove("is-still"); }
+        nav.classList.add("is-lit");
+      };
+      const away = () => { if (!nav.matches(":focus-within") || !nav.querySelector("a:not(.button):focus-visible")) nav.classList.remove("is-lit"); };
+      for (const link of links) {
+        link.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") to(link); });
+        link.addEventListener("focus", () => { if (link.matches(":focus-visible")) to(link); });
+        link.addEventListener("blur", away);
+      }
+      nav.addEventListener("pointerleave", () => {
+        const held = nav.querySelector("a:not(.button):focus-visible");
+        if (held) to(held); else nav.classList.remove("is-lit");
+      });
+      nav.classList.add("has-glow");
+    }
+  }
+
   // ---------- les boutons ----------
   // Le trait de lumière qui borde un bouton se rassemble sous la souris, et un
   // clic fait monter un petit lever de soleil, dans le bouton et à l'horizon.
@@ -602,6 +635,12 @@ void main() {
         else spot.link.removeAttribute("aria-current");
       });
       mapSpots.here = here;
+      // Le menu du haut marque aussi la section où l'on est, d'une petite étoile.
+      const id = "#" + mapSpots[here].section.id;
+      for (const link of topBar.querySelectorAll('.top__nav a[href^="#"]')) {
+        if (link.getAttribute("href") === id) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      }
     }
     const from = mapSpots[here], to = mapSpots[Math.min(here + 1, mapSpots.length - 1)];
     mapSpots.dot.setAttribute("cx", (from.x + (to.x - from.x) * along).toFixed(2));
@@ -764,7 +803,7 @@ void main() {
   start(reveals);
   start(skyMap);
   start(measure);
-  start(buttons);
+  start(buttons); start(glows);
   window.addEventListener("scroll", onScroll, { passive: true });
   start(entrance);
   window.velaReady = true;   // sinon la page se montre seule (index.html)
