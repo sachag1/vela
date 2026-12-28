@@ -134,31 +134,65 @@ code { border-bottom-width: 1px; }
 
 /* ---------- Le bouton : la lanterne ---------- */
 
+/* Une lanterne taillée comme l'arête de l'horizon : un dessus clair, un
+   dessous plus chaud, un liseré de lumière et un halo qui déborde. */
 .button {
+  position: relative; isolation: isolate; overflow: hidden;
   display: inline-flex; align-items: center; gap: 0.7rem;
   padding: 0.95rem 1.55rem 0.95rem 1.3rem;
   border-radius: 999px;
-  background: var(--lantern);
+  background: linear-gradient(to bottom, oklch(0.9 0.12 86), var(--lantern) 52%, oklch(0.75 0.16 62));
   color: oklch(0.2 0.05 60);
   font-weight: 500; font-size: var(--text-base); line-height: 1; letter-spacing: 0;
   text-decoration: none; white-space: nowrap;
-  box-shadow: 0 0 0 1px oklch(0.9 0.12 85 / 0.5) inset, 0 10px 44px -10px var(--lantern-glow);
-  transition: background-color 220ms var(--ease-quart), box-shadow 320ms var(--ease-quart), transform 160ms var(--ease-quart);
+  box-shadow:
+    0 1px 0 oklch(0.98 0.05 92 / 0.9) inset,
+    0 -1px 0 oklch(0.56 0.15 52 / 0.55) inset,
+    0 0 0 1px oklch(0.9 0.12 85 / 0.4),
+    0 10px 44px -10px var(--lantern-glow),
+    0 0 42px -8px oklch(0.62 0.19 262 / 0.6);
+  transition: box-shadow 320ms var(--ease-quart), transform 160ms var(--ease-quart), filter 220ms var(--ease-quart);
+}
+/* Un reflet qui traverse la lanterne quand on s'en approche. */
+.button::after {
+  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit;
+  background: linear-gradient(105deg, transparent 32%, oklch(1 0 0 / 0.55) 50%, transparent 68%);
+  translate: -110% 0;
+  transition: translate 700ms var(--ease-out);
 }
 .button svg { width: 1.05rem; height: 1.05rem; flex: none; }
-.button:hover { background: var(--lantern-hot); box-shadow: 0 0 0 1px oklch(0.94 0.1 88 / 0.7) inset, 0 14px 70px -8px var(--lantern-glow), 0 0 26px -4px var(--lantern-glow); }
+.button:hover {
+  filter: brightness(1.05);
+  box-shadow:
+    0 1px 0 oklch(0.99 0.04 92) inset,
+    0 -1px 0 oklch(0.56 0.15 52 / 0.55) inset,
+    0 0 0 1px oklch(0.94 0.1 88 / 0.7),
+    0 14px 70px -8px var(--lantern-glow),
+    0 0 30px -4px var(--lantern-glow),
+    0 0 60px -8px oklch(0.62 0.19 262 / 0.75);
+}
+.button:hover::after { translate: 110% 0; }
+[dir="rtl"] .button::after { translate: 110% 0; }
+[dir="rtl"] .button:hover::after { translate: -110% 0; }
 .button:active { transform: scale(0.975); }
 .button:focus-visible { outline-color: var(--lantern-hot); }
-.button--small { padding: 0.62rem 1.05rem; font-size: var(--text-sm); box-shadow: 0 0 0 1px oklch(0.9 0.12 85 / 0.5) inset; }
+.button--small { padding: 0.62rem 1.05rem; font-size: var(--text-sm); box-shadow: 0 1px 0 oklch(0.98 0.05 92 / 0.9) inset, 0 0 0 1px oklch(0.9 0.12 85 / 0.4), 0 0 26px -8px var(--lantern-glow); }
 .button--large { padding: 1.15rem 1.9rem 1.15rem 1.6rem; font-size: 1.1875rem; }
 
+/* Le lien discret : une pastille de verre, bordée comme le halo. */
 .quiet-link {
-  color: var(--moon-100); font-size: var(--text-base);
-  text-decoration: underline; text-decoration-color: var(--hair-strong); text-decoration-thickness: 1px; text-underline-offset: 0.3em;
-  transition: text-decoration-color 200ms var(--ease-quart);
-  padding-block: 0.6rem;
+  display: inline-flex; align-items: center;
+  padding: 0.9rem 1.3rem; border-radius: 999px;
+  color: var(--moon-100); font-size: var(--text-base); line-height: 1; text-decoration: none; white-space: nowrap;
+  background: oklch(0.6 0.08 258 / 0.12);
+  box-shadow: 0 0 0 1px oklch(0.8 0.08 250 / 0.3) inset, 0 1px 0 oklch(0.95 0.03 245 / 0.35) inset;
+  -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3);
+  transition: background-color 220ms var(--ease-quart), box-shadow 320ms var(--ease-quart);
 }
-.quiet-link:hover { text-decoration-color: var(--moon-100); }
+.quiet-link:hover {
+  background: oklch(0.6 0.1 258 / 0.22);
+  box-shadow: 0 0 0 1px oklch(0.82 0.1 250 / 0.6) inset, 0 1px 0 oklch(0.97 0.02 245 / 0.6) inset, 0 0 34px -8px oklch(0.62 0.19 262 / 0.8);
+}
 
 /* ---------- Le ciel étoilé, derrière tout ---------- */
 
@@ -185,9 +219,23 @@ html { scroll-padding-top: 5rem; }
 }
 .brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--moon-100); text-decoration: none; font-weight: 500; font-size: 1.125rem; letter-spacing: -0.01em; padding-block: 0.35rem; }
 .brand__mark { width: 1.35rem; height: auto; fill: currentColor; }
-.top__nav { display: flex; align-items: center; gap: clamp(1rem, 2.4vw, 2.2rem); font-size: var(--text-sm); }
-.top__nav a:not(.button) { color: var(--moon-300); text-decoration: none; padding-block: 0.6rem; transition: color 200ms var(--ease-quart); }
-.top__nav a:not(.button):hover { color: var(--moon-100); }
+/* Le menu : une capsule de verre posée sur le ciel, chaque lien une pastille. */
+.top__nav {
+  display: flex; align-items: center; gap: 0.15rem; font-size: var(--text-sm);
+  padding: 0.3rem; border-radius: 999px;
+  background: oklch(0.2 0.05 260 / 0.42);
+  box-shadow: 0 0 0 1px oklch(0.8 0.08 250 / 0.2) inset, 0 1px 0 oklch(0.95 0.03 245 / 0.22) inset, 0 12px 40px -18px oklch(0.05 0.03 262 / 0.9);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
+  transition: background-color 400ms var(--ease-quart), box-shadow 400ms var(--ease-quart);
+}
+/* Sur la barre pleine, la capsule s'efface : un seul verre à la fois. */
+.top.is-solid .top__nav, .plain .top__nav { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.top__nav a:not(.button) {
+  color: var(--moon-300); text-decoration: none; padding: 0.6rem 0.95rem; border-radius: 999px; line-height: 1;
+  transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart), box-shadow 200ms var(--ease-quart);
+}
+.top__nav a:not(.button):hover { color: var(--moon-100); background: oklch(0.7 0.1 255 / 0.16); box-shadow: 0 0 0 1px oklch(0.82 0.1 250 / 0.28) inset; }
+.top__nav .button { margin-inline-start: 0.35rem; }
 
 /* ---------- 1. L'arrivée ---------- */
 
@@ -231,7 +279,7 @@ html { scroll-padding-top: 5rem; }
 }
 .arrival__name span { display: block; }
 .arrival__line { font-size: var(--text-lg); line-height: 1.5; color: var(--moon-100); max-width: 31rem; text-shadow: 0 1px 24px oklch(0.1 0.03 262 / 0.8); }
-.arrival__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.75rem; margin-top: clamp(1.5rem, 3.6vh, 2.4rem); }
+.arrival__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; margin-top: clamp(1.5rem, 3.6vh, 2.4rem); }
 .arrival__note { margin-top: 1.15rem; font-size: var(--text-sm); color: var(--moon-300); }
 
 .arrival__down {
@@ -572,7 +620,7 @@ html:not(.js) .sky__chart { display: none; }
 /* Le « a » final sort de sa boîte (lettres resserrées) : on lui rend la place. */
 [dir="rtl"] .arrival__name { margin-inline: 0; padding-inline-start: 0.062em; }
 [dir="rtl"] #arrival-film { transform-origin: 38% 70%; }
-[dir="rtl"] .film :is(.film__still, .film__video) { scale: -1 1; }
+[dir="rtl"] .film :is(.film__still, .film__water) { scale: -1 1; }
 [dir="rtl"] .arrival__shade {
   background:
     linear-gradient(to top, oklch(0.1 0.03 262 / 0.72), transparent 46%),
@@ -588,7 +636,8 @@ html:not(.js) .sky__chart { display: none; }
 @media (max-width: 480px) {
   .is-translated main .button { max-width: 100%; white-space: normal; text-align: start; line-height: 1.35; }
   .top .brand { flex: none; }
-  .is-translated .top__nav { gap: 0.9rem; }
+  .is-translated .top__nav { gap: 0; }
+  .is-translated .top__nav a:not(.button) { padding-inline: 0.6rem; }
   .is-translated .top__nav a { white-space: nowrap; }
   .is-translated .top__nav a[href^="/"]:not(.button),
   .is-long .top__nav a[href*="github.com"]:not(.button) { display: none; }

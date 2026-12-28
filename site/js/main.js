@@ -1,5 +1,5 @@
-// Vela, le site : le ciel étoilé, la constellation qui se trace, le fondu du
-// film de l'arrivée, les apparitions et la démonstration du panneau latéral.
+// Vela, le site : le ciel étoilé, la constellation qui se trace, l'horizon animé
+// de l'arrivée et son fondu, les apparitions et la démonstration du panneau latéral.
 (() => {
   "use strict";
 
@@ -240,6 +240,7 @@
 
   // ---------- le défilement ----------
   const arrivalFilm = document.getElementById("arrival-film");
+  const departureFilm = document.getElementById("departure-film");
   let faded = false;   // le film de l'arrivée est devenu invisible
   function measure() {
     scrollY = window.scrollY;
@@ -250,6 +251,9 @@
     arrival.style.setProperty("--p", p.toFixed(4));
     arrival.style.setProperty("--text", (1 - smooth(clamp(p / 0.3))).toFixed(4));
     arrival.style.setProperty("--fade", (1 - smooth(clamp((p - 0.32) / 0.6))).toFixed(4));
+    arrivalFilm.rise = p;
+    const last = departureFilm.getBoundingClientRect();
+    departureFilm.rise = clamp((view - last.top) / Math.max(1, last.height));
     if (p >= 0.92 !== faded) { faded = !faded; arrivalFilm.dispatchEvent(new Event("fade")); }
     arrival.classList.toggle("is-gone", p > 0.31);   // le texte effacé ne se clique plus
     starAlpha = smooth(clamp((p - 0.3) / 0.55));
@@ -293,9 +297,10 @@
     requestAnimationFrame(loop);
   }
 
-  // ---------- la mer ----------
-  // Un dégradé sombre qui bouge lentement, comme de l'eau la nuit, dessiné par
-  // la carte graphique au rythme de l'écran. L'image fixe reste dessous : elle
+  // ---------- l'horizon ----------
+  // Un astre sombre, son arête de lumière, un halo qui part en poussière et le
+  // soleil qui se lève derrière quand on descend dans la page. Dessiné par la
+  // carte graphique au rythme de l'écran. L'image fixe reste dessous : elle
   // seule se voit sans WebGL, sur petit écran ou quand on préfère le calme.
   const WATER_START = 40;   // l'instant que montrent les images fixes, en secondes
   const WATER = `
@@ -303,36 +308,82 @@ precision highp float;
 uniform vec2 size;
 uniform float time;
 uniform float seed;
+uniform float rise;
+uniform vec3 pointer;   // la souris : sa place, et sa présence de 0 à 1
 float hash(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);
 }
-// La hauteur de l'eau : quelques longues ondes qui se tordent l'une l'autre.
-float height(vec2 p, float t) {
-  p = mat2(0.94, -0.34, 0.34, 0.94) * p * vec2(1.5, 2.4) + seed * vec2(3.1, 1.7);
-  p += 0.55 * vec2(sin(p.y * 1.25 + t), sin(p.x * 0.9 - t * 0.7));
-  p += 0.32 * vec2(sin(p.y * 2.3 - t * 0.6 + 1.7), cos(p.x * 1.7 + t * 0.5));
-  return 0.6 * sin(p.y * 2.6 + 1.1 * sin(p.x * 1.15 + t * 0.8)) + 0.4 * sin(p.y * 4.3 - p.x * 1.3 - t * 1.1 + 0.6 * sin(p.x * 2.1 - t * 0.4));
+vec3 stars(vec2 p) {
+  vec3 sum = vec3(0.0);
+  for (int layer = 0; layer < 2; layer++) {
+    float cell = layer == 0 ? 26.0 : 11.0;
+    vec2 g = p * cell, id = floor(g), f = fract(g) - 0.5;
+    float chosen = hash(id + float(layer) * 19.0);
+    vec2 at = (vec2(hash(id + 3.1), hash(id + 7.7)) - 0.5) * 0.7;
+    vec2 d = (f - at) / cell;
+    float lit = step(layer == 0 ? 0.80 : 0.93, chosen);
+    float twinkle = 0.62 + 0.38 * sin(time * (0.7 + 2.0 * hash(id + 1.3)) + 40.0 * chosen);
+    float core = exp(-dot(d, d) * (layer == 0 ? 900000.0 : 260000.0));
+    float cross = layer == 1 ? exp(-abs(d.x) * 2600.0) * exp(-abs(d.y) * 160.0) + exp(-abs(d.y) * 2600.0) * exp(-abs(d.x) * 160.0) : 0.0;
+    sum += lit * twinkle * (core * (layer == 0 ? 0.75 : 1.4) + cross * 0.55) * mix(vec3(0.75, 0.84, 1.0), vec3(1.0, 0.9, 0.78), hash(id + 5.5));
+  }
+  return sum;
 }
 void main() {
-  vec2 uv = gl_FragCoord.xy / size;
   vec2 p = (gl_FragCoord.xy - 0.5 * size) / size.y;
-  float t = time * 0.11;
-  float h = height(p, t);
-  vec2 slope = vec2(height(p + vec2(0.004, 0.0), t) - h, height(p + vec2(0.0, 0.004), t) - h) / 0.004;
-  // Un satin : la pente de l'eau, face à la lune, s'éclaire en reflets longs.
-  float facing = smoothstep(-1.0, 1.0, dot(slope, vec2(0.45, 0.89)) * 0.17);
-  float glint = pow(facing, 6.0);
-  // Plus de lumière vers la droite, le calme en haut, en bas et sous le texte.
-  float light = smoothstep(-0.6, 0.8, p.x) * smoothstep(1.05, 0.55, uv.y) * smoothstep(-0.1, 0.3, uv.y);
-  vec3 deep = vec3(0.020, 0.034, 0.082);
-  vec3 mid = vec3(0.170, 0.245, 0.430);
-  vec3 moon = vec3(0.70, 0.78, 0.92);
-  vec3 colour = mix(deep, mid, facing * facing * (0.3 + 0.7 * light));
-  colour += moon * glint * (0.1 + 0.62 * light);
-  // Un grain d'un demi-niveau, pour que le sombre ne se découpe pas en bandes.
-  colour += (hash(gl_FragCoord.xy + fract(time) * 61.0) - 0.5) / 255.0;
+  vec2 mouse = pointer.xy;
+  if (seed > 0.5) { p.x = -p.x; mouse.x = -mouse.x; }
+  float t = time * 0.05;
+  // La souris : tout le décor se décale un peu, et la lumière vient à elle.
+  p += mouse * 0.02 * pointer.z;
+  vec2 reach = p - mouse;
+  float near = exp(-dot(reach, reach) * 11.0) * pointer.z;
+  // Le bord de l'astre : un très grand cercle qui respire, ondule à peine, et
+  // monte dans le cadre à mesure qu'on descend dans la page.
+  float radius = 1.58;
+  vec2 centre = vec2(0.62 + 0.09 * sin(t * 1.3) - 0.10 * rise, -1.52 + 0.06 * sin(t * 1.7) + 0.34 * rise);
+  vec2 from = p - centre;
+  float d = length(from) - radius;
+  d += 0.022 * sin(p.x * 2.6 + t * 2.4) + 0.012 * sin(p.x * 5.2 - t * 1.8);
+  d -= 0.03 * near;   // le bord se soulève vers la souris
+  // La poussière scintille : chaque grain passe doucement d'une valeur à l'autre.
+  float beat = time * 1.6;
+  float dust = mix(hash(gl_FragCoord.xy + floor(beat) * 13.0), hash(gl_FragCoord.xy + (floor(beat) + 1.0) * 13.0), smoothstep(0.0, 1.0, fract(beat)));
+  vec3 colour = vec3(0.012, 0.016, 0.034) + vec3(0.0, 0.006, 0.02) * (0.5 - p.y);
+  float sky = smoothstep(-0.0015, 0.0015, d);
+  // Les étoiles sont plus loin : elles glissent moins vite que l'astre.
+  colour += stars(p + vec2(t * 0.03, -0.12 * rise)) * sky * smoothstep(0.02, 0.3, d) * (1.0 + 2.5 * near);
+  // Le soleil, encore caché : un point du bord qui s'éclaire et se déplace.
+  float angle = atan(from.x, from.y);
+  float where = -0.20 + 0.07 * sin(t * 1.1) + 0.16 * rise;
+  float sun = exp(-pow((angle - where) / (0.09 + 0.05 * rise), 2.0));
+  float dawn = 0.35 + 0.65 * smoothstep(0.0, 0.7, rise);
+  // Le halo : dense au bord, puis une poussière de plus en plus rare.
+  float far = max(d, 0.0);
+  float halo = exp(-far * (5.5 - 2.2 * rise)) * (1.0 + 0.7 * sun * dawn + 0.9 * near);
+  float specks = smoothstep(0.0, 0.3, min(halo, 1.0) * 1.25 - dust);
+  vec3 blue = mix(vec3(0.03, 0.12, 0.72), vec3(0.20, 0.52, 1.0), exp(-far * 13.0));
+  colour += sky * blue * (0.30 * halo + 0.95 * halo * specks);
+  // L'arête : un trait blanc, puis une frange chaude, comme un lever de soleil vu de l'espace.
+  colour += sky * vec3(1.0, 0.97, 0.92) * exp(-far * 420.0) * (1.2 + 2.6 * sun * dawn + 2.0 * near);
+  colour += sky * vec3(0.55, 0.78, 1.0) * exp(-far * 60.0) * (0.55 + 0.8 * sun * dawn);
+  float inner = max(-d, 0.0);
+  float side = 0.5 + 0.5 * sin(p.x * 1.7 + t * 1.5 + 0.6);
+  vec3 warm = mix(vec3(1.0, 0.56, 0.16), vec3(1.0, 0.26, 0.42), side);
+  float glowIn = exp(-inner * 16.0);
+  colour += (1.0 - sky) * warm * (exp(-inner * 95.0) * 0.95 + glowIn * 0.22 * smoothstep(0.0, 0.3, glowIn * 1.2 - dust)) * (1.0 + 0.9 * sun * dawn + 1.2 * near);
+  // L'éclat du soleil : un cœur chaud et un long trait horizontal.
+  vec2 spot = p - (centre + radius * vec2(sin(where), cos(where)));
+  float core = exp(-dot(spot, spot) * 90.0) + 0.45 * exp(-length(spot) * 7.0);
+  float streak = exp(-abs(spot.y) * 130.0) * exp(-abs(spot.x) * 3.2);
+  colour += vec3(1.0, 0.86, 0.66) * (core * (0.1 + 0.9 * sky) + streak * 0.8 * (0.3 + 0.7 * sky)) * dawn * 0.75;
+  // Un second arc, plus loin, à peine visible.
+  float arc = abs(length(p - vec2(-1.35, 1.25 - 0.2 * rise)) - 1.42 - 0.01 * sin(p.y * 3.0 + t * 2.0));
+  float mist = exp(-arc * 12.0);
+  colour += vec3(0.45, 0.35, 1.0) * (exp(-arc * 300.0) * 0.35 + mist * 0.10 * smoothstep(0.0, 0.3, mist - dust)) * smoothstep(0.0, 0.25, d);
+  colour += (hash(gl_FragCoord.xy) - 0.5) * 0.02;
   gl_FragColor = vec4(colour, 1.0);
 }`;
 
@@ -357,18 +408,29 @@ void main() {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     const size = gl.getUniformLocation(program, "size");
     const time = gl.getUniformLocation(program, "time");
+    const rise = gl.getUniformLocation(program, "rise");
+    const pointer = gl.getUniformLocation(program, "pointer");
     gl.uniform1f(gl.getUniformLocation(program, "seed"), Number(canvas.dataset.seed || 0));
 
-    let running = false, lost = false, began = 0, elapsed = 0;
+    let running = false, lost = false, began = 0, elapsed = 0, risen = film.rise || 0, last = 0;
+    const mouse = [0, 0, 0];   // où la lumière en est, en route vers la souris
     function frame(now) {
       if (!running || lost) return;
-      // Un point de l'écran suffit : le dégradé est doux, la finesse ne s'y verrait pas.
+      // Un point de l'écran suffit : au-delà, la finesse ne se verrait pas.
       const wide = Math.max(1, Math.round(canvas.clientWidth)), high = Math.max(1, Math.round(canvas.clientHeight));
       if (canvas.width !== wide || canvas.height !== high) { canvas.width = wide; canvas.height = high; gl.viewport(0, 0, wide, high); }
       if (!began) began = now - elapsed;
       elapsed = now - began;
       gl.uniform2f(size, wide, high);
       gl.uniform1f(time, WATER_START + elapsed / 1000);
+      // La montée suit le défilement avec un peu de retard, sans à-coup.
+      risen += ((film.rise || 0) - risen) * (last ? 1 - Math.exp(-(now - last) / 140) : 1);
+      const aim = film.pointer || [mouse[0], mouse[1], 0];
+      const step = last ? 1 - Math.exp(-(now - last) / 220) : 1;
+      for (let k = 0; k < 3; k++) mouse[k] += (aim[k] - mouse[k]) * step;
+      last = now;
+      gl.uniform1f(rise, risen);
+      gl.uniform3f(pointer, mouse[0], mouse[1], mouse[2]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       film.classList.add("is-playing");
       requestAnimationFrame(frame);
@@ -378,11 +440,12 @@ void main() {
       if (on === running) return;
       running = on;
       began = 0;   // le temps reprend où il s'était arrêté
+      last = 0;
       if (on) requestAnimationFrame(frame);
     };
   }
 
-  // Lancée seulement à l'approche, sur grand écran, et arrêtée hors champ.
+  // Lancé seulement à l'approche, sur grand écran, et arrêté hors champ.
   function films() {
     const connection = navigator.connection;
     if (calm.matches || narrow.matches || (connection && connection.saveData)) return;
@@ -398,7 +461,20 @@ void main() {
       }
     });
     document.querySelectorAll(".film").forEach((film) => watcher.observe(film));
-    // Fondue dans le ciel, la mer de l'arrivée ne tourne plus pour rien.
+    // La souris : sa place dans le cadre de chaque horizon, comme le dessin la compte.
+    window.addEventListener("pointermove", (event) => {
+      if (event.pointerType === "touch") return;
+      for (const film of runs.keys()) {
+        if (!film.near) continue;
+        const box = film.getBoundingClientRect();
+        const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+        let x = (event.clientX - box.left) / box.width - 0.5;
+        if (root.dir === "rtl") x = -x;
+        film.pointer = [x * box.width / box.height, 0.5 - (event.clientY - box.top) / box.height, inside ? 1 : 0];
+      }
+    }, { passive: true });
+    root.addEventListener("pointerleave", () => { for (const film of runs.keys()) if (film.pointer) film.pointer[2] = 0; });
+    // Fondu dans le ciel, l'horizon de l'arrivée ne tourne plus pour rien.
     arrivalFilm.addEventListener("fade", () => {
       const run = runs.get(arrivalFilm);
       if (run) run(!faded && arrivalFilm.near);
@@ -535,8 +611,8 @@ void main() {
     try { part(); } catch (error) { console.error(error); }
   }
 
-  // L'entrée en scène : le texte se lève seul (style.css), la mer derrière lui
-  // dès que son image est prête. Le film ne se charge qu'ensuite, pour ne pas la retarder.
+  // L'entrée en scène : le texte se lève seul (style.css), l'horizon derrière lui
+  // dès que son image est prête. Le dessin animé ne démarre qu'ensuite, pour ne pas la retarder.
   function entrance() {
     const still = arrival.querySelector(".film__still");
     let done = false;
