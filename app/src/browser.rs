@@ -4618,7 +4618,7 @@ impl Render for Browser {
                                 .flex()
                                 .items_center()
                                 // (le ciel de la fenêtre sans page n'est coupé par aucun trait)
-                                .when(self.active.is_some() || self.overview.is_some() || self.settings.backdrop != "horizon", |bar| {
+                                .when(self.active.is_some() || self.overview.is_some() || !self.living_sky(), |bar| {
                                     bar.border_b_1().border_color(rgba(th().stroke))
                                 })
                                 .child(
@@ -4657,6 +4657,8 @@ impl Render for Browser {
                         .overflow_hidden()
                         .border_r_1()
                         .border_color(rgba(th().stroke))
+                        // (Chrome et Braise montent jusqu'au blanc sous les titres)
+                        .when(self.active.is_none() && self.bright_sky(), |bar| bar.bg(rgba(th().bottom << 8 | 0xd9)))
                         .child(
                             div()
                                 .absolute()

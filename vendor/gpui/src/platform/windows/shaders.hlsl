@@ -1195,6 +1195,9 @@ struct HorizonSprite {
     float3 sunrise;   // angle on the edge, daylight, height above the edge
     float3 pointer;   // place, presence
     float opacity;
+    float corner;
+    uint kind;        // planet, eclipse, chrome, ember
+    float3 colours[9]; // base, far sky, near sky, edge, two fringes, sun, warm sky, second arc
 };
 
 struct HorizonVertexOutput {
@@ -1241,14 +1244,17 @@ float3 horizon_star_layer(float2 p, float time, float cell, float seed, float ra
     return step(rarity, chosen) * twinkle * (core * strength + cross_rays) * tint;
 }
 
-float4 horizon_fragment(HorizonFragmentInput input): SV_Target {
-    HorizonSprite sprite = horizons[input.sprite_id];
-    float2 size = sprite.bounds.size;
-    // The drawing counts from the bottom left corner.
-    float2 pixel = float2(input.position.x - sprite.bounds.origin.x,
-                          sprite.bounds.origin.y + size.y - input.position.y);
+float3 horizon_stars(float2 p, float time, float fine) {
+    // In a thumbnail, a star keeps about the size of a pixel.
+    float sharp = fine * fine;
+    return horizon_star_layer(p, time, 26.0, 0.0, 0.80, 900000.0 * sharp, 0.75, 0.0)
+         + horizon_star_layer(p, time, 11.0, 19.0, 0.93, 260000.0 * sharp, 1.4, 0.55 * sharp);
+}
+
+float3 horizon_planet(HorizonSprite sprite, float2 size, float2 pixel) {
     float time = sprite.time;
     float2 p = (pixel - 0.5 * size) / size.y;
+    float fine = min(size.y / 160.0, 1.0);
     float2 mouse = sprite.pointer.xy;
     float presence = sprite.pointer.z;
     float t = time * 0.05;
@@ -1274,12 +1280,11 @@ float4 horizon_fragment(HorizonFragmentInput input): SV_Target {
     float dust = lerp(horizon_hash(pixel + floor(beat) * 13.0),
                       horizon_hash(pixel + (floor(beat) + 1.0) * 13.0),
                       smoothstep(0.0, 1.0, frac(beat)));
-    float3 colour = float3(0.012, 0.016, 0.034) + float3(0.0, 0.006, 0.02) * (0.5 - p.y);
+    float3 colour = sprite.colours[0] * (1.0 + 0.6 * (0.5 - p.y));
     float sky = smoothstep(-0.0015, 0.0015, d);
 
     float2 drift = p + float2(t * 0.03, 0.0);
-    float3 stars = horizon_star_layer(drift, time, 26.0, 0.0, 0.80, 900000.0, 0.75, 0.0)
-                 + horizon_star_layer(drift, time, 11.0, 19.0, 0.93, 260000.0, 1.4, 0.55);
+    float3 stars = horizon_stars(drift, time, fine);
     colour += stars * sky * smoothstep(0.02, 0.3, d) * (1.0 + 2.5 * near_mouse) * (1.0 - 0.5 * min(day, 1.0));
 
     // The sun: first a point of the edge lights up, then a disc comes out of it.
@@ -1292,15 +1297,15 @@ float4 horizon_fragment(HorizonFragmentInput input): SV_Target {
     float away_from_edge = max(d, 0.0);
     float halo = exp(-away_from_edge * (5.5 - 2.4 * min(day, 1.0))) * (1.0 + 0.7 * sun * dawn + 0.9 * near_mouse);
     float specks = smoothstep(0.0, 0.3, min(halo, 1.0) * 1.25 - dust);
-    float3 blue = lerp(float3(0.03, 0.12, 0.72), float3(0.20, 0.52, 1.0), exp(-away_from_edge * 13.0));
+    float3 blue = lerp(sprite.colours[1], sprite.colours[2], exp(-away_from_edge * 13.0));
     colour += sky * blue * (0.30 * halo + 0.95 * halo * specks);
 
     // The edge itself: a white line, then a warm fringe inside.
     colour += sky * float3(1.0, 0.97, 0.92) * exp(-away_from_edge * 420.0) * (1.2 + 2.6 * sun * dawn + 2.0 * near_mouse);
-    colour += sky * float3(0.55, 0.78, 1.0) * exp(-away_from_edge * 60.0) * (0.55 + 0.8 * sun * dawn);
+    colour += sky * sprite.colours[3] * exp(-away_from_edge * 60.0) * (0.55 + 0.8 * sun * dawn);
     float inner = max(-d, 0.0);
     float side = 0.5 + 0.5 * sin(along * 1.7 + t * 1.5 + 0.6);
-    float3 warm = lerp(float3(1.0, 0.56, 0.16), float3(1.0, 0.26, 0.42), side);
+    float3 warm = lerp(sprite.colours[4], sprite.colours[5], side);
     float glow_in = exp(-inner * 16.0);
     colour += (1.0 - sky) * warm
         * (exp(-inner * 95.0) * 0.95 + glow_in * 0.22 * smoothstep(0.0, 0.3, glow_in * 1.2 - dust))
@@ -1313,18 +1318,164 @@ float4 horizon_fragment(HorizonFragmentInput input): SV_Target {
     float core = exp(-away * away * 90.0) + 0.45 * exp(-away * 7.0);
     float disc = (1.0 - smoothstep(0.028, 0.05, away)) * smoothstep(0.0, 0.04, height);
     float streak = exp(-abs(spot.y) * 130.0) * exp(-abs(spot.x) * 3.2);
-    colour += float3(1.0, 0.86, 0.66) * (core * (0.1 + 0.9 * sky) + streak * 0.8 * (0.3 + 0.7 * sky)) * dawn * 0.75;
+    colour += sprite.colours[6] * (core * (0.1 + 0.9 * sky) + streak * 0.8 * (0.3 + 0.7 * sky)) * dawn * 0.75;
     colour += sky * (float3(1.0, 0.95, 0.86) * disc * 1.2
-        + float3(1.0, 0.58, 0.28) * exp(-away * 3.4) * 0.3 * smoothstep(0.4, 1.0, day));
+        + sprite.colours[7] * exp(-away * 3.4) * 0.3 * smoothstep(0.4, 1.0, day));
 
     // A second arc, further away, barely visible.
     float arc = abs(length(p - float2(-1.35, 1.25)) - 1.42 - 0.01 * sin(p.y * 3.0 + t * 2.0));
     float mist = exp(-arc * 12.0);
-    colour += float3(0.45, 0.35, 1.0)
+    colour += sprite.colours[8]
         * (exp(-arc * 300.0) * 0.35 + mist * 0.10 * smoothstep(0.0, 0.3, mist - dust))
         * smoothstep(0.0, 0.25, d);
     colour += (horizon_hash(pixel) - 0.5) * 0.02;
-    return float4(saturate(colour), sprite.opacity);
+    return colour;
+}
+
+float horizon_noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return lerp(lerp(horizon_hash(i), horizon_hash(i + float2(1.0, 0.0)), f.x),
+                lerp(horizon_hash(i + float2(0.0, 1.0)), horizon_hash(i + float2(1.0, 1.0)), f.x), f.y);
+}
+
+float horizon_sheet(float2 p) {
+    float sum = 0.0;
+    float weight = 0.5;
+    [unroll] for (int i = 0; i < 3; i++) {
+        sum += weight * horizon_noise(p);
+        p = float2(1.6 * p.x - 1.2 * p.y, 1.2 * p.x + 1.6 * p.y) + 7.3;
+        weight *= 0.5;
+    }
+    return sum / 0.875;
+}
+
+// A slow liquid: noise displaced by noise, twice.
+float horizon_flow(float2 p, float t) {
+    float2 a = float2(horizon_sheet(p + float2(0.0, t)), horizon_sheet(p + float2(5.2, 1.3 - t)));
+    float2 b = float2(horizon_sheet(p + 2.2 * a + float2(1.7, 9.2) + 0.6 * t),
+                      horizon_sheet(p + 2.2 * a + float2(8.3, 2.8) - 0.5 * t));
+    return horizon_sheet(p + 2.4 * b);
+}
+
+float3 horizon_eclipse(HorizonSprite sprite, float2 size, float2 pixel) {
+    float2 p = (pixel - 0.5 * size) / size.y;
+    float time = sprite.time;
+    float t = time * 0.05;
+    float day = saturate(sprite.sunrise.y);
+    p += sprite.pointer.xy * 0.02 * sprite.pointer.z;
+    float2 ray = p - float2(0.0, 0.02);
+    float r = length(ray);
+    const float radius = 0.285;
+    float d = r - radius;
+    float away = max(d, 0.0);
+    float2 u = ray / max(r, 0.001);
+
+    // The corona: long uneven tongues, then fine threads.
+    float dust = horizon_hash(pixel + 7.0);
+    float wide = horizon_sheet(u * 1.5 + float2(3.0 + t * 0.7, 8.0));
+    float fine = horizon_noise(u * 17.0 + float2(t * 1.6, away * 3.0));
+    float thin = horizon_noise(u * 46.0 + float2(9.0, t * 2.0 - away * 5.0));
+    float body = exp(-away * lerp(11.0, 2.1, smoothstep(0.28, 0.72, wide)));
+    float threads = 0.35 + 0.75 * fine * fine + 0.55 * thin * thin;
+    float outside = smoothstep(-0.0015, 0.0015, d);
+    float grown = 0.45 + 0.55 * day;
+    float3 colour = float3(0.008, 0.011, 0.026)
+        + horizon_stars(p + float2(t * 0.03, 0.0), time, min(size.y / 160.0, 1.0)) * outside * smoothstep(0.06, 0.35, d);
+    float3 tint = lerp(float3(0.10, 0.17, 0.72), float3(0.62, 0.76, 1.0), exp(-away * 7.0));
+    float specks = smoothstep(0.0, 0.3, body * threads * 1.3 - dust * 0.8);
+    colour += outside * grown * tint * body * threads * (0.55 + 0.75 * specks);
+    colour += outside * float3(1.0, 0.98, 0.94) * (exp(-away * 300.0) * 1.5 + exp(-away * 34.0) * 0.5 * threads) * grown;
+    colour += outside * float3(1.0, 0.22, 0.34) * exp(-away * 120.0)
+        * smoothstep(0.55, 0.8, horizon_noise(u * 6.0 + float2(2.0, t))) * 1.2;
+
+    // The first ray of the sun, on the edge.
+    float a = 0.72 + 0.10 * sin(t * 1.2);
+    float2 s = ray - radius * float2(sin(a), cos(a));
+    float spot = length(s);
+    float2 q = float2(0.8 * s.x - 0.6 * s.y, 0.6 * s.x + 0.8 * s.y);
+    float rays = exp(-abs(q.y) * 150.0 - abs(q.x) * 5.0) + exp(-abs(q.x) * 150.0 - abs(q.y) * 7.0);
+    colour += smoothstep(0.2, 1.0, day) * (0.12 + 0.88 * outside)
+        * (float3(1.0, 0.93, 0.8) * (exp(-spot * spot * 900.0) * 2.2 + 0.6 * exp(-spot * 12.0))
+           + float3(1.0, 0.85, 0.62) * rays * 0.75);
+    return colour + (horizon_hash(pixel) - 0.5) * 0.02;
+}
+
+float3 horizon_chrome(HorizonSprite sprite, float2 size, float2 pixel) {
+    float2 p = (pixel - 0.5 * size) / size.y;
+    float2 p0 = p;
+    // It pours in quickly, then settles.
+    float t = sprite.time * 0.035 - 0.35 * (1.0 - saturate(sprite.sunrise.y));
+    p += sprite.pointer.xy * 0.04 * sprite.pointer.z;
+    float2 q = p * float2(0.42, 0.80) + float2(p.y * 0.25 + 3.0, 1.0);
+    const float e = 0.006;
+    float v = horizon_flow(q, t);
+    float2 slope = float2(horizon_flow(q + float2(e, 0.0), t) - v, horizon_flow(q + float2(0.0, e), t) - v) / e;
+    float3 n = normalize(float3(-slope * 0.6, 1.0));
+    float k = n.y * 1.5 + n.x * 0.8 + v * 1.6;
+    float b = (0.5 + 0.5 * sin(k * 3.7 + p.x * 1.2 + 0.9)) * lerp(0.42, 1.0, smoothstep(0.10, 0.75, length(p * float2(0.75, 1.7))));
+    float3 colour = lerp(float3(0.008, 0.012, 0.03), float3(0.11, 0.17, 0.33), smoothstep(0.3, 0.8, b));
+    colour = lerp(colour, float3(0.62, 0.72, 0.9), smoothstep(0.82, 0.92, b));
+    colour = lerp(colour, float3(1.0, 1.0, 1.0), smoothstep(0.95, 0.985, b));
+    float gold = smoothstep(0.45, 0.85, 0.5 + 0.5 * sin(k * 1.9 + 1.1)) * smoothstep(0.66, 0.74, b) * (1.0 - smoothstep(0.79, 0.86, b));
+    colour = lerp(colour, float3(1.0, 0.62, 0.2), gold);
+    // The window buttons sit on it: the metal stays dark under them.
+    if (size.y >= 300.0)
+        colour *= lerp(0.22, 1.0, smoothstep(0.045, 0.13, 0.5 - p0.y));
+    return colour + (horizon_hash(pixel) - 0.5) * 0.035;
+}
+
+float3 horizon_heat(float x) {
+    float3 c = lerp(float3(1.0, 0.98, 0.9), float3(1.0, 0.8, 0.22), smoothstep(0.0, 0.07, x));
+    c = lerp(c, float3(1.0, 0.4, 0.1), smoothstep(0.05, 0.22, x));
+    c = lerp(c, float3(0.92, 0.12, 0.42), smoothstep(0.18, 0.42, x));
+    c = lerp(c, float3(0.36, 0.14, 0.86), smoothstep(0.38, 0.64, x));
+    c = lerp(c, float3(0.05, 0.1, 0.48), smoothstep(0.6, 0.86, x));
+    return lerp(c, float3(0.012, 0.018, 0.05), smoothstep(0.82, 1.25, x));
+}
+
+float3 horizon_ember(HorizonSprite sprite, float2 size, float2 pixel) {
+    float2 p = (pixel - 0.5 * size) / size.y;
+    float late = 1.0 - saturate(sprite.sunrise.y);
+    float t = sprite.time * 0.03 - 0.25 * late;
+    p += sprite.pointer.xy * 0.04 * sprite.pointer.z;
+    float w = horizon_flow(p * float2(0.75, 0.95) + float2(1.4, 6.0), t) - 0.5;
+    // The burning edge climbs from below, then settles.
+    float s = p.y - 0.42 * p.x + 0.30 + 0.10 * sin(p.x * 2.3 + t * 3.0) + w * 0.62 + 0.3 * late;
+    float a = -s * 2.1 + 0.05 * (horizon_sheet(p * float2(5.0, 9.0) + float2(0.0, -t * 8.0)) - 0.5) * smoothstep(0.0, 0.1, -s);
+    float3 colour = lerp(float3(0.006, 0.008, 0.02), horizon_heat(a), smoothstep(-0.004, 0.002, a));
+    colour += float3(1.0, 0.36, 0.12) * exp(-max(s, 0.0) * 16.0) * 0.30 * step(0.0, s) * (0.55 + 0.9 * horizon_hash(pixel + 9.0));
+    colour *= 0.86 + 0.32 * horizon_hash(pixel + 5.0) * smoothstep(0.1, 0.8, a);
+    return colour + (horizon_hash(pixel) - 0.5) * 0.03;
+}
+
+float3 horizon_colour(HorizonSprite sprite, float2 size, float2 pixel) {
+    [branch] switch (sprite.kind) {
+        case 1: return horizon_eclipse(sprite, size, pixel);
+        case 2: return horizon_chrome(sprite, size, pixel);
+        case 3: return horizon_ember(sprite, size, pixel);
+        default: return horizon_planet(sprite, size, pixel);
+    }
+}
+
+float4 horizon_fragment(HorizonFragmentInput input): SV_Target {
+    HorizonSprite sprite = horizons[input.sprite_id];
+    float2 size = sprite.bounds.size;
+    // The drawing counts from the bottom left corner.
+    float2 pixel = float2(input.position.x - sprite.bounds.origin.x,
+                          sprite.bounds.origin.y + size.y - input.position.y);
+    // A thumbnail takes four samples per pixel: its lines are thinner than one.
+    int side = size.y < 300.0 ? 2 : 1;
+    float3 colour = float3(0.0, 0.0, 0.0);
+    [loop] for (int i = 0; i < side * side; i++) {
+        float2 shift = (float2(i % side, i / side) + 0.5) / side - 0.5;
+        colour += saturate(horizon_colour(sprite, size, pixel + shift));
+    }
+    float2 corner = abs(pixel - 0.5 * size) - 0.5 * size + sprite.corner;
+    float edge = length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0) - sprite.corner;
+    float cover = sprite.corner > 0.0 ? saturate(0.5 - edge) : 1.0;
+    return float4(colour / (side * side), sprite.opacity * cover);
 }
 
 /*

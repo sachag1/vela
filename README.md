@@ -53,9 +53,10 @@ timings; the code is new, because almost everything under Orbit is Mac-specific.
   and Vela downloads it, keeps its Store identity, and loads it. Turn each one
   on or off, open its window or options page in a tab, or remove it. Only the
   recent format (Manifest V3) is loaded, and Vela does not vet them.
-- **A quiet look**: dark tones, the Geist typeface, five sober themes, a sunrise
-  seen from space when no page is open, and a
-  discreet liquid glass whose refraction is the
+- **A quiet look**: dark tones, the Geist typeface, eight animated backgrounds
+  when no page is open (a sunrise seen from space in five colors, an eclipse,
+  liquid chrome, embers) with buttons and panels to match, four plain themes,
+  and a discreet liquid glass whose refraction is the
   [liquid-glass-js](https://github.com/dashersw/liquid-glass-js) math ported
   from GLSL to Rust.
 - **Downloads** (`Ctrl+J`): Vela's own panel instead of the engine's flyout,

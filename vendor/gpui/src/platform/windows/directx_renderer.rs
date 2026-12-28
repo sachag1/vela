@@ -576,8 +576,8 @@ impl DirectXRenderer {
         if surfaces.is_empty() {
             return Ok(());
         }
-        // Vela: the only surfaces on Windows are the sunrise of the empty window,
-        // always behind everything, and the glass of the buttons.
+        // Vela: the only surfaces on Windows are the skies (behind the empty
+        // window, or small in the settings) and the glass of the buttons.
         let mut horizons = Vec::new();
         let mut glasses = Vec::new();
         for surface in surfaces {

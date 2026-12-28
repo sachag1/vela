@@ -29,7 +29,7 @@ use crate::{
     engine::Cmd,
     import::{self, Source},
     keys::Command,
-    settings::{self, th, THEMES},
+    settings::{self, th},
     tour::{self, Feature, Link, Saved, Start, Step},
 };
 
@@ -52,6 +52,7 @@ const FADE: f32 = 0.22;
 enum Control {
     Language(bool),
     Theme(usize),
+    Sky(usize),
     Import(usize),
     Blocker,
     Default,
@@ -69,6 +70,7 @@ impl Control {
         match self {
             Control::Language(french) => 1 + french as usize,
             Control::Theme(index) => 10 + index,
+            Control::Sky(index) => 70 + index,
             Control::Import(index) => 30 + index,
             Control::Blocker => 50,
             Control::Default => 51,
@@ -396,7 +398,8 @@ impl Browser {
         match run.step() {
             Step::Welcome => {
                 controls.extend([Control::Language(true), Control::Language(false)]);
-                controls.extend((0..THEMES.len()).map(Control::Theme));
+                controls.extend((0..settings::skies().len()).map(Control::Sky));
+                controls.extend((0..=settings::plain_themes().len()).map(Control::Theme));
             }
             Step::Import => {
                 for (index, source) in run.sources.iter().enumerate() {
@@ -437,20 +440,25 @@ impl Browser {
         if !run.keyboard() {
             return false;
         }
-        let step = match key {
-            "tab" if shift => -1,
-            "tab" | "right" | "down" => 1,
-            "left" | "up" => -1,
-            "escape" => {
-                self.tour_close(tour::SKIPPED, window, cx);
-                return true;
-            }
-            "enter" | "space" => {
-                let focus = run.focus;
-                self.tour_press(focus, window, cx);
-                return true;
-            }
-            _ => return false,
+        let step = match (key, run.focus) {
+            // (les fonds sont rangés par quatre)
+            ("down", Control::Sky(index)) if run.ring => if index < 4 { 4 } else { 8 - index as i32 },
+            ("up", Control::Sky(index)) if run.ring => if index < 4 { -1 - index as i32 } else { -4 },
+            _ => match key {
+                "tab" if shift => -1,
+                "tab" | "right" | "down" => 1,
+                "left" | "up" => -1,
+                "escape" => {
+                    self.tour_close(tour::SKIPPED, window, cx);
+                    return true;
+                }
+                "enter" | "space" => {
+                    let focus = run.focus;
+                    self.tour_press(focus, window, cx);
+                    return true;
+                }
+                _ => return false,
+            },
         };
         let controls = self.tour_controls(run);
         let at = controls.iter().position(|control| *control == run.focus).unwrap_or(0) as i32;
@@ -475,10 +483,16 @@ impl Browser {
                 self.settings.save();
             }
             Control::Theme(index) => {
-                let id = THEMES[index.min(THEMES.len() - 1)].id;
-                self.settings.theme = id.to_string();
-                settings::set_theme(id);
+                // Le premier choix : les couleurs du fond.
+                let plain = index.checked_sub(1).and_then(|index| settings::plain_themes().get(index));
+                self.settings.choose_theme(plain.map(|theme| theme.id));
                 self.settings.save();
+            }
+            Control::Sky(index) => {
+                if let Some(theme) = settings::skies().get(index) {
+                    self.choose_backdrop(theme.id);
+                    self.settings.save();
+                }
             }
             Control::Import(index) => self.tour_import(index, cx),
             Control::Blocker => self.install_blocker(cx),
@@ -595,6 +609,7 @@ impl Browser {
                 self.tour_key(key, shift, window, cx);
             }
             "lang" => self.tour_press(Control::Language(value == "fr"), window, cx),
+            "sky" => self.tour_press(Control::Sky(value.parse().unwrap_or(0)), window, cx),
             "theme" => self.tour_press(Control::Theme(value.parse().unwrap_or(0)), window, cx),
             "offer" => self.tour.offer = Some((value.to_string(), Instant::now())),
             // le raccourci de l'étape, comme s'il venait du clavier
@@ -882,8 +897,8 @@ impl Browser {
             Step::Welcome => (
                 t("Bienvenue dans Vela", "Welcome to Vela"),
                 t(
-                    "Un tour d'une minute, à faire dans le vrai navigateur. Choisissez d'abord votre langue et votre thème.",
-                    "A one-minute tour, right in the real browser. First pick your language and theme.",
+                    "Un tour d'une minute, à faire dans le vrai navigateur. Choisissez d'abord votre langue et votre page d'accueil.",
+                    "A one-minute tour, right in the real browser. First pick your language and home page.",
                 ),
             ),
             Step::Import => (
@@ -993,18 +1008,28 @@ impl Browser {
                     self.tour_button(Control::Language(true), "Français", look(french), focused(Control::Language(true)), cx),
                     self.tour_button(Control::Language(false), "English", look(!french), focused(Control::Language(false)), cx),
                 ];
-                let themes = THEMES
-                    .iter()
-                    .enumerate()
-                    .map(|(index, theme)| {
-                        let control = Control::Theme(index);
-                        let chosen = self.settings.theme == theme.id;
-                        self.tour_button(control, t(theme.french, theme.english), look(chosen), focused(control), cx)
-                    })
-                    .collect();
+                let skies = super::horizon::choices().enumerate().map(|(index, (id, label, sky))| {
+                    let control = Control::Sky(index);
+                    super::horizon::tile(label, sky, false, self.settings.backdrop == id, focused(control))
+                        .id(("tour-control", control.code()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(run) = &mut this.tour.run {
+                                run.ring = false;
+                            }
+                            this.tour_press(control, window, cx)
+                        }))
+                });
+                let skies = div().mt(px(14.)).grid().grid_cols(4).gap(px(10.)).children(skies.collect::<Vec<_>>());
+                let matched = Control::Theme(0);
+                let mut themes = vec![self.tour_button(matched, t("Assorties", "Matching"), look(self.settings.matched()), focused(matched), cx)];
+                themes.extend(settings::plain_themes().iter().enumerate().map(|(index, theme)| {
+                    let control = Control::Theme(index + 1);
+                    self.tour_button(control, t(theme.french, theme.english), look(self.settings.theme == theme.id), focused(control), cx)
+                }));
                 body = body
                     .child(Self::tour_choice(t("Langue", "Language"), languages).mt(px(18.)))
-                    .child(Self::tour_choice(t("Thème", "Theme"), themes).mt(px(6.)));
+                    .child(skies)
+                    .child(Self::tour_choice(t("Couleurs", "Colors"), themes).mt(px(10.)));
             }
             Step::Import => {
                 let mut list = div().mt(px(14.)).flex().flex_col();

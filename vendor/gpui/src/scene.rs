@@ -671,6 +671,13 @@ pub struct Horizon {
     pub pointer: [f32; 3],
     /// 0 hides the drawing, 1 shows it fully.
     pub opacity: f32,
+    /// The radius of the corners, in pixels before scaling.
+    pub corner: f32,
+    /// What to draw: 0 the planet, 1 the eclipse, 2 the chrome, 3 the ember.
+    pub kind: u32,
+    /// The colors of the planet: base, far sky, near sky, edge, two fringes,
+    /// sun, warm sky, second arc.
+    pub colors: [[f32; 3]; 9],
 }
 
 /// Vela: a piece of dark glass whose edge is a line of light, bright near a

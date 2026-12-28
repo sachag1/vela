@@ -3198,10 +3198,12 @@ impl Window {
     ///
     /// This method should only be called as part of the paint phase of element drawing.
     #[cfg(target_os = "windows")]
-    pub fn paint_horizon(&mut self, bounds: Bounds<Pixels>, horizon: crate::Horizon) {
+    pub fn paint_horizon(&mut self, bounds: Bounds<Pixels>, mut horizon: crate::Horizon) {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
+        horizon.corner *= scale_factor;
+        horizon.opacity *= self.element_opacity();
         let bounds = bounds.scale(scale_factor);
         let content_mask = self.content_mask().scale(scale_factor);
         self.next_frame.scene.insert_primitive(crate::PaintSurface {

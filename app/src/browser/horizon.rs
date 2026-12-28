@@ -1,27 +1,31 @@
-//! Horizon : le fond de la fenêtre quand aucune page n'est ouverte. Le bord
-//! d'une planète, où le soleil se lève en quelques secondes, puis plus rien ne
-//! bouge : Vela ne redessine que si la souris passe.
+//! Le fond de la fenêtre quand aucune page n'est ouverte : le bord d'une
+//! planète, une éclipse, du métal ou de la braise (`settings::skies`). Il
+//! s'anime quelques secondes, puis plus rien ne bouge : Vela ne redessine que
+//! si la souris passe.
 //!
 //! La carte graphique dessine tout (`horizon_fragment`, dans `shaders.hlsl` de
 //! gpui). Ici, on ne tient que le temps et la souris.
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Pixels, Point, Size, Window};
+use gpui::{canvas, div, prelude::*, px, rgb, rgba, Context, Div, Pixels, Point, SharedString, Size, Window};
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
 
 use super::{motion, Browser};
+use crate::settings::{self, th, Sky};
 
 impl Browser {
     /// Le fond à dessiner, s'il n'y a rien d'autre à montrer. Seul le lever du
     /// soleil et la souris demandent d'autres images.
     pub(super) fn horizon_frame(&mut self, window: &mut Window) -> Option<gpui::Horizon> {
         let night = self.settings.backdrop == "nuit";
-        if self.active.is_some() || self.overview.is_some() || self.settings.backdrop == "uni" {
+        let sky = self.settings.sky().filter(|_| self.active.is_none() && self.overview.is_none());
+        let Some(sky) = sky else {
             self.horizon.leave();
             return None;
-        }
+        };
         let (look, again) = self.horizon.frame(self.hwnd, night);
+        let look = colored(look, sky);
         if again {
             window.request_animation_frame();
         }
@@ -29,11 +33,90 @@ impl Browser {
     }
 
     pub(super) fn horizon_touch(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active.is_none() && self.settings.backdrop == "horizon" && !self.horizon.still && !motion::reduced() {
+        if self.active.is_none() && self.panel.is_none() && self.living_sky() && !self.horizon.still && !motion::reduced() {
             self.horizon.touch(f32::from(at.x), f32::from(at.y), window.viewport_size());
             cx.notify();
         }
     }
+
+    /// Le fond choisi bouge-t-il ?
+    pub(super) fn living_sky(&self) -> bool {
+        self.settings.sky().is_some() && self.settings.backdrop != "nuit"
+    }
+
+    /// Un ciel qui peut être clair partout, y compris sous la barre latérale.
+    pub(super) fn bright_sky(&self) -> bool {
+        matches!(self.settings.sky(), Some(Sky::Chrome | Sky::Ember))
+    }
+
+    /// Un autre fond : il se lève aussitôt, derrière le panneau.
+    pub(super) fn choose_backdrop(&mut self, id: &str) {
+        self.settings.choose_backdrop(id);
+        self.horizon.leave();
+    }
+}
+
+fn colored(look: gpui::Horizon, sky: &Sky) -> gpui::Horizon {
+    let (kind, colors) = match sky {
+        Sky::Planet(colors) => (0, *colors),
+        Sky::Eclipse => (1, Default::default()),
+        Sky::Chrome => (2, Default::default()),
+        Sky::Ember => (3, Default::default()),
+    };
+    gpui::Horizon { kind, colors, ..look }
+}
+
+/// Un fond à choisir : sa miniature, dessinée comme en grand mais immobile, et
+/// son nom. `sky` : rien pour un fond uni.
+pub(super) fn tile(name: impl Into<SharedString>, sky: Option<&'static Sky>, night: bool, chosen: bool, ring: bool) -> Div {
+    let theme = th();
+    let line = match &theme.night {
+        Some(night) => night.choice_rim,
+        None => 0xffffffb3,
+    };
+    let border = match (ring, chosen) {
+        (true, _) => 0xffffffcc,
+        (_, true) => line,
+        _ => theme.stroke,
+    };
+    let picture = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            if let Some(sky) = sky {
+                let mut look = Horizon { age: FIRST, clock: EPOCH + FIRST, pace: 0.0, ..Horizon::new() }.look();
+                if night {
+                    look.sunrise = [SUN, 0.0, LOW];
+                }
+                window.paint_horizon(bounds, gpui::Horizon { corner: 7.0, ..colored(look, sky) });
+            }
+        },
+    )
+    .size_full();
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .cursor_pointer()
+        .text_size(px(11.5))
+        .text_color(rgb(if chosen { theme.text } else { theme.dim }))
+        .hover(|style| style.text_color(rgb(theme.text)))
+        .child(
+            div()
+                .h(px(62.))
+                .p(px(2.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgba(border))
+                .when(ring, |frame| frame.p(px(1.)).border_2())
+                .child(div().size_full().when(ring && chosen, |picture| picture.border_1().border_color(rgba(line))).rounded(px(7.)).bg(rgb(theme.bottom)).child(picture)),
+        )
+        .child(div().w_full().text_center().truncate().child(name.into()))
+}
+
+/// Les fonds, dans l'ordre où on les propose : identifiant, nom, dessin.
+pub(super) fn choices() -> impl Iterator<Item = (&'static str, &'static str, Option<&'static Sky>)> {
+    settings::skies().iter().map(|theme| (theme.id, crate::dev::t(theme.french, theme.english), theme.sky.as_ref()))
 }
 
 /// Le premier lever, puis ceux d'après, plus courts.
@@ -194,6 +277,7 @@ impl Horizon {
             sunrise: [SUN, day, LOW + (HIGH - LOW) * day],
             pointer: self.pointer,
             opacity: if self.pace == 0.0 { 1.0 } else { (self.age / FADE).clamp(0.0, 1.0) },
+            ..Default::default()
         }
     }
 }

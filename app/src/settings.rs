@@ -27,6 +27,8 @@ pub struct Theme {
     pub stroke: u32, // avec transparence
     /// La matière des boutons et des panneaux, si elle n'est pas un simple voile.
     pub night: Option<Night>,
+    /// Le ciel qui va avec, pour la fenêtre sans page.
+    pub sky: Option<Sky>,
 }
 
 /// Le verre de nuit du site (voir `browser/look.rs`), avec transparence sauf
@@ -57,7 +59,93 @@ pub struct Night {
     pub lamp_text_over: u32,
 }
 
-pub static THEMES: [Theme; 5] = [
+/// Ce que la carte graphique dessine quand aucune page n'est ouverte. Les
+/// couleurs d'une planète : fond, ciel loin, ciel près, liseré, deux franges,
+/// soleil, ciel chaud, second arc.
+pub enum Sky {
+    Planet([[f32; 3]; 9]),
+    Eclipse,
+    Chrome,
+    Ember,
+}
+
+/// `a`, avec `part` pour cent de `b`.
+const fn mix(a: u32, b: u32, part: u32) -> u32 {
+    let mut mixed = 0;
+    let mut shift = 0;
+    while shift < 24 {
+        let channel = (((a >> shift) & 0xff) * (100 - part) + ((b >> shift) & 0xff) * part + 50) / 100;
+        mixed |= channel << shift;
+        shift += 8;
+    }
+    mixed
+}
+
+const fn alpha(color: u32, alpha: u32) -> u32 {
+    color << 8 | alpha
+}
+
+/// Un thème assorti à son ciel, fait comme Horizon à partir de trois couleurs :
+/// le fil de lumière, sa lueur, et le verre. L'ambre de l'action principale ne
+/// change pas.
+const fn night_theme(id: &'static str, french: &'static str, english: &'static str, [rim, glow, glass]: [u32; 3], sky: Sky) -> Theme {
+    const WHITE: u32 = 0xffffff;
+    let line = mix(rim, 0x909090, 15);
+    let inner = mix(rim, glow, 60);
+    Theme {
+        id,
+        french,
+        english,
+        top: mix(glass, glow, 4),
+        bottom: mix(glass, 0, 38),
+        panel: mix(glass, glow, 5),
+        text: mix(0xeeeef2, rim, 12),
+        dim: mix(0xa4a4ac, rim, 25),
+        faint: alpha(mix(rim, WHITE, 25), 0x59),
+        note: alpha(mix(rim, WHITE, 45), 0x85),
+        hover: alpha(mix(glow, WHITE, 10), 0x1c),
+        stroke: alpha(rim, 0x24),
+        night: Some(Night {
+            glass: alpha(glass, 0xb8),
+            glass_up: alpha(mix(glass, glow, 16), 0xe6),
+            edge_hot: alpha(mix(rim, WHITE, 70), 0x66),
+            edge_rim: alpha(line, 0x4d),
+            edge_far: alpha(line, 0x1f),
+            edge_inner: alpha(inner, 0x38),
+            edge_glow: alpha(glow, 0x40),
+            choice_hot: alpha(mix(rim, WHITE, 80), 0xff),
+            choice_rim: alpha(rim, 0xcc),
+            choice_far: alpha(rim, 0x33),
+            choice_below: alpha(inner, 0x70),
+            choice_glow: alpha(glow, 0x66),
+            panel_hot: alpha(mix(rim, WHITE, 70), 0x8c),
+            panel_rim: alpha(line, 0x5c),
+            panel_far: alpha(line, 0x1f),
+            lamp_hot: 0xfff4c8ff,
+            lamp_rim: 0xfdb34cff,
+            lamp_far: 0xfdb34c38,
+            lamp_inner: 0xfdb34c4d,
+            lamp_glow: 0xf8962d73,
+            lamp_text: 0xffd068,
+            lamp_text_over: 0xffecb1,
+        }),
+        sky: Some(sky),
+    }
+}
+
+/// Les thèmes unis, avant ceux qui ont un ciel.
+const PLAIN: usize = 4;
+
+pub fn plain_themes() -> &'static [Theme] {
+    &THEMES[..PLAIN]
+}
+
+/// Les thèmes assortis à un ciel ; leur identifiant est aussi celui du ciel.
+pub fn skies() -> &'static [Theme] {
+    &THEMES[PLAIN..]
+}
+
+static THEMES: [Theme; 12] = [
     Theme {
         id: "graphite",
         french: "Graphite",
@@ -72,6 +160,7 @@ pub static THEMES: [Theme; 5] = [
         hover: 0xffffff14,
         stroke: 0xffffff14,
         night: None,
+        sky: None,
     },
     Theme {
         id: "noir",
@@ -87,6 +176,7 @@ pub static THEMES: [Theme; 5] = [
         hover: 0xffffff12,
         stroke: 0xffffff12,
         night: None,
+        sky: None,
     },
     Theme {
         id: "ardoise",
@@ -102,6 +192,7 @@ pub static THEMES: [Theme; 5] = [
         hover: 0xffffff14,
         stroke: 0xffffff14,
         night: None,
+        sky: None,
     },
     Theme {
         id: "moka",
@@ -117,6 +208,7 @@ pub static THEMES: [Theme; 5] = [
         hover: 0xffffff14,
         stroke: 0xffffff14,
         night: None,
+        sky: None,
     },
     Theme {
         id: "horizon",
@@ -155,7 +247,107 @@ pub static THEMES: [Theme; 5] = [
             lamp_text: 0xffd068,
             lamp_text_over: 0xffecb1,
         }),
+        sky: Some(Sky::Planet([
+            [0.012, 0.016, 0.034],
+            [0.03, 0.12, 0.72],
+            [0.2, 0.52, 1.0],
+            [0.55, 0.78, 1.0],
+            [1.0, 0.56, 0.16],
+            [1.0, 0.26, 0.42],
+            [1.0, 0.86, 0.66],
+            [1.0, 0.58, 0.28],
+            [0.45, 0.35, 1.0],
+        ])),
     },
+    night_theme(
+        "crepuscule",
+        "Crépuscule",
+        "Dusk",
+        [0xf0aaff, 0xce5cf0, 0x12061a],
+        Sky::Planet([
+            [0.022, 0.01, 0.034],
+            [0.34, 0.04, 0.62],
+            [0.95, 0.24, 0.72],
+            [1.0, 0.66, 0.88],
+            [1.0, 0.5, 0.22],
+            [0.62, 0.24, 1.0],
+            [1.0, 0.8, 0.66],
+            [1.0, 0.42, 0.4],
+            [0.95, 0.3, 0.62],
+        ]),
+    ),
+    night_theme(
+        "boreale",
+        "Boréale",
+        "Aurora",
+        [0x96ffda, 0x28d6a0, 0x031212],
+        Sky::Planet([
+            [0.006, 0.02, 0.024],
+            [0.0, 0.3, 0.3],
+            [0.08, 0.82, 0.54],
+            [0.6, 1.0, 0.86],
+            [0.55, 1.0, 0.36],
+            [0.1, 0.62, 0.86],
+            [0.92, 1.0, 0.8],
+            [0.5, 0.95, 0.45],
+            [0.2, 0.7, 0.85],
+        ]),
+    ),
+    night_theme(
+        "mars",
+        "Mars",
+        "Mars",
+        [0xffba96, 0xf46234, 0x180805],
+        Sky::Planet([
+            [0.032, 0.012, 0.01],
+            [0.52, 0.07, 0.03],
+            [1.0, 0.36, 0.11],
+            [1.0, 0.72, 0.48],
+            [0.36, 0.66, 1.0],
+            [0.2, 0.36, 1.0],
+            [0.62, 0.84, 1.0],
+            [0.4, 0.62, 1.0],
+            [0.9, 0.32, 0.18],
+        ]),
+    ),
+    night_theme(
+        "argent",
+        "Argent",
+        "Silver",
+        [0xe2e8f0, 0xbec8d6, 0x0a0b0e],
+        Sky::Planet([
+            [0.013, 0.014, 0.016],
+            [0.2, 0.215, 0.24],
+            [0.66, 0.69, 0.74],
+            [0.9, 0.93, 0.97],
+            [0.86, 0.88, 0.92],
+            [0.46, 0.48, 0.54],
+            [0.96, 0.97, 1.0],
+            [0.55, 0.57, 0.62],
+            [0.52, 0.54, 0.6],
+        ]),
+    ),
+    night_theme(
+        "eclipse",
+        "Éclipse",
+        "Eclipse",
+        [0xbed4ff, 0x789cff, 0x050814],
+        Sky::Eclipse,
+    ),
+    night_theme(
+        "chrome",
+        "Chrome",
+        "Chrome",
+        [0xd6e2f6, 0x96acd6, 0x080b14],
+        Sky::Chrome,
+    ),
+    night_theme(
+        "braise",
+        "Braise",
+        "Ember",
+        [0xff9ebc, 0xec4278, 0x100616],
+        Sky::Ember,
+    ),
 ];
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -279,8 +471,8 @@ pub static KEYWORDS: [(&str, &str, &str); 3] = [
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
-    /// Le fond quand aucune page n'est ouverte : "horizon", "nuit" (les
-    /// étoiles, sans soleil ni mouvement) ou "uni".
+    /// Le fond quand aucune page n'est ouverte : un ciel (voir `skies`),
+    /// "nuit" (les étoiles, sans soleil ni mouvement) ou "uni".
     pub backdrop: String,
     /// Le verre liquide sur les pastilles ; sinon un aplat discret.
     pub glass: bool,
@@ -378,6 +570,58 @@ impl Settings {
         }
     }
 
+    /// Le ciel à dessiner sans page, sauf si le fond est uni. Un nom inconnu
+    /// (d'une version plus récente) donne Horizon.
+    pub fn sky(&self) -> Option<&'static Sky> {
+        let of = |id: &str| skies().iter().find(|theme| theme.id == id).and_then(|theme| theme.sky.as_ref());
+        match self.backdrop.as_str() {
+            "uni" => None,
+            // La nuit étoilée prend les couleurs du thème, s'il a une planète.
+            "nuit" => of(&self.theme).filter(|sky| matches!(sky, Sky::Planet(_))).or_else(|| of("horizon")),
+            id => of(id).or_else(|| of("horizon")),
+        }
+    }
+
+    /// L'interface suit-elle les couleurs du fond ?
+    pub fn matched(&self) -> bool {
+        skies().iter().any(|theme| theme.id == self.theme) && (self.theme == self.backdrop || self.calm())
+    }
+
+    /// Un fond sans couleurs à lui : celles d'un ciel y restent possibles.
+    fn calm(&self) -> bool {
+        matches!(self.backdrop.as_str(), "uni" | "nuit")
+    }
+
+    /// Le thème venu d'un autre ordinateur : le ciel qui va avec le suit, sinon
+    /// l'aube d'ici garderait les boutons de là-bas.
+    pub fn receive_theme(&mut self, id: &str) {
+        self.theme = id.to_string();
+        if !self.calm() && skies().iter().any(|theme| theme.id == id) {
+            self.backdrop = id.to_string();
+        }
+        set_theme(id);
+    }
+
+    /// Change le fond, et les couleurs avec lui si elles lui sont assorties.
+    pub fn choose_backdrop(&mut self, id: &str) {
+        let matched = self.matched();
+        self.backdrop = id.to_string();
+        if matched && skies().iter().any(|theme| theme.id == id) {
+            self.theme = id.to_string();
+        }
+        set_theme(&self.theme);
+    }
+
+    /// Un thème uni, ou `None` : les couleurs du fond.
+    pub fn choose_theme(&mut self, id: Option<&str>) {
+        if id.is_none() && self.matched() {
+            return;
+        }
+        let sky = skies().iter().find(|theme| theme.id == self.backdrop).map_or("horizon", |theme| theme.id);
+        self.theme = id.unwrap_or(sky).to_string();
+        set_theme(&self.theme);
+    }
+
     pub fn engine(&self) -> &'static Service {
         SEARCH_ENGINES
             .iter()
@@ -421,5 +665,44 @@ mod tests {
         let kept: Settings = serde_json::from_str(r#"{ "theme": "moka" }"#).unwrap();
         assert_eq!(kept.theme, "moka");
         assert_eq!(kept.backdrop, "horizon");
+    }
+
+    #[test]
+    fn the_colors_follow_the_backdrop_only_when_matched() {
+        let mut settings = Settings::default();
+        settings.choose_backdrop("mars");
+        assert_eq!(settings.theme, "mars");
+        settings.choose_backdrop("uni");
+        assert_eq!(settings.theme, "mars");
+        assert!(settings.sky().is_none());
+        settings.choose_theme(None);
+        assert_eq!(settings.theme, "mars");
+        settings.choose_theme(Some("noir"));
+        settings.choose_backdrop("chrome");
+        assert_eq!(settings.theme, "noir");
+        assert!(matches!(settings.sky(), Some(Sky::Chrome)));
+        settings.choose_theme(None);
+        assert_eq!(settings.theme, "chrome");
+        settings.choose_backdrop("inconnu");
+        assert!(matches!(settings.sky(), Some(Sky::Planet(_))));
+    }
+
+    #[test]
+    fn a_theme_from_another_computer_brings_its_sky() {
+        let mut settings = Settings::default();
+        settings.receive_theme("mars");
+        assert_eq!(settings.backdrop, "mars");
+        assert!(settings.matched());
+        settings.receive_theme("noir");
+        assert_eq!(settings.backdrop, "mars");
+        settings.choose_backdrop("uni");
+        settings.receive_theme("argent");
+        assert_eq!(settings.backdrop, "uni");
+    }
+
+    #[test]
+    fn every_sky_has_its_colors() {
+        assert!(plain_themes().iter().all(|theme| theme.night.is_none() && theme.sky.is_none()));
+        assert!(skies().iter().all(|theme| theme.night.is_some() && theme.sky.is_some()));
     }
 }

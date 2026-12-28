@@ -13,7 +13,7 @@ use crate::{
     account::{self, Account, Methods, Outcome},
     dev::t,
     engine::TabId,
-    settings::{self, th},
+    settings::th,
     safe,
     store::{Kind, SavedSpace},
     sync::model,
@@ -281,8 +281,7 @@ impl Browser {
 
         let values = &document["settings"];
         if let Some(theme) = values["theme"].as_str().filter(|theme| *theme != self.settings.theme) {
-            self.settings.theme = theme.to_string();
-            settings::set_theme(theme);
+            self.settings.receive_theme(theme);
         }
         if let Some(glass) = values["glass"].as_bool() {
             self.settings.glass = glass;
