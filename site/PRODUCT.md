@@ -35,15 +35,17 @@ no superlatives, and an open list of what the browser does not do yet.
 
 ## Design Principles
 
-1. One night crossing. Every section belongs to the same scene: sea, sky,
-   then the browser. No section looks like it came from another site.
-2. The real thing only. Real screenshots of Vela, real star positions, a
-   scanned ship. Nothing mocked up.
-3. Quiet first. Motion is slow and continuous, like water; nothing bounces or
-   asks for attention.
+1. One journey, from night to day. A single horizon stays behind the whole
+   page: night at the top, the sun rising as the page goes down, and out in
+   full at the download. No section looks like it came from another site.
+2. The real thing only. Real screenshots of Vela and real star positions.
+   Nothing mocked up.
+3. Quiet first. Motion is slow and continuous, and answers the reader: the
+   scroll and the pointer move the light; nothing bounces or asks for
+   attention. Where there is text to read, the horizon keeps to the edge.
 4. Say what is missing. Known limits are part of the page, not hidden.
-5. One warm light. A single amber, the ship's lantern, marks the one action
-   that matters: download.
+5. One warm light. A single amber, the colour of the rising sun, marks the
+   one action that matters: download.
 
 ## Accessibility & Inclusion
 

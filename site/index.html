@@ -31,6 +31,15 @@
 <body>
   <a class="skip" href="#browser">Skip to the browser</a>
 
+  <!-- L'horizon : derrière toute la page. L'image fixe d'abord, le dessin animé par-dessus. -->
+  <div class="horizon" id="horizon" aria-hidden="true">
+    <picture>
+      <source media="(max-width: 720px)" srcset="img/horizon-portrait.jpg">
+      <img src="img/horizon.jpg" alt="" width="1920" height="1080" fetchpriority="high">
+    </picture>
+    <canvas></canvas>
+  </div>
+
   <!-- Le ciel : un seul champ d'étoiles derrière toute la page. -->
   <canvas class="stars" id="stars" aria-hidden="true"></canvas>
 
@@ -51,17 +60,13 @@
     </nav>
   </header>
 
+  <!-- La carte du ciel : construite par main.js, une étoile par section. -->
+  <nav class="map" id="map" aria-label="Vela" hidden></nav>
+
   <main>
     <!-- 1. L'arrivée -->
     <section class="arrival" id="arrival">
       <div class="arrival__stage">
-        <div class="film" id="arrival-film">
-          <picture>
-            <source media="(max-width: 720px)" srcset="img/water-arrival-portrait.jpg">
-            <img class="film__still" src="img/water-arrival.jpg" alt="" width="1920" height="1080" fetchpriority="high">
-          </picture>
-          <canvas class="film__water" aria-hidden="true"></canvas>
-        </div>
         <div class="arrival__shade" aria-hidden="true"></div>
         <div class="arrival__text">
           <p class="arrival__release"><a href="#film">Vela 1.1: go back to yesterday's tabs. Watch the 1.0 film</a></p>
@@ -393,13 +398,6 @@
 
     <!-- 6. Le départ -->
     <section class="departure" id="download" aria-labelledby="download-title">
-      <div class="film film--departure" id="departure-film">
-        <picture>
-          <source media="(max-width: 720px)" srcset="img/water-departure-portrait.jpg">
-          <img class="film__still" src="img/water-departure.jpg" alt="" width="1920" height="1080" loading="lazy" decoding="async">
-        </picture>
-        <canvas class="film__water" data-seed="1" aria-hidden="true"></canvas>
-      </div>
       <div class="departure__text" data-reveal>
         <h2 id="download-title">Get Vela.</h2>
         <p>Unzip it anywhere and run <code>vela.exe</code>. Updates arrive inside the browser, even on a slow connection, and nothing is installed without a click.</p>
@@ -425,7 +423,7 @@
       </nav>
     </div>
     <p class="foot__small foot__lang" hidden>This page was translated automatically; the English text is the reference. <a href="?lang=en">Read it in English</a></p>
-    <p class="foot__small">No cookies and no trackers on this site. The ship is a scanned model from Poly Haven (CC0). The screenshots show Wikipedia, Wikivoyage and Wikibooks (CC BY-SA 4.0), MDN, NASA and the film Big Buck Bunny (CC BY, Blender Foundation). Vela is not affiliated with Orbit, Zen, Arc or Microsoft. Details in <a href="legal">Legal and privacy</a>.</p>
+    <p class="foot__small">No cookies and no trackers on this site. The screenshots show Wikipedia, Wikivoyage and Wikibooks (CC BY-SA 4.0), MDN, NASA and the film Big Buck Bunny (CC BY, Blender Foundation). Vela is not affiliated with Orbit, Zen, Arc or Microsoft. Details in <a href="legal">Legal and privacy</a>.</p>
   </footer>
 
   <script src="js/main.js" defer></script>
