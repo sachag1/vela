@@ -4,7 +4,8 @@
 //! si la souris passe.
 //!
 //! La carte graphique dessine tout (`horizon_fragment`, dans `shaders.hlsl` de
-//! gpui). Ici, on ne tient que le temps et la souris.
+//! gpui). Ici, on ne tient que le temps et la souris. Sans carte graphique, ce
+//! serait au processeur de tout calculer : la fenêtre garde un fond uni.
 
 use std::time::{Duration, Instant};
 
@@ -18,8 +19,11 @@ impl Browser {
     /// Le fond à dessiner, s'il n'y a rien d'autre à montrer. Seul le lever du
     /// soleil et la souris demandent d'autres images.
     pub(super) fn horizon_frame(&mut self, window: &mut Window) -> Option<gpui::Horizon> {
+        if self.horizon.by_hand.is_none() {
+            self.horizon.by_hand = Some(window.gpu_specs().is_some_and(|card| card.is_software_emulated));
+        }
         let night = self.settings.backdrop == "nuit";
-        let sky = self.settings.sky().filter(|_| self.active.is_none() && self.overview.is_none());
+        let sky = self.sky().filter(|_| self.active.is_none() && self.overview.is_none());
         let Some(sky) = sky else {
             self.horizon.leave();
             return None;
@@ -39,14 +43,19 @@ impl Browser {
         }
     }
 
+    /// Le fond choisi, si cet ordinateur a de quoi le dessiner.
+    fn sky(&self) -> Option<&'static Sky> {
+        self.settings.sky().filter(|_| self.horizon.by_hand != Some(true))
+    }
+
     /// Le fond choisi bouge-t-il ?
     pub(super) fn living_sky(&self) -> bool {
-        self.settings.sky().is_some() && self.settings.backdrop != "nuit"
+        self.sky().is_some() && self.settings.backdrop != "nuit"
     }
 
     /// Un ciel qui peut être clair partout, y compris sous la barre latérale.
     pub(super) fn bright_sky(&self) -> bool {
-        matches!(self.settings.sky(), Some(Sky::Chrome | Sky::Ember))
+        matches!(self.sky(), Some(Sky::Chrome | Sky::Ember))
     }
 
     /// Un autre fond : il se lève aussitôt, derrière le panneau.
@@ -164,6 +173,9 @@ pub(super) struct Horizon {
     slow: u8,
     /// Cet ordinateur ne suit pas : image arrêtée jusqu'à la prochaine page.
     still: bool,
+    /// Le processeur dessine à la place d'une carte graphique. Rien tant que la
+    /// fenêtre n'a pas répondu.
+    by_hand: Option<bool>,
 }
 
 impl Horizon {
@@ -180,6 +192,7 @@ impl Horizon {
             asked: false,
             slow: 0,
             still: false,
+            by_hand: None,
         }
     }
 
