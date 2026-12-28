@@ -1364,39 +1364,61 @@ float3 horizon_eclipse(HorizonSprite sprite, float2 size, float2 pixel) {
     float time = sprite.time;
     float t = time * 0.05;
     float day = saturate(sprite.sunrise.y);
-    p += sprite.pointer.xy * 0.02 * sprite.pointer.z;
+    float presence = sprite.pointer.z;
+    p += sprite.pointer.xy * 0.02 * presence;
     float2 ray = p - float2(0.0, 0.02);
+    float2 mouse = sprite.pointer.xy - float2(0.0, 0.02);
+    float2 to_mouse = mouse / max(length(mouse), 0.001);
+    float drawn = presence * smoothstep(0.0, 0.12, length(mouse));
     float r = length(ray);
     const float radius = 0.285;
-    float d = r - radius;
+
+    // The mouse: the edge swells under it, the flames grow and lean towards it.
+    float2 reach = ray - mouse;
+    float near_mouse = exp(-dot(reach, reach) * 11.0) * presence;
+    float d = r - radius - 0.035 * near_mouse;
     float away = max(d, 0.0);
-    float2 u = ray / max(r, 0.001);
+    float facing = saturate(0.5 + 0.5 * dot(ray, to_mouse) / max(r, 0.001));
+    facing *= facing;
+    facing *= facing * drawn;
+    float2 u = ray - to_mouse * 0.6 * away * drawn;
+    u /= max(length(u), 0.001);
 
     // The corona: long uneven tongues, then fine threads.
     float dust = horizon_hash(pixel + 7.0);
     float wide = horizon_sheet(u * 1.5 + float2(3.0 + t * 0.7, 8.0));
     float fine = horizon_noise(u * 17.0 + float2(t * 1.6, away * 3.0));
     float thin = horizon_noise(u * 46.0 + float2(9.0, t * 2.0 - away * 5.0));
-    float body = exp(-away * lerp(11.0, 2.1, smoothstep(0.28, 0.72, wide)));
+    float body = exp(-away * lerp(11.0, 2.1, smoothstep(0.28, 0.72, wide)) / (1.0 + 1.6 * facing));
     float threads = 0.35 + 0.75 * fine * fine + 0.55 * thin * thin;
     float outside = smoothstep(-0.0015, 0.0015, d);
     float grown = 0.45 + 0.55 * day;
     float3 colour = float3(0.008, 0.011, 0.026)
-        + horizon_stars(p + float2(t * 0.03, 0.0), time, min(size.y / 160.0, 1.0)) * outside * smoothstep(0.06, 0.35, d);
+        + horizon_stars(p + float2(t * 0.03, 0.0), time, min(size.y / 160.0, 1.0)) * outside * smoothstep(0.06, 0.35, d) * (1.0 + 2.5 * near_mouse);
     float3 tint = lerp(float3(0.10, 0.17, 0.72), float3(0.62, 0.76, 1.0), exp(-away * 7.0));
     float specks = smoothstep(0.0, 0.3, body * threads * 1.3 - dust * 0.8);
-    colour += outside * grown * tint * body * threads * (0.55 + 0.75 * specks);
+    colour += outside * grown * tint * body * threads * (0.55 + 0.75 * specks) * (1.0 + 0.5 * facing);
     colour += outside * float3(1.0, 0.98, 0.94) * (exp(-away * 300.0) * 1.5 + exp(-away * 34.0) * 0.5 * threads) * grown;
     colour += outside * float3(1.0, 0.22, 0.34) * exp(-away * 120.0)
         * smoothstep(0.55, 0.8, horizon_noise(u * 6.0 + float2(2.0, t))) * 1.2;
 
-    // The first ray of the sun, on the edge.
+    // The first ray of the sun, on the edge: it goes to face the mouse, and fades
+    // on the way when it has to cross the disc.
     float a = 0.72 + 0.10 * sin(t * 1.2);
-    float2 s = ray - radius * float2(sin(a), cos(a));
+    float2 first = float2(sin(a), cos(a));
+    float whole = 1.0;
+    if (drawn > 0.0) {
+        first = lerp(first, to_mouse, drawn);
+        whole = length(first);
+        first /= max(whole, 0.001);
+        whole = smoothstep(0.0, 0.6, whole);
+    }
+    float2 from_mouse = first * radius - mouse;
+    float2 s = ray - (radius + 0.035 * exp(-dot(from_mouse, from_mouse) * 11.0) * presence) * first;
     float spot = length(s);
     float2 q = float2(0.8 * s.x - 0.6 * s.y, 0.6 * s.x + 0.8 * s.y);
     float rays = exp(-abs(q.y) * 150.0 - abs(q.x) * 5.0) + exp(-abs(q.x) * 150.0 - abs(q.y) * 7.0);
-    colour += smoothstep(0.2, 1.0, day) * (0.12 + 0.88 * outside)
+    colour += whole * smoothstep(0.2, 1.0, day) * (0.12 + 0.88 * outside)
         * (float3(1.0, 0.93, 0.8) * (exp(-spot * spot * 900.0) * 2.2 + 0.6 * exp(-spot * 12.0))
            + float3(1.0, 0.85, 0.62) * rays * 0.75);
     return colour + (horizon_hash(pixel) - 0.5) * 0.02;
@@ -1407,14 +1429,22 @@ float3 horizon_chrome(HorizonSprite sprite, float2 size, float2 pixel) {
     float2 p0 = p;
     // It pours in quickly, then settles.
     float t = sprite.time * 0.035 - 0.35 * (1.0 - saturate(sprite.sunrise.y));
-    p += sprite.pointer.xy * 0.04 * sprite.pointer.z;
+    p += sprite.pointer.xy * 0.02 * sprite.pointer.z;
+    // The mouse stirs the metal: its folds turn around it, and it swells there.
+    float2 reach = p - sprite.pointer.xy;
+    float press = exp(-dot(reach, reach) * 9.0) * sprite.pointer.z;
+    float turned, straight;
+    sincos(1.2 * press, turned, straight);
+    p += (1.0 - 0.35 * press)
+        * float2(straight * reach.x - turned * reach.y, turned * reach.x + straight * reach.y) - reach;
     float2 q = p * float2(0.42, 0.80) + float2(p.y * 0.25 + 3.0, 1.0);
     const float e = 0.006;
     float v = horizon_flow(q, t);
     float2 slope = float2(horizon_flow(q + float2(e, 0.0), t) - v, horizon_flow(q + float2(0.0, e), t) - v) / e;
+    slope -= 11.0 * press * reach;
     float3 n = normalize(float3(-slope * 0.6, 1.0));
     float k = n.y * 1.5 + n.x * 0.8 + v * 1.6;
-    float b = (0.5 + 0.5 * sin(k * 3.7 + p.x * 1.2 + 0.9)) * lerp(0.42, 1.0, smoothstep(0.10, 0.75, length(p * float2(0.75, 1.7))));
+    float b = (0.5 + 0.5 * sin(k * 3.7 + p.x * 1.2 + 0.9)) * lerp(0.42, 1.0, max(press, smoothstep(0.10, 0.75, length(p * float2(0.75, 1.7)))));
     float3 colour = lerp(float3(0.008, 0.012, 0.03), float3(0.11, 0.17, 0.33), smoothstep(0.3, 0.8, b));
     colour = lerp(colour, float3(0.62, 0.72, 0.9), smoothstep(0.82, 0.92, b));
     colour = lerp(colour, float3(1.0, 1.0, 1.0), smoothstep(0.95, 0.985, b));
@@ -1439,13 +1469,19 @@ float3 horizon_ember(HorizonSprite sprite, float2 size, float2 pixel) {
     float2 p = (pixel - 0.5 * size) / size.y;
     float late = 1.0 - saturate(sprite.sunrise.y);
     float t = sprite.time * 0.03 - 0.25 * late;
-    p += sprite.pointer.xy * 0.04 * sprite.pointer.z;
-    float w = horizon_flow(p * float2(0.75, 0.95) + float2(1.4, 6.0), t) - 0.5;
+    p += sprite.pointer.xy * 0.02 * sprite.pointer.z;
+    // The mouse draws the fire: its edge climbs there, and its bands wind around it.
+    float2 reach = p - sprite.pointer.xy;
+    float near_mouse = exp(-dot(reach, reach) * 5.0) * sprite.pointer.z;
+    float2 wound = p + 0.45 * near_mouse * float2(-reach.y, reach.x);
+    float w = horizon_flow(wound * float2(0.75, 0.95) + float2(1.4, 6.0), t) - 0.5;
     // The burning edge climbs from below, then settles.
-    float s = p.y - 0.42 * p.x + 0.30 + 0.10 * sin(p.x * 2.3 + t * 3.0) + w * 0.62 + 0.3 * late;
-    float a = -s * 2.1 + 0.05 * (horizon_sheet(p * float2(5.0, 9.0) + float2(0.0, -t * 8.0)) - 0.5) * smoothstep(0.0, 0.1, -s);
+    float s = p.y - 0.42 * p.x + 0.30 + 0.10 * sin(p.x * 2.3 + t * 3.0) + w * 0.62 + 0.3 * late - 0.24 * near_mouse;
+    // Only the edge climbs: deeper down the bands keep their colours under the mouse.
+    float depth = -s - 0.24 * near_mouse * smoothstep(0.0, 0.5, -s);
+    float a = depth * 2.1 + 0.05 * (horizon_sheet(p * float2(5.0, 9.0) + float2(0.0, -t * 8.0)) - 0.5) * smoothstep(0.0, 0.1, -s);
     float3 colour = lerp(float3(0.006, 0.008, 0.02), horizon_heat(a), smoothstep(-0.004, 0.002, a));
-    colour += float3(1.0, 0.36, 0.12) * exp(-max(s, 0.0) * 16.0) * 0.30 * step(0.0, s) * (0.55 + 0.9 * horizon_hash(pixel + 9.0));
+    colour += float3(1.0, 0.36, 0.12) * exp(-max(s, 0.0) * 16.0) * 0.30 * (1.0 + 1.2 * near_mouse) * step(0.0, s) * (0.55 + 0.9 * horizon_hash(pixel + 9.0));
     colour *= 0.86 + 0.32 * horizon_hash(pixel + 5.0) * smoothstep(0.1, 0.8, a);
     return colour + (horizon_hash(pixel) - 0.5) * 0.03;
 }
