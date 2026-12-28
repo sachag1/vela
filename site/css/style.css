@@ -27,6 +27,13 @@
   --moon-100: oklch(0.955 0.012 240);
   --moon-300: oklch(0.83 0.022 246);
   --moon-500: oklch(0.69 0.032 250);
+  /* Tout ce qui se clique sans être un bouton principal : un verre de nuit
+     bordé d'une lueur d'étoile, froide, qui s'éveille au survol. */
+  --glass: oklch(0.17 0.045 262 / 0.6);
+  --glass-up: oklch(0.24 0.06 258 / 0.72);
+  --star: oklch(0.86 0.09 245);
+  --glass-edge: 0 0 0 1px oklch(0.8 0.08 250 / 0.2) inset, 0 1px 0 oklch(0.95 0.03 245 / 0.22) inset;
+  --glass-edge-up: 0 0 0 1px oklch(0.84 0.1 248 / 0.5) inset, 0 1px 0 oklch(0.97 0.03 245 / 0.4) inset, 0 0 22px -4px oklch(0.72 0.14 255 / 0.55);
   --hair: oklch(0.955 0.012 240 / 0.13);
   --hair-strong: oklch(0.955 0.012 240 / 0.26);
   --lantern: oklch(0.82 0.145 72);
@@ -89,14 +96,16 @@ p { text-wrap: pretty; }
 p a, li a, dd a {
   color: var(--moon-100);
   text-decoration-line: underline;
-  text-decoration-color: var(--hair-strong);
+  text-decoration-color: oklch(0.8 0.09 248 / 0.55);
   text-decoration-thickness: 1px;
   text-underline-offset: 0.22em;
-  transition: text-decoration-color 200ms var(--ease-quart);
+  transition: text-decoration-color 200ms var(--ease-quart), text-shadow 200ms var(--ease-quart), color 200ms var(--ease-quart);
 }
-p a:hover, li a:hover, dd a:hover { text-decoration-color: var(--moon-100); }
+/* Un lien dans le texte : son trait s'allume comme une étoile. */
+p a:hover, li a:hover, dd a:hover { color: oklch(0.98 0.012 240); text-decoration-color: var(--star); text-shadow: 0 0 14px oklch(0.72 0.14 255 / 0.7); }
+p a:active, li a:active, dd a:active { color: var(--star); }
 
-:focus-visible { outline: 2px solid var(--moon-100); outline-offset: 4px; border-radius: 4px; }
+:focus-visible { outline: 2px solid var(--star); outline-offset: 4px; border-radius: 4px; }
 
 kbd, code {
   font: inherit;
@@ -115,7 +124,7 @@ code { border-bottom-width: 1px; }
 .skip {
   position: fixed; top: 0.75rem; inset-inline-start: 0.75rem; z-index: 60;
   padding: 0.6rem 1rem; border-radius: 999px;
-  background: var(--moon-100); color: var(--night-950); text-decoration: none; font-weight: 500;
+  background: oklch(0.17 0.045 262 / 0.92); color: var(--moon-100); box-shadow: var(--glass-edge-up); text-decoration: none; font-weight: 500;
   transform: translateY(-220%);
 }
 .skip:focus { transform: none; }
@@ -232,7 +241,7 @@ html { scroll-padding-top: 5rem; }
   display: flex; align-items: center; gap: 0.15rem; font-size: var(--text-sm);
   padding: 0.3rem; border-radius: 999px;
   background: oklch(0.2 0.05 260 / 0.42);
-  box-shadow: 0 0 0 1px oklch(0.8 0.08 250 / 0.2) inset, 0 1px 0 oklch(0.95 0.03 245 / 0.22) inset, 0 12px 40px -18px oklch(0.05 0.03 262 / 0.9);
+  box-shadow: var(--glass-edge), 0 12px 40px -18px oklch(0.05 0.03 262 / 0.9);
   -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
   transition: background-color 400ms var(--ease-quart), box-shadow 400ms var(--ease-quart);
 }
@@ -243,7 +252,8 @@ html { scroll-padding-top: 5rem; }
   color: var(--moon-300); text-decoration: none; padding: 0.6rem 0.95rem; border-radius: 999px; line-height: 1;
   transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart), box-shadow 200ms var(--ease-quart);
 }
-.top__nav a:not(.button):hover { color: var(--moon-100); background: oklch(0.7 0.1 255 / 0.16); box-shadow: 0 0 0 1px oklch(0.82 0.1 250 / 0.28) inset; }
+.top__nav a:not(.button):hover, .foot nav a:hover { color: var(--moon-100); background: oklch(0.7 0.1 255 / 0.16); box-shadow: 0 0 0 1px oklch(0.82 0.1 250 / 0.28) inset, 0 0 18px -6px oklch(0.72 0.14 255 / 0.6); text-shadow: none; }
+.top__nav a:not(.button):active, .foot nav a:active { background: oklch(0.7 0.1 255 / 0.26); }
 .top__nav .button { margin-inline-start: 0.35rem; }
 
 /* ---------- 1. L'arrivée ---------- */
@@ -486,12 +496,11 @@ html:not(.is-live) .sky__text::before { inset: -2.5rem -2rem; border-radius: 2re
 .foot__made { color: var(--moon-100); font-weight: 500; font-size: var(--text-base); }
 .foot nav {
   display: flex; flex-wrap: wrap; gap: 0.15rem; padding: 0.3rem; border-radius: 1.6rem;
-  background: oklch(0.16 0.045 262 / 0.6);
-  box-shadow: 0 0 0 1px oklch(0.8 0.08 250 / 0.2) inset, 0 1px 0 oklch(0.95 0.03 245 / 0.22) inset;
+  background: var(--glass);
+  box-shadow: var(--glass-edge);
   -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
 }
-.foot nav a { color: var(--moon-300); text-decoration: none; padding: 0.6rem 0.95rem; border-radius: 999px; line-height: 1; transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart); }
-.foot nav a:hover { color: var(--moon-100); background: oklch(0.7 0.1 255 / 0.16); }
+.foot nav a { color: var(--moon-300); text-decoration: none; padding: 0.6rem 0.95rem; border-radius: 999px; line-height: 1; transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart), box-shadow 200ms var(--ease-quart); }
 .foot__made, .foot__small { text-shadow: 0 1px 16px oklch(0.09 0.03 262 / 0.9); }
 .foot__small { margin-top: 1.25rem; color: var(--moon-300); font-size: var(--text-xs); max-width: 52rem; line-height: 1.6; }
 
@@ -606,10 +615,16 @@ html:not(.js) .sky__chart { display: none; }
 
 /* Vela 1.0 : bandeau d'annonce et film */
 .arrival__release { margin-bottom: 1.1rem; }
-.arrival__release a { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.42rem 0.95rem; border-radius: 999px; font-size: 0.86rem; color: inherit; text-decoration: none; background: color-mix(in oklch, currentColor 9%, transparent); border: 1px solid color-mix(in oklch, currentColor 18%, transparent); backdrop-filter: blur(10px); transition: background 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
-.arrival__release a::after { content: "\2192"; opacity: 0.7; }
+.arrival__release a { display: inline-flex; align-items: center; gap: 0.55rem; padding: 0.46rem 0.95rem 0.46rem 0.8rem; border-radius: 999px; font-size: 0.86rem; color: var(--moon-100); text-decoration: none; background: var(--glass); box-shadow: var(--glass-edge); -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3); transition: background-color 260ms var(--ease-quart), box-shadow 260ms var(--ease-quart), transform 160ms var(--ease-quart); }
+/* Une petite étoile ouvre l'annonce, une flèche la ferme et avance au survol. */
+.arrival__release a::before { content: ""; flex: none; width: 0.4rem; height: 0.4rem; border-radius: 50%; background: var(--star); box-shadow: 0 0 10px 2px oklch(0.72 0.14 255 / 0.8); animation: twinkle 3.2s var(--ease-in-out) infinite; }
+.arrival__release a::after { content: "\2192"; opacity: 0.7; transition: translate 260ms var(--ease-quart), opacity 260ms var(--ease-quart); }
 [dir="rtl"] .arrival__release a::after { content: "\2190"; }
-.arrival__release a:hover { background: color-mix(in oklch, currentColor 16%, transparent); }
+.arrival__release a:hover { background: var(--glass-up); box-shadow: var(--glass-edge-up); text-shadow: none; }
+.arrival__release a:hover::after { translate: 0.2rem 0; opacity: 1; }
+[dir="rtl"] .arrival__release a:hover::after { translate: -0.2rem 0; }
+.arrival__release a:active { transform: scale(0.98); }
+@keyframes twinkle { 50% { opacity: 0.45; scale: 0.8; } }
 /* Au-dessus du ciel : la section suivante remonte de 30vh et couvrirait le
    bas du film, qui ne recevrait plus les clics. */
 .release-film { position: relative; z-index: 1; padding-block: clamp(5rem, 12vh, 9rem); }
@@ -621,13 +636,15 @@ html:not(.js) .sky__chart { display: none; }
 .player__toggle[hidden], .player__mute[hidden] { display: none; }
 .player__toggle { inset: 0; display: grid; place-items: center; background: none; }
 .player__toggle:focus-visible { outline-offset: -4px; border-radius: 14px; }
-.player__glyph, .player__mute { display: grid; place-items: center; border-radius: 50%; background: oklch(0.165 0.04 261 / 0.72); box-shadow: 0 0 0 1px var(--hair-strong) inset; }
-.player__glyph { width: clamp(3.5rem, 8vw, 5.25rem); aspect-ratio: 1; transition: opacity 260ms var(--ease-quart), transform 260ms var(--ease-quart), background-color 220ms var(--ease-quart); }
+.player__glyph, .player__mute { display: grid; place-items: center; border-radius: 50%; background: var(--glass); box-shadow: var(--glass-edge); -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3); }
+.player__glyph { width: clamp(3.5rem, 8vw, 5.25rem); aspect-ratio: 1; transition: opacity 260ms var(--ease-quart), transform 260ms var(--ease-quart), background-color 220ms var(--ease-quart), box-shadow 260ms var(--ease-quart); }
 .player__glyph svg { width: 42%; }
-.player__toggle:hover .player__glyph { background: oklch(0.215 0.046 259 / 0.9); }
+.player__toggle:hover .player__glyph { background: var(--glass-up); box-shadow: var(--glass-edge-up); }
+.player__toggle:active .player__glyph { transform: scale(0.95); }
 .is-playing > .player__toggle .player__glyph { opacity: 0; transform: scale(0.88); }
-.player__mute { inset-inline-end: clamp(0.6rem, 1.6vw, 1.1rem); bottom: clamp(0.6rem, 1.6vw, 1.1rem); width: 2.75rem; height: 2.75rem; transition: background-color 220ms var(--ease-quart); }
-.player__mute:hover { background: oklch(0.29 0.05 257 / 0.92); }
+.player__mute { inset-inline-end: clamp(0.6rem, 1.6vw, 1.1rem); bottom: clamp(0.6rem, 1.6vw, 1.1rem); width: 2.75rem; height: 2.75rem; transition: background-color 220ms var(--ease-quart), box-shadow 260ms var(--ease-quart), scale 160ms var(--ease-quart); }
+.player__mute:hover { background: var(--glass-up); box-shadow: var(--glass-edge-up); }
+.player__mute:active { scale: 0.94; }
 .player__mute:focus-visible { border-radius: 50%; outline-offset: 2px; }
 .player__mute svg { width: 1.3rem; height: 1.3rem; }
 .player__cross, .player__mute[aria-pressed="true"] .player__waves { display: none; }
