@@ -31,6 +31,15 @@
 <body>
   <a class="skip" href="#browser">Skip to the browser</a>
 
+  <!-- L'horizon : derrière toute la page. L'image fixe d'abord, le dessin animé par-dessus. -->
+  <div class="horizon" id="horizon" aria-hidden="true">
+    <picture>
+      <source media="(max-width: 720px)" srcset="img/horizon-portrait.jpg">
+      <img src="img/horizon.jpg" alt="" width="1920" height="1080" fetchpriority="high">
+    </picture>
+    <canvas></canvas>
+  </div>
+
   <!-- Le ciel : un seul champ d'étoiles derrière toute la page. -->
   <canvas class="stars" id="stars" aria-hidden="true"></canvas>
 
@@ -51,21 +60,16 @@
     </nav>
   </header>
 
+  <!-- La carte du ciel : construite par main.js, une étoile par section. -->
+  <nav class="map" id="map" aria-label="Vela" hidden></nav>
+
   <main>
     <!-- 1. L'arrivée -->
     <section class="arrival" id="arrival">
       <div class="arrival__stage">
-        <div class="film" id="arrival-film">
-          <picture>
-            <source media="(max-width: 720px)" srcset="img/arrival-portrait.jpg">
-            <img class="film__still" src="img/arrival.jpg" alt="" width="1920" height="1080" fetchpriority="high">
-          </picture>
-          <video class="film__video" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"
-                 data-src-webm="video/arrival.webm" data-src-mp4="video/arrival.mp4"></video>
-        </div>
         <div class="arrival__shade" aria-hidden="true"></div>
         <div class="arrival__text">
-          <p class="arrival__release"><a href="#film">Vela 1.1: go back to yesterday's tabs. Watch the 1.0 film</a></p>
+          <p class="arrival__release"><a href="#film">Vela 1.1: go back to yesterday's tabs. Watch the film</a></p>
           <h1 class="arrival__name"><span>Vela</span></h1>
           <p class="arrival__line">A quiet browser for Windows. The page takes the whole window, and everything else stays out of sight until you reach for it.</p>
           <div class="arrival__actions">
@@ -89,10 +93,11 @@
         <header class="head" data-reveal>
           <p class="eyebrow">Vela 1.0</p>
           <h2 id="film-title">The first official version.</h2>
-          <p class="lead">Tabs that sort themselves, every tab at a glance, video that follows you, search inside what you have read. One minute to see it all.</p>
+          <p class="lead">Tabs that sort themselves, every tab at a glance, video that follows you, search inside what you have read. Less than a minute to see it all.</p>
         </header>
         <figure class="release-film__frame" data-reveal>
-          <video controls playsinline preload="none" poster="img/film-poster.jpg" width="1920" height="1080">
+          <video controls playsinline preload="none" aria-label="The film: Vela in less than a minute" poster="img/film-poster.jpg" width="1920" height="1080">
+            <source src="video/vela-1.0.webm" type='video/webm; codecs="av01.0.09M.08, opus"'>
             <source src="video/vela-1.0.mp4" type="video/mp4">
           </video>
           <button class="player__toggle" type="button" aria-label="Play the film" hidden>
@@ -148,15 +153,15 @@
           </figcaption>
         </figure>
 
-        <!-- Vela 1.0. Images refaites par out/v10/site/shots.py -->
+        <!-- Les scènes du film, en boucle -->
         <div class="tidy" data-reveal>
           <div class="tidy__text">
             <p class="eyebrow">New in 1.0</p>
             <h3>One click, and the tabs sort themselves.</h3>
             <p>Vela reads the subject of each tab and puts the ones that belong together in a folder. Undo puts everything back. The sorting runs on your computer and sends nothing online.</p>
           </div>
-          <video class="bar__shot--wide bar__clip tidy__film" width="1280" height="808" muted loop playsinline preload="none"
-                 poster="img/tidy.webp" data-src="img/tidy.mp4"
+          <video class="bar__shot--wide bar__clip tidy__film" width="1280" height="720" muted loop playsinline preload="none"
+                 poster="video/chapters/tidy.webp" data-src="video/chapters/tidy.mp4"
                  aria-label="Twelve mixed tabs in the sidebar move into four coloured folders named Lisbon trip, Web development, Space Telescope and Food. Two tabs stay on their own."></video>
         </div>
 
@@ -165,22 +170,25 @@
             <h3>Every tab, at a glance.</h3>
             <p><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>A</kbd> lays your tabs out as pictures, folder by folder. Type a few letters to find one, drag it somewhere else, or close it there. The clock brings back the tabs you had yesterday, or earlier.</p>
           </div>
-          <img class="bar__shot bar__shot--wide" src="img/overview.webp" width="1600" height="1010" loading="lazy" decoding="async"
-               alt="The overview of a space: thirteen tabs shown as small pictures of their pages, grouped by folder.">
+          <video class="bar__shot bar__shot--wide bar__clip" width="1280" height="720" muted loop playsinline preload="none"
+                 poster="video/chapters/overview.webp" data-src="video/chapters/overview.mp4"
+                 aria-label="The overview shows five open tabs as small pictures. Under Yesterday, one click brings back eight tabs that had been closed."></video>
         </div>
 
         <div class="pair">
           <figure class="pair__item" data-reveal>
-            <img src="img/float.webp" width="1280" height="808" loading="lazy" decoding="async"
-                 alt="A Wikipedia article about the Hubble Space Telescope, with the film Big Buck Bunny playing in a small window in the corner.">
+            <video class="bar__clip" width="1280" height="720" muted loop playsinline preload="none"
+                   poster="video/chapters/float.webp" data-src="video/chapters/float.mp4"
+                   aria-label="A Wikipedia article about the Hubble Space Telescope, with the film Big Buck Bunny playing in a small window in the corner."></video>
             <figcaption>
               <h3>The video comes along.</h3>
               <p>Change tabs while a video plays and it moves to a small window above the rest. Go back to its tab and it returns to its place. You can turn this off.</p>
             </figcaption>
           </figure>
           <figure class="pair__item pair__item--low" data-reveal>
-            <img src="img/search.webp" width="840" height="440" loading="lazy" decoding="async"
-                 alt="The history panel. The words orbit around the earth find three pages, each with the sentence that matches.">
+            <video class="bar__clip" width="1280" height="720" muted loop playsinline preload="none"
+                   poster="video/chapters/search.webp" data-src="video/chapters/search.mp4"
+                   aria-label="The command bar over a Wikipedia article. Typing tram 28 finds two pages already read, Trams in Lisbon and the Lisbon travel guide, each with the words that match."></video>
             <figcaption>
               <h3>Find a page by what it said.</h3>
               <p>Forgot the title? Type what you remember of the text, in the history or the command bar. The index is encrypted and stays on your computer. Private windows and the banking, mail and health sites Vela knows are left out.</p>
@@ -256,8 +264,8 @@
             <h3>Peek at a link, keep your place.</h3>
             <p>A link that opens in a new tab opens as a floating preview instead, centred over the page, which blurs behind it. Three round buttons: open it as a tab, keep it in the background, or close it. <kbd>Ctrl</kbd> click or middle-click sends it to a tab behind, and the sidebar tells you.</p>
           </div>
-          <video class="bar__shot bar__shot--wide bar__clip" width="1280" height="808" muted loop playsinline preload="none"
-                 poster="img/glance.webp" data-src="img/glance.mp4" aria-label="A Wikipedia link opening in Vela as a floating preview over the blurred article."></video>
+          <video class="bar__shot bar__shot--wide bar__clip" width="1280" height="720" muted loop playsinline preload="none"
+                 poster="video/chapters/glance.webp" data-src="video/chapters/glance.mp4" aria-label="A Wikipedia link opening in Vela as a floating preview over the blurred article."></video>
         </div>
 
         <div class="bar bar--player bar--downloads" data-reveal>
@@ -394,14 +402,6 @@
 
     <!-- 6. Le départ -->
     <section class="departure" id="download" aria-labelledby="download-title">
-      <div class="film film--departure" id="departure-film">
-        <picture>
-          <source media="(max-width: 720px)" srcset="img/departure-portrait.jpg">
-          <img class="film__still" src="img/departure.jpg" alt="" width="1920" height="1080" loading="lazy" decoding="async">
-        </picture>
-        <video class="film__video" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"
-               data-src-webm="video/departure.webm" data-src-mp4="video/departure.mp4"></video>
-      </div>
       <div class="departure__text" data-reveal>
         <h2 id="download-title">Get Vela.</h2>
         <p>Unzip it anywhere and run <code>vela.exe</code>. Updates arrive inside the browser, even on a slow connection, and nothing is installed without a click.</p>
@@ -427,7 +427,7 @@
       </nav>
     </div>
     <p class="foot__small foot__lang" hidden>This page was translated automatically; the English text is the reference. <a href="?lang=en">Read it in English</a></p>
-    <p class="foot__small">No cookies and no trackers on this site. The ship is a scanned model from Poly Haven (CC0). The screenshots show Wikipedia, Wikivoyage and Wikibooks (CC BY-SA 4.0), MDN, NASA and the film Big Buck Bunny (CC BY, Blender Foundation). Vela is not affiliated with Orbit, Zen, Arc or Microsoft. Details in <a href="legal">Legal and privacy</a>.</p>
+    <p class="foot__small">No cookies and no trackers on this site. The screenshots show Wikipedia, Wikivoyage and Wikibooks (CC BY-SA 4.0), MDN, NASA and the film Big Buck Bunny (CC BY, Blender Foundation). Vela is not affiliated with Orbit, Zen, Arc or Microsoft. Details in <a href="legal">Legal and privacy</a>.</p>
   </footer>
 
   <script src="js/main.js" defer></script>

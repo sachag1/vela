@@ -44,5 +44,5 @@ machine, never with a number from another one.
 
 - Vela's look, its shortcuts and its gestures.
 - Existing data and sessions open as before after an update.
-- The site's night at sea: the ship, the constellation, the colours, the
-  typeface; its films get lighter only when nobody can see the difference.
+- The site's journey from night to day: the horizon behind the whole page,
+  the constellation, the colours, the typeface, the single amber light.

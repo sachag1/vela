@@ -1,5 +1,6 @@
-// Vela, le site : le ciel étoilé, la constellation qui se trace, le fondu du
-// film de l'arrivée, les apparitions et la démonstration du panneau latéral.
+// Vela, le site : le ciel étoilé, la constellation qui se trace, l'horizon animé
+// qui va de la nuit au jour avec la page, la carte du ciel, les boutons, les
+// apparitions et la démonstration du panneau latéral.
 (() => {
   "use strict";
 
@@ -239,18 +240,16 @@
   }
 
   // ---------- le défilement ----------
-  const arrivalFilm = document.getElementById("arrival-film");
-  let faded = false;   // le film de l'arrivée est devenu invisible
   function measure() {
     scrollY = window.scrollY;
     const view = window.innerHeight;
 
-    // L'arrivée : le texte s'efface d'abord, puis le film se fond dans le ciel.
+    // L'arrivée : le texte s'efface, puis le voile qui le portait.
     const p = clamp(scrollY / Math.max(1, arrival.offsetHeight - view));
-    arrival.style.setProperty("--p", p.toFixed(4));
     arrival.style.setProperty("--text", (1 - smooth(clamp(p / 0.3))).toFixed(4));
     arrival.style.setProperty("--fade", (1 - smooth(clamp((p - 0.32) / 0.6))).toFixed(4));
-    if (p >= 0.92 !== faded) { faded = !faded; arrivalFilm.dispatchEvent(new Event("fade")); }
+    journey();
+    mapMove();
     arrival.classList.toggle("is-gone", p > 0.31);   // le texte effacé ne se clique plus
     starAlpha = smooth(clamp((p - 0.3) / 0.55));
     topBar.classList.toggle("is-solid", scrollY > arrival.offsetHeight - view * 0.6);
@@ -293,44 +292,365 @@
     requestAnimationFrame(loop);
   }
 
-  // ---------- les films ----------
-  // Chargés seulement à l'approche, sur grand écran, et mis en pause hors champ.
-  function films() {
+  // ---------- l'horizon ----------
+  // Derrière toute la page : un astre sombre, son arête de lumière, un halo qui
+  // part en poussière. La page est un tour autour de lui : on part de la nuit,
+  // le soleil se lève pendant la descente et sort tout entier à « Get Vela ».
+  // Dessiné par la carte graphique au rythme de l'écran. L'image fixe reste
+  // dessous : elle seule se voit sans WebGL, sur petit écran ou au calme.
+  const HORIZON_START = 40;   // l'instant que montre l'image fixe, en secondes
+  const HORIZON = `
+precision highp float;
+uniform vec2 size;
+uniform float time;
+uniform vec3 astre;     // le centre de l'astre et son rayon
+uniform vec3 sunrise;   // où le soleil touche le bord, le jour de 0 à 1, sa hauteur au-dessus du bord
+uniform vec3 pointer;   // la souris : sa place, et sa présence de 0 à 1
+uniform vec2 travel;    // le chemin parcouru dans la page, et l'éclat d'un clic
+float hash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+vec3 stars(vec2 p) {
+  vec3 sum = vec3(0.0);
+  for (int layer = 0; layer < 2; layer++) {
+    float cell = layer == 0 ? 26.0 : 11.0;
+    vec2 g = p * cell, id = floor(g), f = fract(g) - 0.5;
+    float chosen = hash(id + float(layer) * 19.0);
+    vec2 at = (vec2(hash(id + 3.1), hash(id + 7.7)) - 0.5) * 0.7;
+    vec2 d = (f - at) / cell;
+    float lit = step(layer == 0 ? 0.80 : 0.93, chosen);
+    float twinkle = 0.62 + 0.38 * sin(time * (0.7 + 2.0 * hash(id + 1.3)) + 40.0 * chosen);
+    float core = exp(-dot(d, d) * (layer == 0 ? 900000.0 : 260000.0));
+    float cross = layer == 1 ? exp(-abs(d.x) * 2600.0) * exp(-abs(d.y) * 160.0) + exp(-abs(d.y) * 2600.0) * exp(-abs(d.x) * 160.0) : 0.0;
+    sum += lit * twinkle * (core * (layer == 0 ? 0.75 : 1.4) + cross * 0.55) * mix(vec3(0.75, 0.84, 1.0), vec3(1.0, 0.9, 0.78), hash(id + 5.5));
+  }
+  return sum;
+}
+void main() {
+  vec2 p = (gl_FragCoord.xy - 0.5 * size) / size.y;
+  vec2 mouse = pointer.xy;
+  float t = time * 0.05;
+  float day = clamp(sunrise.y + travel.y * 0.5, 0.0, 1.3);
+  // La souris : tout le décor se décale un peu, et la lumière vient à elle.
+  p += mouse * 0.02 * pointer.z;
+  vec2 reach = p - mouse;
+  float near = exp(-dot(reach, reach) * 11.0) * pointer.z;
+  // Le bord de l'astre : un très grand cercle qui respire et ondule à peine.
+  float radius = astre.z;
+  vec2 centre = astre.xy + vec2(0.05 * sin(t * 1.3), 0.035 * sin(t * 1.7));
+  vec2 from = p - centre;
+  float d = length(from) - radius;
+  float angle = atan(from.x, from.y);
+  float along = angle * radius;   // la distance le long du bord
+  d += 0.02 * sin(along * 2.6 + t * 2.4) + 0.011 * sin(along * 5.2 - t * 1.8);
+  d -= 0.03 * near;   // le bord se soulève vers la souris
+  // La poussière scintille : chaque grain passe doucement d'une valeur à l'autre.
+  float beat = time * 1.6;
+  float dust = mix(hash(gl_FragCoord.xy + floor(beat) * 13.0), hash(gl_FragCoord.xy + (floor(beat) + 1.0) * 13.0), smoothstep(0.0, 1.0, fract(beat)));
+  vec3 colour = vec3(0.012, 0.016, 0.034) + vec3(0.0, 0.006, 0.02) * (0.5 - p.y);
+  float sky = smoothstep(-0.0015, 0.0015, d);
+  // Les étoiles sont plus loin : elles glissent moins vite que la page.
+  colour += stars(p + vec2(t * 0.03, travel.x * 0.07)) * sky * smoothstep(0.02, 0.3, d) * (1.0 + 2.5 * near) * (1.0 - 0.5 * min(day, 1.0));
+  // Le soleil : d'abord un point du bord qui s'éclaire, puis un disque qui en sort.
+  float where = sunrise.x + 0.05 * sin(t * 1.1);
+  float sun = exp(-pow((angle - where) * radius / (0.14 + 0.11 * day), 2.0));
+  float dawn = 0.35 + 0.65 * smoothstep(0.0, 0.8, day);
+  // Le halo : dense au bord, puis une poussière de plus en plus rare.
+  float far = max(d, 0.0);
+  float halo = exp(-far * (5.5 - 2.4 * min(day, 1.0))) * (1.0 + 0.7 * sun * dawn + 0.9 * near);
+  float specks = smoothstep(0.0, 0.3, min(halo, 1.0) * 1.25 - dust);
+  vec3 blue = mix(vec3(0.03, 0.12, 0.72), vec3(0.20, 0.52, 1.0), exp(-far * 13.0));
+  colour += sky * blue * (0.30 * halo + 0.95 * halo * specks);
+  // L'arête : un trait blanc, puis une frange chaude, comme un lever de soleil vu de l'espace.
+  colour += sky * vec3(1.0, 0.97, 0.92) * exp(-far * 420.0) * (1.2 + 2.6 * sun * dawn + 2.0 * near);
+  colour += sky * vec3(0.55, 0.78, 1.0) * exp(-far * 60.0) * (0.55 + 0.8 * sun * dawn);
+  float inner = max(-d, 0.0);
+  float side = 0.5 + 0.5 * sin(along * 1.7 + t * 1.5 + 0.6);
+  vec3 warm = mix(vec3(1.0, 0.56, 0.16), vec3(1.0, 0.26, 0.42), side);
+  float glowIn = exp(-inner * 16.0);
+  colour += (1.0 - sky) * warm * (exp(-inner * 95.0) * 0.95 + glowIn * 0.22 * smoothstep(0.0, 0.3, glowIn * 1.2 - dust)) * (1.0 + 0.9 * sun * dawn + 1.2 * near);
+  // L'éclat du soleil : un cœur chaud, un long trait horizontal, et le ciel qui se réchauffe autour.
+  vec2 spot = p - (centre + (radius + sunrise.z) * vec2(sin(where), cos(where)));
+  float away = length(spot);
+  float core = exp(-away * away * 90.0) + 0.45 * exp(-away * 7.0);
+  float disc = smoothstep(0.05, 0.028, away) * smoothstep(0.0, 0.04, sunrise.z);
+  float streak = exp(-abs(spot.y) * 130.0) * exp(-abs(spot.x) * 3.2);
+  colour += vec3(1.0, 0.86, 0.66) * (core * (0.1 + 0.9 * sky) + streak * 0.8 * (0.3 + 0.7 * sky)) * dawn * 0.75;
+  colour += sky * (vec3(1.0, 0.95, 0.86) * disc * 1.2 + vec3(1.0, 0.58, 0.28) * exp(-away * 3.4) * 0.3 * smoothstep(0.4, 1.0, day));
+  // Un second arc, plus loin, à peine visible.
+  float arc = abs(length(p - vec2(-1.35, 1.25 - travel.x * 0.05)) - 1.42 - 0.01 * sin(p.y * 3.0 + t * 2.0));
+  float mist = exp(-arc * 12.0);
+  colour += vec3(0.45, 0.35, 1.0) * (exp(-arc * 300.0) * 0.35 + mist * 0.10 * smoothstep(0.0, 0.3, mist - dust)) * smoothstep(0.0, 0.25, d);
+  colour += (hash(gl_FragCoord.xy) - 0.5) * 0.02;
+  gl_FragColor = vec4(colour, 1.0);
+}`;
+
+  // Les étapes du voyage. Pour chacune : de quel côté est l'astre (0 : en bas,
+  // un quart de tour : à gauche), la distance de son centre, son rayon, où le
+  // soleil touche son bord, le jour de 0 à 1, et la hauteur du soleil au-dessus
+  // du bord. Dans les sections à lire, l'astre remplit l'écran et seul un
+  // liseré de lumière reste en haut : le texte est sur du sombre. À la fin,
+  // l'astre a tourné : il porte le texte à gauche, le soleil est sorti à droite.
+  const STAGES = [
+    { of: arrival, at: 0, look: [-0.387, 1.642, 1.58, 0.187, 0, 0] },
+    { of: sky, at: 0.5, look: [-0.175, 2.011, 1.58, 0.225, 0.12, 0] },
+    { of: sky, at: 0.9, look: [-0.175, 2.011, 1.58, 0.225, 0.12, 0] },
+    { of: document.getElementById("browser"), at: 0.04, look: [0, 3.74, 4.2, -0.14, 0.3, 0] },
+    { of: document.getElementById("hood"), at: 0.5, look: [0, 3.74, 4.2, 0.06, 0.55, 0] },
+    { of: document.getElementById("limits"), at: 0.5, look: [-0.026, 3.781, 4.2, 0.116, 0.75, 0] },
+    { of: document.getElementById("download"), at: 0.5, look: [1.371, 4.03, 4.2, 0.05, 1, 0.07] },
+  ];
+  const aim = STAGES[0].look.slice();   // ce que le dessin doit montrer, selon le défilement
+  let path = 0;                         // le chemin parcouru, en hauteurs d'écran
+  function journey() {
+    const view = window.innerHeight;
+    const middle = window.scrollY + view / 2;
+    const end = Math.max(view / 2 + 1, document.documentElement.scrollHeight - view / 2);
+    path = window.scrollY / Math.max(1, view);
+    let before = STAGES[0], beforeAt = view / 2;
+    for (let index = 1; index < STAGES.length; index++) {
+      const stage = STAGES[index];
+      const top = stage.of.getBoundingClientRect().top + window.scrollY;
+      const stageAt = Math.min(end, Math.max(beforeAt + 1, top + stage.of.offsetHeight * stage.at));
+      if (middle <= stageAt || index === STAGES.length - 1) {
+        const part = smooth(clamp((middle - beforeAt) / (stageAt - beforeAt)));
+        for (let k = 0; k < aim.length; k++) aim[k] = before.look[k] + (stage.look[k] - before.look[k]) * part;
+        return;
+      }
+      before = stage;
+      beforeAt = stageAt;
+    }
+  }
+
+  const horizonBox = document.getElementById("horizon");
+  let flare = 0;   // l'éclat d'un clic sur un bouton, qui retombe
+  function horizon() {
     const connection = navigator.connection;
-    if (calm.matches || narrow.matches || (connection && connection.saveData)) return;
-    const watcher = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        const film = entry.target;
-        const video = film.querySelector("video");
-        film.near = entry.isIntersecting;
-        if (entry.isIntersecting) {
-          if (film === arrivalFilm && faded) continue;
-          if (!video.dataset.loaded) {
-            video.dataset.loaded = "1";
-            // AV1 d'abord (bien plus léger), H.264 pour qui ne le lit pas.
-            for (const [kind, type] of [["srcWebm", 'video/webm; codecs="av01.0.08M.10"'], ["srcMp4", 'video/mp4; codecs="avc1.640028"']]) {
-              const source = document.createElement("source");
-              source.src = video.dataset[kind];
-              source.type = type;
-              video.append(source);
-            }
-            video.addEventListener("playing", () => film.classList.add("is-playing"), { once: true });
-            video.load();
-          }
-          video.play().catch(() => {});
-        } else if (video.dataset.loaded) {
-          video.pause();
+    if (connection && connection.saveData) return;
+    const canvas = horizonBox.querySelector("canvas");
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: false });
+    if (!gl) return;
+    let place = null;
+    // Le programme du dessin : à refaire si la carte graphique reprend la main.
+    function setup() {
+      const program = gl.createProgram();
+      for (const [kind, source] of [[gl.VERTEX_SHADER, "attribute vec2 at; void main() { gl_Position = vec4(at, 0.0, 1.0); }"], [gl.FRAGMENT_SHADER, HORIZON]]) {
+        const shader = gl.createShader(kind);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(program, shader);
+      }
+      gl.bindAttribLocation(program, 0, "at");
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return false;
+      gl.useProgram(program);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      place = Object.fromEntries(["size", "time", "astre", "sunrise", "pointer", "travel"].map((name) => [name, gl.getUniformLocation(program, name)]));
+      return true;
+    }
+    if (!setup()) return;
+
+    const shown = aim.slice();        // ce que le dessin montre, en route vers « aim »
+    const mouse = [0, 0, 0];          // où la lumière en est, en route vers la souris
+    const wanted = [0, 0, 0];
+    let went = path, began = 0, last = 0, lost = false, running = false;
+    let scale = 1, slow = 0, counted = 0, tired = 0, quit = false;   // un dessin moins fin si la machine peine
+    function frame(now) {
+      if (lost || quit || calm.matches || narrow.matches) { running = false; last = 0; root.classList.remove("is-live"); return; }
+      if (!began) began = now;
+      const pause = last ? Math.min(now - last, 100) : 0;
+      // Un point de l'écran suffit ; moins encore si les images tardent.
+      if (pause) {
+        counted++;
+        if (pause > 24) slow++;
+        if (counted >= 50) {
+          // À la taille la plus petite, si la machine peine encore, l'image fixe revient.
+          if (slow > 30 && scale <= 0.5) { if (++tired >= 2) quit = true; } else tired = 0;
+          if (slow > 12 && scale > 0.5) scale = Math.max(0.5, scale - 0.17);
+          counted = slow = 0;
         }
       }
-    }, { rootMargin: "40% 0px" });
-    document.querySelectorAll(".film").forEach((film) => watcher.observe(film));
-    // Fondu dans le ciel, le film de l'arrivée ne tourne plus pour rien.
-    arrivalFilm.addEventListener("fade", () => {
-      const video = arrivalFilm.querySelector("video");
-      if (faded) video.pause();
-      else if (video.dataset.loaded) video.play().catch(() => {});
-      else if (arrivalFilm.near) { watcher.unobserve(arrivalFilm); watcher.observe(arrivalFilm); }
+      // Jamais plus de deux millions de points, même sur un très grand écran.
+      const fit = scale * Math.min(1, Math.sqrt(2.1e6 / Math.max(1, canvas.clientWidth * canvas.clientHeight)));
+      const wide = Math.max(1, Math.round(canvas.clientWidth * fit)), high = Math.max(1, Math.round(canvas.clientHeight * fit));
+      if (canvas.width !== wide || canvas.height !== high) { canvas.width = wide; canvas.height = high; gl.viewport(0, 0, wide, high); }
+      // Le dessin suit le défilement et la souris avec un peu de retard, sans à-coup.
+      const step = last ? 1 - Math.exp(-pause / 150) : 1;
+      for (let k = 0; k < shown.length; k++) shown[k] += (aim[k] - shown[k]) * step;
+      went += (path - went) * step;
+      const glide = last ? 1 - Math.exp(-pause / 220) : 1;
+      for (let k = 0; k < 3; k++) mouse[k] += (wanted[k] - mouse[k]) * glide;
+      flare *= Math.exp(-pause / 500);
+      last = now;
+      gl.uniform2f(place.size, wide, high);
+      gl.uniform1f(place.time, HORIZON_START + (now - began) / 1000);
+      gl.uniform3f(place.astre, -shown[1] * Math.sin(shown[0]), -shown[1] * Math.cos(shown[0]), shown[2]);
+      gl.uniform3f(place.sunrise, shown[0] + shown[3], shown[4], shown[5]);
+      gl.uniform3f(place.pointer, mouse[0], mouse[1], mouse[2]);
+      gl.uniform2f(place.travel, went, flare);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      root.classList.add("is-live");
+      requestAnimationFrame(frame);
+    }
+    // Le dessin ne tourne que s'il a lieu d'être : mouvement accepté, écran assez large.
+    function run() {
+      if (running || lost || quit || calm.matches || narrow.matches) return;
+      running = true;
+      requestAnimationFrame(frame);
+    }
+    canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); lost = true; root.classList.remove("is-live"); });
+    canvas.addEventListener("webglcontextrestored", () => { if (setup()) { lost = false; run(); } });
+    calm.addEventListener("change", run);
+    narrow.addEventListener("change", run);
+    // La souris : sa place à l'écran, comme le dessin la compte.
+    window.addEventListener("pointermove", (event) => {
+      if (event.pointerType === "touch") return;
+      let x = event.clientX / window.innerWidth - 0.5;
+      if (root.dir === "rtl") x = -x;   // l'image est retournée pour ces langues
+      wanted[0] = x * window.innerWidth / window.innerHeight;
+      wanted[1] = 0.5 - event.clientY / window.innerHeight;
+      wanted[2] = 1;
+    }, { passive: true });
+    root.addEventListener("pointerleave", () => { wanted[2] = 0; });
+    run();
+  }
+
+  // ---------- la lueur des menus ----------
+  // Dans le menu du haut et celui du pied de page, une seule lueur d'étoile
+  // glisse d'un lien à l'autre, sous la souris comme au clavier.
+  function glows() {
+    for (const nav of document.querySelectorAll(".top__nav, .foot nav")) {
+      const glow = document.createElement("span");
+      glow.className = "glow";
+      glow.setAttribute("aria-hidden", "true");
+      nav.prepend(glow);
+      const links = [...nav.querySelectorAll("a:not(.button)")];
+      const to = (link) => {
+        if (!nav.classList.contains("is-lit")) { nav.classList.add("is-still"); }
+        glow.style.setProperty("--gx", link.offsetLeft + "px");
+        glow.style.setProperty("--gy", link.offsetTop + "px");
+        glow.style.setProperty("--gw", link.offsetWidth + "px");
+        glow.style.setProperty("--gh", link.offsetHeight + "px");
+        if (nav.classList.contains("is-still")) { void glow.offsetWidth; nav.classList.remove("is-still"); }
+        nav.classList.add("is-lit");
+      };
+      const away = (event) => {
+        // Au clavier, la lueur glisse vers le lien suivant au lieu de s'éteindre.
+        if (event && links.includes(event.relatedTarget)) return;
+        const held = nav.querySelector("a:not(.button):hover") || nav.querySelector("a:not(.button):focus-visible");
+        if (held && held !== (event && event.target)) to(held); else nav.classList.remove("is-lit");
+      };
+      for (const link of links) {
+        link.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") to(link); });
+        link.addEventListener("focus", () => { if (link.matches(":focus-visible")) to(link); });
+        link.addEventListener("blur", away);
+      }
+      nav.addEventListener("pointerleave", () => {
+        const held = nav.querySelector("a:not(.button):focus-visible");
+        if (held) to(held); else nav.classList.remove("is-lit");
+      });
+      window.addEventListener("resize", () => nav.classList.remove("is-lit"), { passive: true });
+      nav.classList.add("has-glow");
+    }
+  }
+
+  // ---------- les boutons ----------
+  // Le trait de lumière qui borde un bouton se rassemble sous la souris, et un
+  // clic fait monter un petit lever de soleil, dans le bouton et à l'horizon.
+  function buttons() {
+    const lit = ".button, .quiet-link";
+    document.addEventListener("pointermove", (event) => {
+      const button = event.target.closest && event.target.closest(lit);
+      if (!button) return;
+      const box = button.getBoundingClientRect();
+      button.style.setProperty("--mx", (event.clientX - box.left).toFixed(1) + "px");
+      button.style.setProperty("--my", (event.clientY - box.top).toFixed(1) + "px");
+    }, { passive: true });
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest && event.target.closest(".button");
+      if (!button) return;
+      flare = 1;
+      if (calm.matches) return;
+      button.classList.remove("is-dawn");
+      void button.offsetWidth;   // relance l'animation si on reclique
+      button.classList.add("is-dawn");
     });
+    document.addEventListener("animationend", (event) => { if (event.animationName === "dawn") event.target.classList.remove("is-dawn"); });
+  }
+
+  // ---------- la carte du ciel ----------
+  // Le long du bord, la constellation en petit : une étoile par section, celle
+  // où l'on se trouve allumée, et un point qui suit le tracé avec la page.
+  const mapBox = document.getElementById("map");
+  let mapSpots = [];
+  function skyMap() {
+    const sections = [arrival, ...document.querySelectorAll("main > section[aria-labelledby]")];
+    const ns = "http://www.w3.org/2000/svg";
+    const W = 64, H = W / aspect, pad = 10;
+    const at = (id) => [pad + STARS[id].u * W, pad + STARS[id].v * H];
+    const drawing = document.createElementNS(ns, "svg");
+    drawing.setAttribute("viewBox", `0 0 ${W + 2 * pad} ${H + 2 * pad}`);
+    drawing.setAttribute("aria-hidden", "true");
+    const line = document.createElementNS(ns, "polyline");
+    line.setAttribute("points", RING.map((id) => at(id).map((n) => n.toFixed(1)).join(",")).join(" "));
+    const dot = document.createElementNS(ns, "circle");
+    dot.setAttribute("r", "1.6");
+    drawing.append(line, dot);
+    mapBox.append(drawing);
+    mapBox.style.setProperty("--ratio", ((W + 2 * pad) / (H + 2 * pad)).toFixed(4));
+    mapSpots = sections.map((section, index) => {
+      const [x, y] = at(RING[index % (RING.length - 1)]);
+      const link = document.createElement("a");
+      link.href = "#" + section.id;
+      link.dataset.keep = "";   // son nom vient du titre de la section, déjà traduit
+      link.style.setProperty("--x", (x / (W + 2 * pad) * 100).toFixed(2) + "%");
+      link.style.setProperty("--y", (y / (H + 2 * pad) * 100).toFixed(2) + "%");
+      const name = document.createElement("span");
+      link.append(name);
+      mapBox.append(link);
+      return { section, link, name, x, y };
+    });
+    mapSpots.at(-1).link.classList.add("is-lantern");
+    mapSpots.dot = dot;
+    mapNames();
+    mapBox.hidden = false;
+  }
+  function mapNames() {
+    for (const spot of mapSpots) {
+      const title = spot.section === arrival ? document.querySelector(".brand span") : document.getElementById(spot.section.getAttribute("aria-labelledby"));
+      spot.name.textContent = title ? title.innerHTML.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim().replace(/\.$/, "") : "";
+    }
+  }
+  function mapMove() {
+    if (!mapSpots.length) return;
+    const middle = window.scrollY + window.innerHeight / 2;
+    let here = 0, along = 0;
+    mapSpots.forEach((spot, index) => {
+      const top = spot.section.getBoundingClientRect().top + window.scrollY;
+      if (middle >= top) { here = index; along = clamp((middle - top) / Math.max(1, spot.section.offsetHeight)); }
+    });
+    if (here !== mapSpots.here) {
+      mapSpots.forEach((spot, index) => {
+        if (index === here) spot.link.setAttribute("aria-current", "true");
+        else spot.link.removeAttribute("aria-current");
+      });
+      mapSpots.here = here;
+      // Le menu du haut marque aussi la section où l'on est, d'une petite étoile.
+      const id = "#" + mapSpots[here].section.id;
+      for (const link of topBar.querySelectorAll('.top__nav a[href^="#"]')) {
+        if (link.getAttribute("href") === id) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      }
+    }
+    const from = mapSpots[here], to = mapSpots[Math.min(here + 1, mapSpots.length - 1)];
+    mapSpots.dot.setAttribute("cx", (from.x + (to.x - from.x) * along).toFixed(2));
+    mapSpots.dot.setAttribute("cy", (from.y + (to.y - from.y) * along).toFixed(2));
   }
 
   // ---------- les extraits ----------
@@ -347,13 +667,28 @@
             clip.dataset.loaded = "1";
             clip.src = clip.dataset.src;
           }
-          clip.play().catch(() => {});
+          clip.turns = 0;
+          if (!clip.held) clip.play().catch(() => {});
         } else if (clip.dataset.loaded) {
           clip.pause();
         }
       }
     }, { rootMargin: "20% 0px" });
-    document.querySelectorAll(".bar__clip").forEach((clip) => watcher.observe(clip));
+    document.querySelectorAll(".bar__clip").forEach((clip) => {
+      watcher.observe(clip);
+      // Une boucle s'arrête d'elle-même après trois tours, et un clic la met
+      // en pause ou la relance : rien ne bouge sans fin.
+      let before = 0;
+      clip.addEventListener("timeupdate", () => {
+        if (clip.currentTime < before && ++clip.turns >= 3) clip.pause();
+        before = clip.currentTime;
+      });
+      clip.addEventListener("click", () => {
+        if (clip.paused) { clip.held = false; clip.turns = 0; clip.play().catch(() => {}); }
+        else { clip.held = true; clip.pause(); }
+      });
+    });
+    calm.addEventListener("change", () => { if (calm.matches) document.querySelectorAll(".bar__clip").forEach((clip) => clip.pause()); });
   }
 
   // ---------- le film de la 1.0 ----------
@@ -459,16 +794,16 @@
     try { part(); } catch (error) { console.error(error); }
   }
 
-  // L'entrée en scène : le texte se lève seul (style.css), la mer derrière lui
-  // dès que son image est prête. Le film ne se charge qu'ensuite, pour ne pas la retarder.
+  // L'entrée en scène : le texte se lève seul (style.css), l'horizon derrière lui
+  // dès que son image est prête. Le dessin animé ne démarre qu'ensuite, pour ne pas la retarder.
   function entrance() {
-    const still = arrival.querySelector(".film__still");
+    const still = horizonBox.querySelector("img");
     let done = false;
     const ready = () => {
       if (done) return;
       done = true;
       requestAnimationFrame(() => root.classList.add("is-ready"));
-      start(films);
+      start(horizon);
     };
     if (still.complete) ready();
     else {
@@ -481,13 +816,15 @@
   function heavens() {
     if (!context) return;
     resize();
-    window.addEventListener("resize", () => { resize(); measure(); draw(performance.now()); });
+    window.addEventListener("resize", () => { resize(); mapNames(); measure(); draw(performance.now()); });
     calm.addEventListener("change", animate);
     animate();
   }
 
   start(reveals);
+  start(skyMap);
   start(measure);
+  start(buttons); start(glows);
   window.addEventListener("scroll", onScroll, { passive: true });
   start(entrance);
   window.velaReady = true;   // sinon la page se montre seule (index.html)
