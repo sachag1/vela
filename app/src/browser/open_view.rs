@@ -45,6 +45,16 @@ const RETRY: Duration = Duration::from_secs(5);
 /// Après le chargement d'une page venue du compte, ses redirections ne sont
 /// pas des changements faits ici.
 const GRACE: Duration = Duration::from_secs(10);
+/// Après un geste dans une page, un changement d'adresse reste un choix d'ici,
+/// même si on est passé à un autre onglet avant que le site réponde.
+const STEERED: Duration = Duration::from_secs(60);
+
+/// Une page change d'adresse d'elle-même : personne ne la regarde, personne
+/// n'y a touché depuis peu, et ce n'est pas un onglet épinglé (son adresse
+/// partagée est celle de son épingle).
+fn drifts(kind: Kind, watched: bool, steered: Option<Duration>) -> bool {
+    kind == Kind::Normal && !watched && steered.is_none_or(|since| since > STEERED)
+}
 const MAX_TRIES: u8 = 4;
 /// Les limites d'un document, à l'envoi comme à la réception.
 const MAX_TABS: usize = 500;
@@ -54,8 +64,6 @@ const MAX_EXTENSIONS: usize = 30;
 const MAX_INSTALLS: usize = 10;
 /// Taille d'un document de favoris : sous la limite du service (400 ko).
 const BOOKMARKS_BYTES: usize = 380_000;
-/// Un onglet touché depuis moins que cela garde son adresse d'ici.
-const TOUCHED: Duration = Duration::from_secs(600);
 
 /// Un document tel que le compte l'a donné.
 #[derive(Clone)]
@@ -110,8 +118,10 @@ pub(super) struct DocsState {
     /// onglets ouverts.
     marked: HashSet<String>,
     sync_loads: HashMap<TabId, Instant>,
+    /// Le dernier geste fait dans une page (`STEERED`).
+    steered: HashMap<TabId, Instant>,
     protected: HashSet<String>,
-    /// Les pages gardées en arrière-plan au dernier tour.
+    /// Les pages ouvertes ici (chargées) au dernier tour.
     kept: HashSet<String>,
     /// Les onglets que le compte a retirés pendant qu'ils étaient épinglés
     /// ici : l'épingle ne part qu'avec le document des réglages, et l'onglet
@@ -131,13 +141,6 @@ pub(super) struct DocsState {
     mass: Mass,
     /// La question posée à l'utilisateur, s'il y en a une.
     pub(super) ask: Option<Ask>,
-    /// Les pages où l'on a écrit quelque chose.
-    pub(super) dirty: HashSet<TabId>,
-    /// La dernière fois que chaque onglet a été regardé.
-    seen: HashMap<TabId, Instant>,
-    /// Les pages chargées dont l'adresse a changé ailleurs : elles y vont à
-    /// l'ouverture de l'onglet.
-    waiting: HashMap<TabId, String>,
     /// Le rythme d'envoi de l'adresse de chaque onglet.
     pace: HashMap<String, Pace>,
     started: Option<Instant>,
@@ -221,10 +224,15 @@ impl Browser {
     }
 
     /// Oublier ce qui lie cet ordinateur au compte (déconnexion, compte
-    /// changé) : les onglets d'ici restent.
+    /// changé) : les onglets d'ici restent, et les adresses qu'on y sait
+    /// dépassées (`SyncState::behind`).
     pub(super) fn docs_forget(&mut self) {
+        let left = self.docs.state.take().or_else(SyncState::saved).map(|state| state.after_sign_out()).filter(|left| !left.behind.is_empty());
         self.docs = DocsState::default();
-        SyncState::forget();
+        match left {
+            Some(left) => left.save(),
+            None => SyncState::forget(),
+        }
     }
 
     /// Le nom déjà convenu pour un onglet : un épinglé arrive par un autre
@@ -266,25 +274,23 @@ impl Browser {
             .collect()
     }
 
-    /// Les onglets que la synchronisation ne ferme ni ne fait naviguer : celui
-    /// qu'on regarde, et celui qui joue un média.
     /// Les onglets d'ici dont l'adresse reste, même si le compte en a une
-    /// autre : une page chargée en arrière-plan où l'on a écrit quelque chose
-    /// ou qu'on a regardée depuis moins de dix minutes.
+    /// autre : une page ouverte sur cet ordinateur n'y change jamais à cause
+    /// d'un autre, même longtemps après. L'adresse du compte y reste, et vient
+    /// ici quand la page n'est plus chargée : au prochain lancement, sauf pour
+    /// l'onglet regardé à la fermeture, qui s'ouvre aussitôt là où il était.
     fn keep_uids(&self) -> HashSet<String> {
-        self.tabs
-            .iter()
-            .filter(|tab| tab.loaded && !tab.uid.is_empty() && Some(tab.id) != self.active)
-            .filter(|tab| self.docs.dirty.contains(&tab.id) || self.docs.seen.get(&tab.id).is_none_or(|seen| seen.elapsed() < TOUCHED))
-            .map(|tab| tab.uid.clone())
-            .collect()
+        self.tabs.iter().filter(|tab| tab.loaded && !tab.uid.is_empty()).map(|tab| tab.uid.clone()).collect()
     }
 
+    /// Les onglets que la synchronisation ne ferme ni ne fait naviguer : celui
+    /// qu'on regarde, l'autre de la paire, et celui qui joue un média.
     fn protected_uids(&self) -> HashSet<String> {
+        let beside = self.split_companion();
         let playing = self.media.as_ref().filter(|media| media.playing).map(|media| media.tab);
         self.tabs
             .iter()
-            .filter(|tab| !tab.uid.is_empty() && (Some(tab.id) == self.active || Some(tab.id) == playing))
+            .filter(|tab| !tab.uid.is_empty() && (Some(tab.id) == self.active || Some(tab.id) == beside || Some(tab.id) == playing))
             .map(|tab| tab.uid.clone())
             .collect()
     }
@@ -333,10 +339,6 @@ impl Browser {
             return;
         }
         let now = Instant::now();
-        if let Some(active) = self.active {
-            self.docs.seen.insert(active, now);
-            self.docs_open_waiting(active);
-        }
         if self.every(600) {
             self.docs_expire();
         }
@@ -362,7 +364,7 @@ impl Browser {
         // Ce qui est montré ou joué a changé : ce qui attendait peut passer.
         if self.docs.flows[0].active && self.docs.flows[0].remote.is_some() && !self.docs.flows[0].inflight {
             let protected = self.protected_uids();
-            // (de même une page gardée en arrière-plan qui ne l'est plus : l'adresse
+            // (de même une page ouverte ici qui ne l'est plus : l'adresse
             // du compte qu'elle attendait peut enfin passer)
             let kept = self.keep_uids();
             if protected != self.docs.protected || kept != self.docs.kept {
@@ -664,6 +666,7 @@ impl Browser {
                 state.open.closed.retain(|uid| !pending.closed.contains(uid));
                 state.open.at = at;
                 state.shown.extend(pending.places);
+                state.behind.clear();
             }
             1 => {
                 state.bookmarks.base = serde_json::from_value(pending.base).ok();
@@ -755,6 +758,7 @@ impl Browser {
                 spaces: &spaces,
                 fallback: &fallback,
                 shown: &state.shown,
+                behind: &state.behind,
                 keep: &keep,
                 mass,
                 suspect,
@@ -763,8 +767,8 @@ impl Browser {
             &mut mint,
         );
         // (ce qui a changé ici n'est convenu qu'une fois l'envoi accepté)
-        let places = outcome.moved.iter().filter_map(|uid| Some((uid.clone(), outcome.shown.get(uid)?.clone()))).collect();
-        state.shown = if outcome.publish { open::settled(&outcome, &state.shown) } else { outcome.shown.clone() };
+        let places = outcome.moved.keys().filter_map(|uid| Some((uid.clone(), outcome.shown.get(uid)?.clone()))).collect();
+        state.shown = if outcome.publish { open::settled(&outcome) } else { outcome.shown.clone() };
         let remote_uids: HashSet<&str> = entries.iter().map(|entry| entry.uid.as_str()).collect();
         let sent_closed = state.open.closed.clone();
         let pending = Pending { base: serde_json::to_value(&outcome.base).unwrap_or(Value::Null), sent: serde_json::to_value(&outcome.merged).unwrap_or(Value::Null), closed: sent_closed, places };
@@ -772,6 +776,7 @@ impl Browser {
             // Rien à envoyer : la base est ce qu'on vient de convenir.
             state.open.closed.retain(|uid| remote_uids.contains(uid.as_str()));
             state.open.base = Some(outcome.base.clone());
+            state.behind.clear();
             state.open.at = remote.at.clone();
             state.save();
         } else {
@@ -902,25 +907,12 @@ impl Browser {
         }
     }
 
-    /// Un onglet dont la page était chargée et dont l'adresse a changé
-    /// ailleurs : on l'ouvre, il va à la nouvelle adresse.
-    fn docs_open_waiting(&mut self, id: TabId) {
-        let Some(url) = self.docs.waiting.remove(&id) else { return };
-        if self.tab(id).is_some_and(|tab| tab.loaded) {
-            self.docs.sync_loads.insert(id, Instant::now());
-            self.engine.send(Cmd::Navigate { id, url });
-        }
-    }
-
     /// Ce qui se périme : les pages disparues, les onglets venus du compte
     /// qui n'existent plus.
     fn docs_expire(&mut self) {
         let ids: HashSet<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
         let uids: HashSet<String> = self.tabs.iter().map(|tab| tab.uid.clone()).collect();
-        self.docs.seen.retain(|id, _| ids.contains(id));
         self.docs.visits.retain(|id, _| ids.contains(id));
-        self.docs.waiting.retain(|id, _| ids.contains(id));
-        self.docs.dirty.retain(|id| ids.contains(id));
         self.docs.sync_loads.retain(|id, since| ids.contains(id) && since.elapsed() < GRACE * 3);
         if let Some(state) = self.docs.state.as_mut() {
             let before = state.from_sync.len();
@@ -1041,28 +1033,17 @@ impl Browser {
         )
     }
 
-    /// Un onglet changé ailleurs : autre espace, autre adresse. Sa page, si
-    /// elle était chargée, est lâchée : elle reviendra à l'ouverture.
+    /// Un onglet changé ailleurs : autre espace, autre adresse. (L'adresse ne
+    /// change que si la page n'est pas chargée : voir `keep_uids`.)
     fn open_update(&mut self, uid: &str, space: String, url: String) {
         let Some(index) = self.tabs.iter().position(|tab| tab.uid == uid && tab.kind == Kind::Normal) else { return };
-        let id = self.tabs[index].id;
-        let page_changes = self.tabs[index].url != url && store::is_web_address(&url, false);
+        let page_changes = !self.tabs[index].loaded && self.tabs[index].url != url && store::is_web_address(&url, false);
         let known_space = self.spaces.iter().any(|known| known.id == space);
-        let loaded = self.tabs[index].loaded;
         let tab = &mut self.tabs[index];
         if page_changes {
-            // Une page chargée n'est pas lâchée : elle gardera sa place et
-            // ira à la nouvelle adresse quand on ouvrira l'onglet.
-            if !loaded {
-                tab.loading = false;
-            }
+            tab.loading = false;
             tab.url = url.clone();
-            tab.home = url.clone();
-            if loaded {
-                self.docs.waiting.insert(id, url);
-            } else {
-                self.docs.waiting.remove(&id);
-            }
+            tab.home = url;
         }
         if known_space {
             tab.space = space;
@@ -1161,20 +1142,41 @@ impl Browser {
     /// de la page venue du compte.
     pub(super) fn docs_steered(&mut self, id: TabId) {
         self.docs.sync_loads.remove(&id);
+        self.docs.steered.retain(|_, at| at.elapsed() <= STEERED);
+        self.docs.steered.insert(id, Instant::now());
     }
 
     /// L'adresse d'un onglet a changé : pendant le délai de grâce, c'est le
-    /// nouvel affichage convenu.
-    pub(super) fn docs_url_changed(&mut self, id: TabId) {
-        let Some(started) = self.docs.sync_loads.get(&id).copied() else { return };
-        if started.elapsed() > GRACE {
-            self.docs.sync_loads.remove(&id);
+    /// nouvel affichage convenu. De même une page derrière qui change d'adresse
+    /// toute seule (renvoi vers une connexion) alors que le compte en a déjà
+    /// une plus récente : ce n'est pas un choix fait ici.
+    pub(super) fn docs_url_changed(&mut self, id: TabId, old: &str) {
+        let mut arriving = false;
+        if let Some(started) = self.docs.sync_loads.get(&id) {
+            arriving = started.elapsed() <= GRACE;
+            if !arriving {
+                self.docs.sync_loads.remove(&id);
+            }
+        }
+        let watched = self.active == Some(id) || self.split_companion() == Some(id);
+        let steered = self.docs.steered.get(&id).map(Instant::elapsed);
+        let Some((kind, uid, space, url)) = self.tab(id).map(|tab| (tab.kind, tab.uid.clone(), tab.space.clone(), tab.url.clone())) else { return };
+        if !arriving && !drifts(kind, watched, steered) {
             return;
         }
-        let Some((uid, space, url)) = self.tab(id).map(|tab| (tab.uid.clone(), tab.space.clone(), tab.url.clone())) else { return };
-        if let Some(shown) = self.docs.state.as_mut().and_then(|state| state.shown.get_mut(&uid)) {
-            *shown = (space, url);
+        let Some(state) = self.docs.state.as_mut() else { return };
+        if arriving {
+            if let Some(shown) = state.shown.get_mut(&uid) {
+                *shown = (space, url);
+            }
+        } else {
+            if !state.drifted(&uid, old, url) {
+                return;
+            }
         }
+        // (tout de suite : fermé avant le prochain tour, Vela prendrait au
+        // lancement cette adresse pour un choix d'ici)
+        state.save();
     }
 
     // ---------- favoris et extensions ----------
@@ -1472,18 +1474,24 @@ impl Browser {
             "visit" => self.history.record(value, "Visited", true),
             // La réponse à la question posée (`close`, `keep`, `all`).
             "answer" => self.docs_answer(value, cx),
-            // Les onglets d'ici n'ont pas été regardés depuis longtemps.
-            "age" => {
-                let old = Instant::now().checked_sub(TOUCHED * 2);
-                if let Some(old) = old {
-                    for tab in &self.tabs {
-                        self.docs.seen.insert(tab.id, old);
-                    }
-                }
-                self.docs.dirty.clear();
-            }
             "clear-history" => self.clear_history(),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_untouched_ordinary_page_behind_drifts() {
+        assert!(drifts(Kind::Normal, false, None));
+        assert!(drifts(Kind::Normal, false, Some(STEERED + Duration::from_secs(1))));
+        // Un lien cliqué juste avant de changer d'onglet : un choix d'ici.
+        assert!(!drifts(Kind::Normal, false, Some(Duration::from_secs(5))));
+        assert!(!drifts(Kind::Normal, true, None));
+        assert!(!drifts(Kind::Pinned, false, None));
+        assert!(!drifts(Kind::Essential, false, None));
     }
 }

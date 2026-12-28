@@ -585,6 +585,8 @@ impl Browser {
                     Ok(()) => {
                         this.account.account = None;
                         this.docs_forget();
+                        // Plus de compte : rien à retenir de lui.
+                        crate::sync::state::SyncState::forget();
                         this.say(t("Compte supprimé", "Account deleted"));
                     }
                     Err(error) => this.say(format!("{} : {error}", t("Suppression impossible", "Could not delete"))),

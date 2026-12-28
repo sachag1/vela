@@ -463,10 +463,12 @@ try:
     other_url = next(url for url in a.snap()["urls"] if url != P_REMOTE)
     select_url(a, other_url)
     converged = lambda s: P_LOCAL in s["urls"] and P_REMOTE not in s["urls"]
-    # (a page seen a minute ago is kept as it is; once it has not been looked at
-    # for a long time, A adopts B's address by itself, with no further change)
-    a.act("docs:age")
-    a.until("A, having left the tab, ends on B's address with no further change", converged, 60)
+    # (a page open on A never changes because of B; A adopts B's address once
+    # the page is no longer loaded, here at its next start)
+    a.holds("A keeps its page as long as it is open", lambda s: P_REMOTE in s["urls"], 15)
+    a.kill()
+    a.launch(False)
+    a.until("A, started again, ends on B's address with no further change", converged, 60)
     b.holds("... and B keeps it", lambda s: P_LOCAL in s["urls"] and P_REMOTE not in s["urls"], 5)
     time.sleep(10)
     writes_after = call("/mock/state")["writes"].get("open", 0)
@@ -528,18 +530,18 @@ try:
     select_url(b, P_BG)
     b.until("B loaded it", lambda s: tab_of(s, P_BG)["loaded"])
     select_url(b, next(url for url in b.snap()["urls"] if url != P_BG))
-    b.act("docs:age")  # (not looked at for a long time)
     time.sleep(1)
     writes_bg = call("/mock/state")["writes"].get("open", 0)
     select_url(a, P_BG)
     a.act("address", f"type:{P_BG2}", "enter")
-    b.until("A navigated it: B shows the new address", lambda s: tab_of(s, P_BG2) is not None)
+    a.until("A navigated it", lambda s: P_BG2 in s["urls"])
     time.sleep(12)
     puts_bg = call("/mock/state")["writes"].get("open", 0) - writes_bg
     check(f"... without a ping-pong: few writes of the open tabs ({puts_bg})", puts_bg <= 3)
-    check("... the page of B was kept alive, not closed", tab_of(b.snap(), P_BG2)["loaded"], b.snap()["tabs"])
-    select_url(b, P_BG2)
-    b.holds("... and when B opens it, it is still one tab with the new address", lambda s: sum(1 for url in s["urls"] if url == P_BG2) == 1 and P_BG not in s["urls"], 8)
+    check("... the page of B is untouched", tab_of(b.snap(), P_BG)["loaded"], b.snap()["tabs"])
+    select_url(b, P_BG)
+    b.holds("... and stays when B opens it", lambda s: P_BG in s["urls"] and P_BG2 not in s["urls"], 8)
+    check("... and the account keeps the new address", P_BG2 in stored_urls() and P_BG not in stored_urls(), stored_urls())
 
     # ---- clearing the history while the service is down ----
     V4 = "https://example.com/cleared-while-down"
