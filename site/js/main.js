@@ -293,43 +293,119 @@
     requestAnimationFrame(loop);
   }
 
-  // ---------- les films ----------
-  // Chargés seulement à l'approche, sur grand écran, et mis en pause hors champ.
+  // ---------- la mer ----------
+  // Un dégradé sombre qui bouge lentement, comme de l'eau la nuit, dessiné par
+  // la carte graphique au rythme de l'écran. L'image fixe reste dessous : elle
+  // seule se voit sans WebGL, sur petit écran ou quand on préfère le calme.
+  const WATER_START = 40;   // l'instant que montrent les images fixes, en secondes
+  const WATER = `
+precision highp float;
+uniform vec2 size;
+uniform float time;
+uniform float seed;
+float hash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+// La hauteur de l'eau : quelques longues ondes qui se tordent l'une l'autre.
+float height(vec2 p, float t) {
+  p = mat2(0.94, -0.34, 0.34, 0.94) * p * vec2(1.5, 2.4) + seed * vec2(3.1, 1.7);
+  p += 0.55 * vec2(sin(p.y * 1.25 + t), sin(p.x * 0.9 - t * 0.7));
+  p += 0.32 * vec2(sin(p.y * 2.3 - t * 0.6 + 1.7), cos(p.x * 1.7 + t * 0.5));
+  return 0.6 * sin(p.y * 2.6 + 1.1 * sin(p.x * 1.15 + t * 0.8)) + 0.4 * sin(p.y * 4.3 - p.x * 1.3 - t * 1.1 + 0.6 * sin(p.x * 2.1 - t * 0.4));
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / size;
+  vec2 p = (gl_FragCoord.xy - 0.5 * size) / size.y;
+  float t = time * 0.11;
+  float h = height(p, t);
+  vec2 slope = vec2(height(p + vec2(0.004, 0.0), t) - h, height(p + vec2(0.0, 0.004), t) - h) / 0.004;
+  // Un satin : la pente de l'eau, face à la lune, s'éclaire en reflets longs.
+  float facing = smoothstep(-1.0, 1.0, dot(slope, vec2(0.45, 0.89)) * 0.17);
+  float glint = pow(facing, 6.0);
+  // Plus de lumière vers la droite, le calme en haut, en bas et sous le texte.
+  float light = smoothstep(-0.6, 0.8, p.x) * smoothstep(1.05, 0.55, uv.y) * smoothstep(-0.1, 0.3, uv.y);
+  vec3 deep = vec3(0.020, 0.034, 0.082);
+  vec3 mid = vec3(0.170, 0.245, 0.430);
+  vec3 moon = vec3(0.70, 0.78, 0.92);
+  vec3 colour = mix(deep, mid, facing * facing * (0.3 + 0.7 * light));
+  colour += moon * glint * (0.1 + 0.62 * light);
+  // Un grain d'un demi-niveau, pour que le sombre ne se découpe pas en bandes.
+  colour += (hash(gl_FragCoord.xy + fract(time) * 61.0) - 0.5) / 255.0;
+  gl_FragColor = vec4(colour, 1.0);
+}`;
+
+  function water(film) {
+    const canvas = film.querySelector(".film__water");
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: false, powerPreference: "low-power" });
+    if (!gl) return null;
+    const program = gl.createProgram();
+    for (const [kind, source] of [[gl.VERTEX_SHADER, "attribute vec2 at; void main() { gl_Position = vec4(at, 0.0, 1.0); }"], [gl.FRAGMENT_SHADER, WATER]]) {
+      const shader = gl.createShader(kind);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.bindAttribLocation(program, 0, "at");
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const size = gl.getUniformLocation(program, "size");
+    const time = gl.getUniformLocation(program, "time");
+    gl.uniform1f(gl.getUniformLocation(program, "seed"), Number(canvas.dataset.seed || 0));
+
+    let running = false, lost = false, began = 0, elapsed = 0;
+    function frame(now) {
+      if (!running || lost) return;
+      // Un point de l'écran suffit : le dégradé est doux, la finesse ne s'y verrait pas.
+      const wide = Math.max(1, Math.round(canvas.clientWidth)), high = Math.max(1, Math.round(canvas.clientHeight));
+      if (canvas.width !== wide || canvas.height !== high) { canvas.width = wide; canvas.height = high; gl.viewport(0, 0, wide, high); }
+      if (!began) began = now - elapsed;
+      elapsed = now - began;
+      gl.uniform2f(size, wide, high);
+      gl.uniform1f(time, WATER_START + elapsed / 1000);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      film.classList.add("is-playing");
+      requestAnimationFrame(frame);
+    }
+    canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); lost = true; film.classList.remove("is-playing"); });
+    return (on) => {
+      if (on === running) return;
+      running = on;
+      began = 0;   // le temps reprend où il s'était arrêté
+      if (on) requestAnimationFrame(frame);
+    };
+  }
+
+  // Lancée seulement à l'approche, sur grand écran, et arrêtée hors champ.
   function films() {
     const connection = navigator.connection;
     if (calm.matches || narrow.matches || (connection && connection.saveData)) return;
+    const runs = new Map();
     const watcher = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         const film = entry.target;
-        const video = film.querySelector("video");
         film.near = entry.isIntersecting;
-        if (entry.isIntersecting) {
-          if (film === arrivalFilm && faded) continue;
-          if (!video.dataset.loaded) {
-            video.dataset.loaded = "1";
-            // AV1 d'abord (bien plus léger), H.264 pour qui ne le lit pas.
-            for (const [kind, type] of [["srcWebm", 'video/webm; codecs="av01.0.08M.10"'], ["srcMp4", 'video/mp4; codecs="avc1.640028"']]) {
-              const source = document.createElement("source");
-              source.src = video.dataset[kind];
-              source.type = type;
-              video.append(source);
-            }
-            video.addEventListener("playing", () => film.classList.add("is-playing"), { once: true });
-            video.load();
-          }
-          video.play().catch(() => {});
-        } else if (video.dataset.loaded) {
-          video.pause();
-        }
+        if (!runs.has(film)) runs.set(film, entry.isIntersecting ? water(film) : undefined);
+        const run = runs.get(film);
+        if (run === undefined) runs.delete(film);
+        else if (run) run(entry.isIntersecting && !(film === arrivalFilm && faded));
       }
-    }, { rootMargin: "40% 0px" });
+    });
     document.querySelectorAll(".film").forEach((film) => watcher.observe(film));
-    // Fondu dans le ciel, le film de l'arrivée ne tourne plus pour rien.
+    // Fondue dans le ciel, la mer de l'arrivée ne tourne plus pour rien.
     arrivalFilm.addEventListener("fade", () => {
-      const video = arrivalFilm.querySelector("video");
-      if (faded) video.pause();
-      else if (video.dataset.loaded) video.play().catch(() => {});
-      else if (arrivalFilm.near) { watcher.unobserve(arrivalFilm); watcher.observe(arrivalFilm); }
+      const run = runs.get(arrivalFilm);
+      if (run) run(!faded && arrivalFilm.near);
+    });
+    calm.addEventListener("change", () => {
+      if (!calm.matches) return;
+      for (const [film, run] of runs) if (run) { run(false); film.classList.remove("is-playing"); }
     });
   }
 

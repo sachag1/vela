@@ -57,11 +57,10 @@
       <div class="arrival__stage">
         <div class="film" id="arrival-film">
           <picture>
-            <source media="(max-width: 720px)" srcset="img/arrival-portrait.jpg">
-            <img class="film__still" src="img/arrival.jpg" alt="" width="1920" height="1080" fetchpriority="high">
+            <source media="(max-width: 720px)" srcset="img/water-arrival-portrait.jpg">
+            <img class="film__still" src="img/water-arrival.jpg" alt="" width="1920" height="1080" fetchpriority="high">
           </picture>
-          <video class="film__video" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"
-                 data-src-webm="video/arrival.webm" data-src-mp4="video/arrival.mp4"></video>
+          <canvas class="film__water" aria-hidden="true"></canvas>
         </div>
         <div class="arrival__shade" aria-hidden="true"></div>
         <div class="arrival__text">
@@ -396,11 +395,10 @@
     <section class="departure" id="download" aria-labelledby="download-title">
       <div class="film film--departure" id="departure-film">
         <picture>
-          <source media="(max-width: 720px)" srcset="img/departure-portrait.jpg">
-          <img class="film__still" src="img/departure.jpg" alt="" width="1920" height="1080" loading="lazy" decoding="async">
+          <source media="(max-width: 720px)" srcset="img/water-departure-portrait.jpg">
+          <img class="film__still" src="img/water-departure.jpg" alt="" width="1920" height="1080" loading="lazy" decoding="async">
         </picture>
-        <video class="film__video" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"
-               data-src-webm="video/departure.webm" data-src-mp4="video/departure.mp4"></video>
+        <canvas class="film__water" data-seed="1" aria-hidden="true"></canvas>
       </div>
       <div class="departure__text" data-reveal>
         <h2 id="download-title">Get Vela.</h2>
