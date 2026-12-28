@@ -26,6 +26,7 @@ Extensions are not covered: installing needs the Chrome Web Store.
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -117,11 +118,14 @@ class Instance:
         env = dict(os.environ, VELA_DEV_BACKGROUND="1", VELA_MUTE="1", VELA_REGISTRY_TEST="1", VELA_DATA_DIR=str(self.data),
                    VELA_TRACE=str(self.trace), VELA_SYNC_SERVICE=self.service, VELA_DEV_ACTIONS=steps, VELA_DEV_FEED=str(self.feed))
         process = subprocess.Popen([str(self.exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.pid = process.pid
+        self.process, self.pid = process, process.pid
         started.append(self.pid)
 
     def kill(self):
         shot.kill(self.pid)
+        # Started again before this one is gone, the next would take it for
+        # open on the same profile and stop at once.
+        self.process.wait(30)
         started.remove(self.pid)
         time.sleep(1)
 
@@ -226,6 +230,12 @@ def open_tab(instance, url):
     instance.act("bar", f"type:{url}", "enter")
 
 
+# Windows lets two stand-in services listen on one port: two runs of this test
+# at once would share an account and spoil each other.
+for port in (PORT, 8767):
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            sys.exit(f"port {port} is taken: is this test already running?")
 mock = subprocess.Popen([sys.executable, str(HERE / "sync_mock.py"), str(PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
     for _ in range(100):

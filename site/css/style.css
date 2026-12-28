@@ -1,4 +1,4 @@
-/* Vela, le site : une traversée de nuit.
+/* Vela, le site : un voyage de la nuit au jour.
    Une seule famille de caractères (Geist, celle du navigateur), un bleu nuit,
    l'argent de la lune, et une seule couleur chaude : l'ambre de la lanterne,
    réservé au téléchargement. */
@@ -27,6 +27,13 @@
   --moon-100: oklch(0.955 0.012 240);
   --moon-300: oklch(0.83 0.022 246);
   --moon-500: oklch(0.69 0.032 250);
+  /* Tout ce qui se clique sans être un bouton principal : un verre de nuit
+     bordé d'une lueur d'étoile, froide, qui s'éveille au survol. */
+  --glass: oklch(0.17 0.045 262 / 0.6);
+  --glass-up: oklch(0.24 0.06 258 / 0.72);
+  --star: oklch(0.86 0.09 245);
+  --glass-edge: 0 0 0 1px oklch(0.8 0.08 250 / 0.2) inset, 0 1px 0 oklch(0.95 0.03 245 / 0.22) inset;
+  --glass-edge-up: 0 0 0 1px oklch(0.84 0.1 248 / 0.5) inset, 0 1px 0 oklch(0.97 0.03 245 / 0.4) inset, 0 0 22px -4px oklch(0.72 0.14 255 / 0.55);
   --hair: oklch(0.955 0.012 240 / 0.13);
   --hair-strong: oklch(0.955 0.012 240 / 0.26);
   --lantern: oklch(0.82 0.145 72);
@@ -46,7 +53,7 @@
   --text-lg: clamp(1.1875rem, 0.6vw + 1rem, 1.4375rem);
   --text-h3: clamp(1.375rem, 0.9vw + 1.05rem, 1.875rem);
   --text-h2: clamp(2.6rem, 5.4vw + 0.6rem, 5.5rem);
-  /* Le nom reste sous la lune : sa taille suit aussi la hauteur de l'écran. */
+  /* Le nom tient dans l'écran : sa taille suit aussi la hauteur de l'écran. */
   --text-name: clamp(5.5rem, min(13.5vw, 25vh), 17rem);
 }
 
@@ -61,7 +68,7 @@ html {
 
 body {
   margin: 0;
-  /* Le ciel : un peu plus clair en haut, là où le film de l'arrivée s'y fond. */
+  /* Le ciel, sous l'horizon : ce qu'on voit le temps que son image arrive. */
   background: linear-gradient(to bottom, oklch(0.185 0.047 261), var(--night-950) 70%) fixed;
   color: var(--moon-300);
   font-family: "Geist", "Segoe UI", system-ui, sans-serif;
@@ -89,14 +96,16 @@ p { text-wrap: pretty; }
 p a, li a, dd a {
   color: var(--moon-100);
   text-decoration-line: underline;
-  text-decoration-color: var(--hair-strong);
+  text-decoration-color: oklch(0.8 0.09 248 / 0.55);
   text-decoration-thickness: 1px;
   text-underline-offset: 0.22em;
-  transition: text-decoration-color 200ms var(--ease-quart);
+  transition: text-decoration-color 200ms var(--ease-quart), text-shadow 200ms var(--ease-quart), color 200ms var(--ease-quart);
 }
-p a:hover, li a:hover, dd a:hover { text-decoration-color: var(--moon-100); }
+/* Un lien dans le texte : son trait s'allume comme une étoile. */
+p a:hover, li a:hover, dd a:hover { color: oklch(0.98 0.012 240); text-decoration-color: var(--star); text-shadow: 0 0 14px oklch(0.72 0.14 255 / 0.7); }
+p a:active, li a:active, dd a:active { color: var(--star); }
 
-:focus-visible { outline: 2px solid var(--moon-100); outline-offset: 4px; border-radius: 4px; }
+:focus-visible { outline: 2px solid var(--star); outline-offset: 4px; border-radius: 4px; }
 
 kbd, code {
   font: inherit;
@@ -115,7 +124,7 @@ code { border-bottom-width: 1px; }
 .skip {
   position: fixed; top: 0.75rem; inset-inline-start: 0.75rem; z-index: 60;
   padding: 0.6rem 1rem; border-radius: 999px;
-  background: var(--moon-100); color: var(--night-950); text-decoration: none; font-weight: 500;
+  background: oklch(0.17 0.045 262 / 0.92); color: var(--moon-100); box-shadow: var(--glass-edge-up); text-decoration: none; font-weight: 500;
   transform: translateY(-220%);
 }
 .skip:focus { transform: none; }
@@ -134,31 +143,69 @@ code { border-bottom-width: 1px; }
 
 /* ---------- Le bouton : la lanterne ---------- */
 
-.button {
+/* Un verre sombre bordé d'un trait de lumière ambre, comme l'arête de
+   l'horizon. La lumière se rassemble sous la souris (--mx, --my, posés par
+   main.js) ; sans elle, elle vient du haut. Un clic y fait lever le soleil. */
+.button, .quiet-link {
+  --mx: 50%; --my: 0%;
+  --rim-hot: oklch(0.97 0.06 90); --rim: var(--lantern); --rim-far: oklch(0.82 0.145 72 / 0.22); --glow: oklch(0.82 0.145 72 / 0.3);
+  position: relative; isolation: isolate; overflow: hidden;
   display: inline-flex; align-items: center; gap: 0.7rem;
   padding: 0.95rem 1.55rem 0.95rem 1.3rem;
   border-radius: 999px;
-  background: var(--lantern);
-  color: oklch(0.2 0.05 60);
+  background: oklch(0.15 0.035 262 / 0.66);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3);
+  color: var(--lantern-hot);
   font-weight: 500; font-size: var(--text-base); line-height: 1; letter-spacing: 0;
   text-decoration: none; white-space: nowrap;
-  box-shadow: 0 0 0 1px oklch(0.9 0.12 85 / 0.5) inset, 0 10px 44px -10px var(--lantern-glow);
-  transition: background-color 220ms var(--ease-quart), box-shadow 320ms var(--ease-quart), transform 160ms var(--ease-quart);
+  box-shadow: 0 14px 50px -16px var(--lantern-glow);
+  transition: box-shadow 320ms var(--ease-quart), transform 160ms var(--ease-quart), color 220ms var(--ease-quart);
+}
+/* Le trait : un anneau d'un point et demi, peint d'une lumière ronde. */
+.button::before, .quiet-link::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.5px; pointer-events: none;
+  background: radial-gradient(9rem 9rem at var(--mx) var(--my), var(--rim-hot), var(--rim) 30%, var(--rim-far) 72%);
+  -webkit-mask: linear-gradient(oklch(0 0 0) 0 0) content-box, linear-gradient(oklch(0 0 0) 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(oklch(0 0 0) 0 0) content-box exclude, linear-gradient(oklch(0 0 0) 0 0);
+}
+/* La lueur, dans le verre, sous la souris. */
+.button::after, .quiet-link::after {
+  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+  background: radial-gradient(8rem 5rem at var(--mx) var(--my), var(--glow), transparent 72%);
+  opacity: 0.5;
+  transition: opacity 320ms var(--ease-quart);
 }
 .button svg { width: 1.05rem; height: 1.05rem; flex: none; }
-.button:hover { background: var(--lantern-hot); box-shadow: 0 0 0 1px oklch(0.94 0.1 88 / 0.7) inset, 0 14px 70px -8px var(--lantern-glow), 0 0 26px -4px var(--lantern-glow); }
+.button:hover { color: oklch(0.95 0.08 88); box-shadow: 0 16px 70px -12px var(--lantern-glow), 0 0 34px -8px var(--lantern-glow); }
+.button:hover::after, .quiet-link:hover::after { opacity: 1; }
 .button:active { transform: scale(0.975); }
 .button:focus-visible { outline-color: var(--lantern-hot); }
-.button--small { padding: 0.62rem 1.05rem; font-size: var(--text-sm); box-shadow: 0 0 0 1px oklch(0.9 0.12 85 / 0.5) inset; }
+/* Le lever de soleil : la lumière monte du bas du bouton, puis retombe. */
+.button.is-dawn::after {
+  opacity: 1;
+  background: radial-gradient(120% 150% at 50% 135%, oklch(0.98 0.05 92), var(--lantern) 38%, oklch(0.76 0.16 62 / 0.5) 58%, transparent 74%);
+  animation: dawn 900ms var(--ease-out);
+}
+.button.is-dawn { animation: dawn-ink 900ms var(--ease-out); }
+/* Le texte ne s'assombrit que le temps où la lumière est derrière lui. */
+@keyframes dawn-ink {
+  12%, 42% { color: oklch(0.2 0.05 60); }
+  62% { color: var(--lantern-hot); }
+}
+@keyframes dawn {
+  from { translate: 0 80%; opacity: 0.2; }
+  35% { translate: 0 0; opacity: 1; }
+  to { translate: 0 -10%; opacity: 0; }
+}
+.button--small { padding: 0.62rem 1.05rem; font-size: var(--text-sm); box-shadow: none; }
 .button--large { padding: 1.15rem 1.9rem 1.15rem 1.6rem; font-size: 1.1875rem; }
 
+/* Le lien discret : le même verre, bordé de la lumière froide du halo. */
 .quiet-link {
-  color: var(--moon-100); font-size: var(--text-base);
-  text-decoration: underline; text-decoration-color: var(--hair-strong); text-decoration-thickness: 1px; text-underline-offset: 0.3em;
-  transition: text-decoration-color 200ms var(--ease-quart);
-  padding-block: 0.6rem;
+  --rim-hot: oklch(0.97 0.02 245); --rim: oklch(0.78 0.12 255); --rim-far: oklch(0.8 0.08 250 / 0.22); --glow: oklch(0.62 0.19 262 / 0.35);
+  padding: 0.95rem 1.3rem; color: var(--moon-100); font-weight: 400; box-shadow: none;
 }
-.quiet-link:hover { text-decoration-color: var(--moon-100); }
 
 /* ---------- Le ciel étoilé, derrière tout ---------- */
 
@@ -174,40 +221,78 @@ html { scroll-padding-top: 5rem; }
   position: fixed; inset: 0 0 auto 0; z-index: 40;
   display: flex; align-items: center; justify-content: space-between; gap: 1.5rem;
   padding: 1.1rem var(--gutter);
-  transition: background-color 400ms var(--ease-quart), border-color 400ms var(--ease-quart), backdrop-filter 400ms;
-  border-bottom: 1px solid transparent;
+  pointer-events: none;
 }
-.top.is-solid {
-  background: oklch(0.135 0.034 262 / 0.72);
-  -webkit-backdrop-filter: blur(18px) saturate(1.3);
-  backdrop-filter: blur(18px) saturate(1.3);
-  border-bottom-color: var(--hair);
+.top > * { pointer-events: auto; }
+/* Pas de barre : le ciel continue derrière. Une fois la page lancée, ce qui
+   défile sous le menu s'estompe dans un flou qui s'éteint vers le bas, sans trait. */
+.top::before {
+  content: ""; position: absolute; inset: 0 0 -2.75rem 0; z-index: -1; pointer-events: none; opacity: 0;
+  background: linear-gradient(to bottom, oklch(0.1 0.03 262 / 0.6), oklch(0.1 0.03 262 / 0.28) 55%, transparent);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 35%, transparent); mask-image: linear-gradient(to bottom, #000 35%, transparent);
+  transition: opacity 500ms var(--ease-quart);
 }
-.brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--moon-100); text-decoration: none; font-weight: 500; font-size: 1.125rem; letter-spacing: -0.01em; padding-block: 0.35rem; }
+.top.is-solid::before { opacity: 1; }
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--moon-100); text-decoration: none; font-weight: 500; font-size: 1.125rem; letter-spacing: -0.01em; padding-block: 0.35rem; text-shadow: 0 1px 18px oklch(0.1 0.03 262 / 0.9); border-radius: 999px; transition: background-color 400ms var(--ease-quart), box-shadow 400ms var(--ease-quart); }
+/* Plus bas, le nom prend le même verre que le menu : une page claire peut passer dessous. */
+.top.is-solid .brand { padding-inline: 0.85rem 1rem; margin-inline-start: -0.85rem; background: oklch(0.16 0.045 262 / 0.66); box-shadow: var(--glass-edge); -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3); }
 .brand__mark { width: 1.35rem; height: auto; fill: currentColor; }
-.top__nav { display: flex; align-items: center; gap: clamp(1rem, 2.4vw, 2.2rem); font-size: var(--text-sm); }
-.top__nav a:not(.button) { color: var(--moon-300); text-decoration: none; padding-block: 0.6rem; transition: color 200ms var(--ease-quart); }
-.top__nav a:not(.button):hover { color: var(--moon-100); }
+/* Le menu : une capsule de verre posée sur le ciel, chaque lien une pastille. */
+.top__nav {
+  display: flex; align-items: center; gap: 0.15rem; font-size: var(--text-sm);
+  padding: 0.3rem; border-radius: 999px;
+  background: oklch(0.2 0.05 260 / 0.42);
+  box-shadow: var(--glass-edge), 0 12px 40px -18px oklch(0.05 0.03 262 / 0.9);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
+  transition: background-color 400ms var(--ease-quart), box-shadow 400ms var(--ease-quart);
+}
+/* Plus bas dans la page, le verre s'épaissit pour rester lisible, même sur le soleil. */
+.top.is-solid .top__nav { background: oklch(0.16 0.045 262 / 0.66); }
+.plain .top__nav { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.top__nav a:not(.button) {
+  color: var(--moon-300); text-decoration: none; padding: 0.6rem 0.95rem; border-radius: 999px; line-height: 1;
+  transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart), box-shadow 200ms var(--ease-quart);
+}
+.top__nav a:not(.button):hover, .foot nav a:hover { color: var(--moon-100); background: oklch(0.7 0.1 255 / 0.16); box-shadow: 0 0 0 1px oklch(0.82 0.1 250 / 0.28) inset, 0 0 18px -6px oklch(0.72 0.14 255 / 0.6); text-shadow: none; }
+/* La lueur : une seule pour toute la capsule, elle glisse jusqu'au lien visé.
+   Les liens ne s'allument plus chacun de leur côté. */
+.top__nav, .foot nav { position: relative; }
+.glow {
+  position: absolute; left: 0; top: 0; width: var(--gw, 0); height: var(--gh, 0); translate: var(--gx, 0) var(--gy, 0);
+  border-radius: 999px; pointer-events: none; opacity: 0;
+  background: radial-gradient(120% 140% at 50% 120%, oklch(0.78 0.13 250 / 0.42), oklch(0.7 0.1 255 / 0.14) 60%, oklch(0.7 0.1 255 / 0.1));
+  box-shadow: 0 0 0 1px oklch(0.84 0.1 248 / 0.42) inset, 0 1px 0 oklch(0.97 0.03 245 / 0.35) inset, 0 0 22px -4px oklch(0.72 0.14 255 / 0.7);
+  transition: opacity 260ms var(--ease-quart), translate 420ms var(--ease-out), width 420ms var(--ease-out), height 420ms var(--ease-out);
+}
+.is-still > .glow { transition: none; }
+.is-lit > .glow { opacity: 1; }
+.has-glow a:not(.button) { position: relative; }
+.has-glow a:not(.button):hover { background: none; box-shadow: none; }
+/* La section où l'on se trouve : une petite étoile sous son nom, comme sur la carte du ciel. */
+.top__nav a[aria-current] { color: var(--moon-100); }
+.top__nav a[aria-current]::after { content: ""; position: absolute; left: 50%; bottom: 0.12rem; width: 0.22rem; height: 0.22rem; translate: -50% 0; border-radius: 50%; background: var(--star); box-shadow: 0 0 8px 2px oklch(0.72 0.14 255 / 0.85); }
+.top__nav a:not(.button):active, .foot nav a:active { background: oklch(0.7 0.1 255 / 0.26); }
+.top__nav .button { margin-inline-start: 0.35rem; }
 
 /* ---------- 1. L'arrivée ---------- */
 
-.arrival { position: relative; height: 185vh; --p: 0; --fade: 1; --text: 1; }
+.arrival { position: relative; height: 185vh; --fade: 1; --text: 1; }
 .arrival__stage { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; }
 
-.film { position: absolute; inset: 0; overflow: hidden; background: oklch(0.1 0.03 262); }
-.film picture, .film__still, .film__video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.film__video { opacity: 0; transition: opacity 1400ms var(--ease-quart); }
-.film.is-playing .film__video { opacity: 1; }
+/* L'horizon : fixé derrière toute la page. L'image d'abord ; le dessin animé
+   la recouvre dès que sa première image est prête (main.js pose « is-live »). */
+.horizon { position: fixed; inset: 0; height: 100%; height: 100lvh; z-index: 0; pointer-events: none; overflow: hidden; background: oklch(0.1 0.03 262); }
+.horizon picture, .horizon img, .horizon canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.horizon img { object-position: 60% 50%; }
+.horizon canvas { opacity: 0; transition: opacity 1400ms var(--ease-quart); }
+.is-live .horizon canvas { opacity: 1; }
+/* Sans le dessin animé, l'image ne bouge pas : un voile garde les textes lisibles. */
+html:not(.is-live) :is(.release-film, .browser, .hood, .limits, .departure, .foot) { --veil: oklch(0.12 0.03 262 / 0.8); background: var(--veil); }
+html:not(.is-live) .release-film { background: linear-gradient(to bottom, transparent, var(--veil) 10rem, var(--veil) calc(100% - 10rem), transparent); }
+html:not(.is-live) .browser { background: linear-gradient(to bottom, transparent, var(--veil) 10rem); }
 
-#arrival-film {
-  opacity: var(--fade);
-  transform: translate3d(0, calc(var(--p) * 16vh), 0) scale(calc(1 + var(--p) * 0.09));
-  transform-origin: 62% 70%;
-  will-change: transform, opacity;
-}
-#arrival-film .film__still, #arrival-film .film__video { object-position: 60% 50%; }
-
-/* Un voile sombre, en bas à gauche, pour que le texte se lise sur la mer. */
+/* Un voile sombre, en bas à gauche, pour que le texte se lise sur l'horizon. */
 .arrival__shade {
   position: absolute; inset: 0; pointer-events: none; opacity: var(--fade);
   background:
@@ -231,7 +316,7 @@ html { scroll-padding-top: 5rem; }
 }
 .arrival__name span { display: block; }
 .arrival__line { font-size: var(--text-lg); line-height: 1.5; color: var(--moon-100); max-width: 31rem; text-shadow: 0 1px 24px oklch(0.1 0.03 262 / 0.8); }
-.arrival__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1.75rem; margin-top: clamp(1.5rem, 3.6vh, 2.4rem); }
+.arrival__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; margin-top: clamp(1.5rem, 3.6vh, 2.4rem); }
 .arrival__note { margin-top: 1.15rem; font-size: var(--text-sm); color: var(--moon-300); }
 
 .arrival__down {
@@ -241,9 +326,9 @@ html { scroll-padding-top: 5rem; }
 .arrival__down span { width: 1px; height: 100%; background: linear-gradient(to bottom, transparent, var(--moon-100)); transform-origin: top; animation: sound 3.2s var(--ease-in-out) infinite; }
 @keyframes sound { 0% { transform: scaleY(0); opacity: 0; } 35% { transform: scaleY(1); opacity: 1; } 100% { transform: scaleY(1) translateY(60%); opacity: 0; } }
 
-/* L'entrée en scène : le film monte du noir, le nom se lève. */
-.js .arrival .film__still { opacity: 0; transition: opacity 1800ms var(--ease-quart); }
-.js.is-ready .arrival .film__still { opacity: 1; }
+/* L'entrée en scène : l'horizon monte du noir, le nom se lève. */
+.js .horizon img { opacity: 0; transition: opacity 1800ms var(--ease-quart); }
+.js.is-ready .horizon img { opacity: 1; }
 /* Le texte se lève dès le premier dessin, sans attendre ni script ni image. */
 .js:not(.is-translating) .arrival__name span { animation: raise 1500ms var(--ease-out) 150ms backwards; }
 .js:not(.is-translating) :is(.arrival__line, .arrival__actions, .arrival__note) { animation: surface 800ms var(--ease-quart) backwards, settle 1100ms var(--ease-out) backwards; }
@@ -266,6 +351,10 @@ html { scroll-padding-top: 5rem; }
 }
 .sky__text { max-width: 30rem; opacity: var(--in, 1); transform: translate3d(0, calc((1 - var(--in, 1)) * 2.5rem), 0); }
 .js .sky__text { --in: 0; }
+.sky__text::before { content: ""; position: absolute; inset: -4rem -5rem; z-index: -1; pointer-events: none; background: radial-gradient(closest-side, oklch(0.1 0.03 262 / 0.82), oklch(0.1 0.03 262 / 0.6) 55%, transparent); }
+/* Sur l'image fixe, l'arête de lumière passe derrière ce texte : un fond plein le porte. */
+html:not(.is-live) .sky__text::before { inset: -2.5rem calc(-1 * min(2rem, var(--gutter))); border-radius: 2rem; background: oklch(0.1 0.03 262 / 0.9); box-shadow: 0 0 2.5rem 2.5rem oklch(0.1 0.03 262 / 0.9); }
+html:not(.is-live) .sky { overflow-x: clip; }
 .sky__text h2 { margin-bottom: clamp(1.5rem, 3.5vh, 2.5rem); }
 .sky__text p + p { margin-top: 1.1rem; }
 .sky__text p:not(.eyebrow) { font-size: var(--text-lg); line-height: 1.55; }
@@ -347,8 +436,8 @@ html { scroll-padding-top: 5rem; }
   display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: start;
   gap: clamp(2rem, 5vw, 6rem); margin-top: clamp(6rem, 18vh, 12rem);
 }
-.pair__item img {
-  width: 100%; height: auto; border-radius: 2.2% / 3.2%;
+.pair__item img, .pair__item video {
+  display: block; width: 100%; height: auto; border-radius: 2.2% / 3.2%;
   box-shadow: 0 0 0 1px var(--hair-strong), 0 50px 110px -34px oklch(0.06 0.03 262 / 0.95);
 }
 .pair__item--low { margin-top: clamp(4rem, 16vh, 11rem); }
@@ -360,8 +449,12 @@ html { scroll-padding-top: 5rem; }
 .tidy__text { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: clamp(2rem, 5vw, 6rem); align-items: end; margin-bottom: clamp(2.5rem, 6vh, 4rem); }
 .tidy__text .eyebrow { grid-column: 1 / -1; }
 .tidy__text h3 { font-size: clamp(1.9rem, 3.4vw, 3rem); line-height: 1.08; letter-spacing: -0.025em; max-width: 15ch; }
+/* Une boucle se met en pause ou repart d'un clic. */
+.js .bar__clip { cursor: pointer; }
+/* Les boucles du film montrent la fenêtre seule : le site lui donne ses coins. */
+video.bar__shot--wide { border-radius: 1.6% / 2.85%; }
 .tidy__film {
-  width: 100%; max-width: 80rem; height: auto; margin-inline: auto;
+  width: 100%; max-width: 80rem; height: auto; margin-inline: auto; border-radius: 1.2% / 2.1%;
   box-shadow: 0 0 0 1px var(--hair-strong), 0 50px 110px -34px oklch(0.06 0.03 262 / 0.95), 0 0 90px -30px oklch(0.6 0.08 250 / 0.3);
 }
 .pair--page { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); }
@@ -404,19 +497,11 @@ html { scroll-padding-top: 5rem; }
 
 /* ---------- 6. Le départ ---------- */
 
-/* Le texte est dans le ciel, au-dessus du film ; le film occupe le bas de la
-   section, à sa pleine largeur, pour que la lune reste dégagée. */
-.departure { position: relative; min-height: max(100vh, 80vw); overflow: hidden; }
-.film--departure {
-  inset: auto 0 0 0; aspect-ratio: 16 / 9; height: auto;
-  background: none;
-  /* Le haut du film se fond dans le ciel de la page. */
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 34%);
-  mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 34%);
-}
+/* L'astre a tourné : il porte le texte, à gauche ; le soleil est sorti à droite. */
+.departure { position: relative; min-height: 100vh; min-height: 100svh; display: grid; align-items: end; }
 .departure__text {
   position: relative; width: min(38rem, 100% - 2 * var(--gutter));
-  margin-block: 0; margin-inline: auto var(--gutter); padding-top: clamp(5rem, 9vw, 9rem);
+  margin-block: 0; margin-inline: var(--gutter) auto; padding-block: clamp(6rem, 16vh, 11rem) clamp(3rem, 10vh, 7rem);
 }
 .departure__text h2 { margin-bottom: 1.25rem; }
 .departure__text p { font-size: var(--text-lg); line-height: 1.5; color: var(--moon-100); text-shadow: 0 1px 30px oklch(0.1 0.03 262 / 0.9); max-width: 32rem; }
@@ -426,13 +511,22 @@ html { scroll-padding-top: 5rem; }
 
 /* ---------- Le pied de page ---------- */
 
-.foot { padding: 2.25rem var(--gutter) 2.5rem; background: oklch(0.1 0.028 262); border-top: 1px solid var(--hair); font-size: var(--text-sm); }
+/* Le pied de page est posé sur le même ciel : ni bloc ni trait, une ombre qui
+   monte doucement du bas, et ses liens dans le même verre que le menu. */
+.foot { padding: 2.25rem var(--gutter) 2.5rem; font-size: var(--text-sm); }
+.foot::before { content: ""; position: absolute; inset: -18rem 0 0 0; z-index: -1; pointer-events: none; background: linear-gradient(to bottom, transparent, oklch(0.09 0.028 262 / 0.04) 18%, oklch(0.09 0.028 262 / 0.14) 38%, oklch(0.09 0.028 262 / 0.3) 58%, oklch(0.09 0.028 262 / 0.46) 78%, oklch(0.09 0.028 262 / 0.6)); }
+.plain .foot::before { content: none; }
 .foot__row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.75rem 2rem; }
 .foot__made { color: var(--moon-100); font-weight: 500; font-size: var(--text-base); }
-.foot nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.75rem; }
-.foot nav a { color: var(--moon-300); text-decoration: none; padding-block: 0.5rem; transition: color 200ms var(--ease-quart); }
-.foot nav a:hover { color: var(--moon-100); }
-.foot__small { margin-top: 1.25rem; color: var(--moon-500); font-size: var(--text-xs); max-width: 52rem; line-height: 1.6; }
+.foot nav {
+  display: flex; flex-wrap: wrap; gap: 0.15rem; padding: 0.3rem; border-radius: 1.6rem;
+  background: var(--glass);
+  box-shadow: var(--glass-edge);
+  -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
+}
+.foot nav a { color: var(--moon-300); text-decoration: none; padding: 0.6rem 0.95rem; border-radius: 999px; line-height: 1; transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart), box-shadow 200ms var(--ease-quart); }
+.foot__made, .foot__small { text-shadow: 0 1px 16px oklch(0.09 0.03 262 / 0.9); }
+.foot__small { margin-top: 1.25rem; color: var(--moon-300); font-size: var(--text-xs); max-width: 52rem; line-height: 1.6; }
 
 /* ---------- Les pages de texte (mentions légales, page introuvable) ---------- */
 
@@ -466,6 +560,32 @@ html:not(.js) :is(.arrival, .sky) { height: auto; margin-top: 0; }
 html:not(.js) .sky__stage { position: static; height: auto; grid-template: none; }
 html:not(.js) .sky__chart { display: none; }
 
+/* ---------- La carte du ciel ---------- */
+
+/* La constellation en petit, le long du bord : une étoile par section. Celle
+   où l'on est s'allume, la dernière est la lanterne, et un point ambre suit
+   le tracé avec la page. Le nom de la section sort au survol et au clavier. */
+/* Elle tient dans la marge, sans jamais passer sur le texte, et grandit avec elle. */
+.map { position: fixed; inset-inline-end: 0.4rem; top: 50%; translate: 0 -50%; z-index: 30; pointer-events: none; width: clamp(3.4rem, max(5vw - 0.6rem, (100vw - 82rem) / 2 - 2rem), 8.5rem); aspect-ratio: var(--ratio, 0.8); }
+.map[hidden] { display: none; }
+.map svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.map polyline { fill: none; stroke: oklch(0.955 0.012 240 / 0.3); stroke-width: 0.5; stroke-linejoin: round; }
+.map circle { fill: var(--lantern-hot); filter: drop-shadow(0 0 2px var(--lantern)); }
+.map a { pointer-events: auto; position: absolute; left: var(--x); top: var(--y); width: clamp(0.9rem, 26%, 1.5rem); aspect-ratio: 1; translate: -50% -50%; display: grid; place-items: center; border-radius: 50%; }
+.map a::before { content: ""; width: 0.3rem; height: 0.3rem; border-radius: 50%; background: var(--moon-500); transition: width 300ms var(--ease-quart), height 300ms var(--ease-quart), background-color 300ms var(--ease-quart), box-shadow 300ms var(--ease-quart); }
+.map a:hover::before, .map a:focus-visible::before { width: 0.5rem; height: 0.5rem; background: var(--moon-100); }
+.map a[aria-current]::before { width: 0.5rem; height: 0.5rem; background: var(--moon-100); box-shadow: 0 0 10px 2px oklch(0.75 0.14 255 / 0.9); }
+.map a.is-lantern::before { background: var(--lantern); box-shadow: 0 0 10px 1px var(--lantern-glow); }
+.map a span {
+  position: absolute; inset-inline-end: 100%; margin-inline-end: 0.35rem; white-space: nowrap;
+  padding: 0.4rem 0.7rem; border-radius: 999px; font-size: var(--text-xs); line-height: 1; color: var(--moon-100);
+  background: oklch(0.15 0.035 262 / 0.86); box-shadow: 0 0 0 1px var(--hair) inset;
+  opacity: 0; pointer-events: none; transition: opacity 200ms var(--ease-quart);
+}
+.map a:hover span, .map a:focus-visible span { opacity: 1; }
+@media (max-width: 72rem) { .map { display: none; } }
+@media (min-width: 96rem) { .map { inset-inline-end: 1.1rem; } }
+
 /* ---------- Écrans étroits ---------- */
 
 @media (max-width: 60rem) {
@@ -489,12 +609,9 @@ html:not(.js) .sky__chart { display: none; }
 @media (max-width: 45rem) {
   :root { --text-name: clamp(4.75rem, 25vw, 8rem); }
   .arrival { height: 165vh; }
-  #arrival-film .film__still { object-position: 50% 50%; }
+  .horizon img { object-position: 50% 50%; }
   .arrival__shade { background: linear-gradient(to top, oklch(0.1 0.03 262 / 0.92) 10%, oklch(0.1 0.03 262 / 0.55) 26%, transparent 40%), linear-gradient(to bottom, oklch(0.1 0.03 262 / 0.45), transparent 16%); }
   .arrival__down { display: none; }
-  .film__video { display: none; }   /* image fixe seulement : le film est cadré en largeur */
-  /* Sur téléphone l'image est en hauteur : le nom se place dans le ciel,
-     entre la lune et les mâts, et le reste sous le navire. */
   .arrival__text { left: var(--gutter); right: var(--gutter); top: 0; bottom: clamp(1.1rem, 3.5vh, 2.25rem); max-width: none; display: flex; flex-direction: column; justify-content: flex-end; }
   .arrival__name { position: absolute; top: 24svh; inset-inline-start: 0; margin-block: 0; margin-inline: -0.065em 0; text-shadow: none; }
   .arrival__actions .quiet-link { display: none; }   /* GitHub est déjà dans la barre du haut */
@@ -505,9 +622,7 @@ html:not(.js) .sky__chart { display: none; }
   .tidy__film { aspect-ratio: 4 / 5; object-fit: cover; object-position: left top; }
   .also > div { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
   .spec > div { grid-template-columns: minmax(0, 1fr); gap: 0.4rem; }
-  .departure { min-height: 0; display: grid; }
-  .film--departure { position: relative; aspect-ratio: 3 / 4; order: 2; margin-top: -3rem; -webkit-mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 30%); mask-image: linear-gradient(to bottom, transparent 0, oklch(0 0 0) 30%); }
-  .departure__text { margin: 0 var(--gutter); padding-top: 4rem; }
+  .departure__text { margin: 0 var(--gutter); padding-block: 6rem 4rem; }
   .button--large { font-size: var(--text-base); padding: 1rem 1.5rem 1rem 1.3rem; }
 }
 
@@ -518,17 +633,22 @@ html:not(.js) .sky__chart { display: none; }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0ms !important; }
   .js [data-reveal] { translate: none; filter: none; }
   .js :is(.arrival__name span, .arrival__line, .arrival__actions, .arrival__note) { animation: none !important; }
-  #arrival-film { transform: none; }
   .arrival__text { transform: none; }
   .arrival__down { display: none; }
 }
 
 /* Vela 1.0 : bandeau d'annonce et film */
 .arrival__release { margin-bottom: 1.1rem; }
-.arrival__release a { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.42rem 0.95rem; border-radius: 999px; font-size: 0.86rem; color: inherit; text-decoration: none; background: color-mix(in oklch, currentColor 9%, transparent); border: 1px solid color-mix(in oklch, currentColor 18%, transparent); backdrop-filter: blur(10px); transition: background 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
-.arrival__release a::after { content: "\2192"; opacity: 0.7; }
+.arrival__release a { display: inline-flex; align-items: center; gap: 0.55rem; padding: 0.46rem 0.95rem 0.46rem 0.8rem; border-radius: 999px; font-size: 0.86rem; color: var(--moon-100); text-decoration: none; background: var(--glass); box-shadow: var(--glass-edge); -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3); transition: background-color 260ms var(--ease-quart), box-shadow 260ms var(--ease-quart), transform 160ms var(--ease-quart); }
+/* Une petite étoile ouvre l'annonce, une flèche la ferme et avance au survol. */
+.arrival__release a::before { content: ""; flex: none; width: 0.4rem; height: 0.4rem; border-radius: 50%; background: var(--star); box-shadow: 0 0 10px 2px oklch(0.72 0.14 255 / 0.8); animation: twinkle 3.2s var(--ease-in-out) infinite; }
+.arrival__release a::after { content: "\2192"; opacity: 0.7; transition: translate 260ms var(--ease-quart), opacity 260ms var(--ease-quart); }
 [dir="rtl"] .arrival__release a::after { content: "\2190"; }
-.arrival__release a:hover { background: color-mix(in oklch, currentColor 16%, transparent); }
+.arrival__release a:hover { background: var(--glass-up); box-shadow: var(--glass-edge-up); text-shadow: none; }
+.arrival__release a:hover::after { translate: 0.2rem 0; opacity: 1; }
+[dir="rtl"] .arrival__release a:hover::after { translate: -0.2rem 0; }
+.arrival__release a:active { transform: scale(0.98); }
+@keyframes twinkle { 50% { opacity: 0.45; scale: 0.8; } }
 /* Au-dessus du ciel : la section suivante remonte de 30vh et couvrirait le
    bas du film, qui ne recevrait plus les clics. */
 .release-film { position: relative; z-index: 1; padding-block: clamp(5rem, 12vh, 9rem); }
@@ -540,13 +660,15 @@ html:not(.js) .sky__chart { display: none; }
 .player__toggle[hidden], .player__mute[hidden] { display: none; }
 .player__toggle { inset: 0; display: grid; place-items: center; background: none; }
 .player__toggle:focus-visible { outline-offset: -4px; border-radius: 14px; }
-.player__glyph, .player__mute { display: grid; place-items: center; border-radius: 50%; background: oklch(0.165 0.04 261 / 0.72); box-shadow: 0 0 0 1px var(--hair-strong) inset; }
-.player__glyph { width: clamp(3.5rem, 8vw, 5.25rem); aspect-ratio: 1; transition: opacity 260ms var(--ease-quart), transform 260ms var(--ease-quart), background-color 220ms var(--ease-quart); }
+.player__glyph, .player__mute { display: grid; place-items: center; border-radius: 50%; background: var(--glass); box-shadow: var(--glass-edge); -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3); }
+.player__glyph { width: clamp(3.5rem, 8vw, 5.25rem); aspect-ratio: 1; transition: opacity 260ms var(--ease-quart), transform 260ms var(--ease-quart), background-color 220ms var(--ease-quart), box-shadow 260ms var(--ease-quart); }
 .player__glyph svg { width: 42%; }
-.player__toggle:hover .player__glyph { background: oklch(0.215 0.046 259 / 0.9); }
+.player__toggle:hover .player__glyph { background: var(--glass-up); box-shadow: var(--glass-edge-up); }
+.player__toggle:active .player__glyph { transform: scale(0.95); }
 .is-playing > .player__toggle .player__glyph { opacity: 0; transform: scale(0.88); }
-.player__mute { inset-inline-end: clamp(0.6rem, 1.6vw, 1.1rem); bottom: clamp(0.6rem, 1.6vw, 1.1rem); width: 2.75rem; height: 2.75rem; transition: background-color 220ms var(--ease-quart); }
-.player__mute:hover { background: oklch(0.29 0.05 257 / 0.92); }
+.player__mute { inset-inline-end: clamp(0.6rem, 1.6vw, 1.1rem); bottom: clamp(0.6rem, 1.6vw, 1.1rem); width: 2.75rem; height: 2.75rem; transition: background-color 220ms var(--ease-quart), box-shadow 260ms var(--ease-quart), scale 160ms var(--ease-quart); }
+.player__mute:hover { background: var(--glass-up); box-shadow: var(--glass-edge-up); }
+.player__mute:active { scale: 0.94; }
 .player__mute:focus-visible { border-radius: 50%; outline-offset: 2px; }
 .player__mute svg { width: 1.3rem; height: 1.3rem; }
 .player__cross, .player__mute[aria-pressed="true"] .player__waves { display: none; }
@@ -566,13 +688,12 @@ html:not(.js) .sky__chart { display: none; }
 .is-tall .arrival__name { line-height: 0.8; }
 .is-tall :is(.eyebrow, .spec dt) { text-transform: none; font-size: var(--text-sm); }
 
-/* De droite à gauche : la page se retourne, et les deux films avec elle, pour
-   que le texte garde la mer et le ciel dégagés. Les captures de Vela, elles,
-   restent telles que le navigateur les affiche. */
+/* De droite à gauche : la page se retourne, et l'horizon avec elle, pour que
+   le texte garde le côté sombre. Les captures de Vela, elles, restent telles
+   que le navigateur les affiche. */
 /* Le « a » final sort de sa boîte (lettres resserrées) : on lui rend la place. */
 [dir="rtl"] .arrival__name { margin-inline: 0; padding-inline-start: 0.062em; }
-[dir="rtl"] #arrival-film { transform-origin: 38% 70%; }
-[dir="rtl"] .film :is(.film__still, .film__video) { scale: -1 1; }
+[dir="rtl"] .horizon { scale: -1 1; }
 [dir="rtl"] .arrival__shade {
   background:
     linear-gradient(to top, oklch(0.1 0.03 262 / 0.72), transparent 46%),
@@ -588,8 +709,12 @@ html:not(.js) .sky__chart { display: none; }
 @media (max-width: 480px) {
   .is-translated main .button { max-width: 100%; white-space: normal; text-align: start; line-height: 1.35; }
   .top .brand { flex: none; }
-  .is-translated .top__nav { gap: 0.9rem; }
+  .is-translated .top__nav { gap: 0; }
+  .is-translated .top__nav a:not(.button) { padding-inline: 0.6rem; }
   .is-translated .top__nav a { white-space: nowrap; }
   .is-translated .top__nav a[href^="/"]:not(.button),
   .is-long .top__nav a[href*="github.com"]:not(.button) { display: none; }
 }
+
+/* Très petits écrans : le menu des pages annexes tient dans la largeur. */
+@media (max-width: 24rem) { .plain .top__nav a:not(.button) { padding-inline: 0.5rem; } .plain .top { gap: 0.5rem; } }

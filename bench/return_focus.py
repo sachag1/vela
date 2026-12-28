@@ -186,6 +186,9 @@ class Vela:
     def stop(self):
         user32.AttachThreadInput(kernel32.GetCurrentThreadId(), self.thread, False)
         os.system(f"taskkill /T /F /PID {self.process.dwProcessId} >nul 2>&1")
+        # (relancé avant que celui-ci soit éteint, le suivant le croirait
+        # encore ouvert et s'arrêterait aussitôt)
+        kernel32.WaitForSingleObject(wt.HANDLE(self.process.hProcess), 15000)
         nap(0.8)
 
 
