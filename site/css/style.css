@@ -212,16 +212,20 @@ html { scroll-padding-top: 5rem; }
   position: fixed; inset: 0 0 auto 0; z-index: 40;
   display: flex; align-items: center; justify-content: space-between; gap: 1.5rem;
   padding: 1.1rem var(--gutter);
-  transition: background-color 400ms var(--ease-quart), border-color 400ms var(--ease-quart), backdrop-filter 400ms;
-  border-bottom: 1px solid transparent;
+  pointer-events: none;
 }
-.top.is-solid {
-  background: oklch(0.135 0.034 262 / 0.72);
-  -webkit-backdrop-filter: blur(18px) saturate(1.3);
-  backdrop-filter: blur(18px) saturate(1.3);
-  border-bottom-color: var(--hair);
+.top > * { pointer-events: auto; }
+/* Pas de barre : le ciel continue derrière. Une fois la page lancée, ce qui
+   défile sous le menu s'estompe dans un flou qui s'éteint vers le bas, sans trait. */
+.top::before {
+  content: ""; position: absolute; inset: 0 0 -2.75rem 0; z-index: -1; pointer-events: none; opacity: 0;
+  background: linear-gradient(to bottom, oklch(0.1 0.03 262 / 0.6), oklch(0.1 0.03 262 / 0.28) 55%, transparent);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 35%, transparent); mask-image: linear-gradient(to bottom, #000 35%, transparent);
+  transition: opacity 500ms var(--ease-quart);
 }
-.brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--moon-100); text-decoration: none; font-weight: 500; font-size: 1.125rem; letter-spacing: -0.01em; padding-block: 0.35rem; }
+.top.is-solid::before { opacity: 1; }
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--moon-100); text-decoration: none; font-weight: 500; font-size: 1.125rem; letter-spacing: -0.01em; padding-block: 0.35rem; text-shadow: 0 1px 18px oklch(0.1 0.03 262 / 0.9); }
 .brand__mark { width: 1.35rem; height: auto; fill: currentColor; }
 /* Le menu : une capsule de verre posée sur le ciel, chaque lien une pastille. */
 .top__nav {
@@ -232,8 +236,9 @@ html { scroll-padding-top: 5rem; }
   -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
   transition: background-color 400ms var(--ease-quart), box-shadow 400ms var(--ease-quart);
 }
-/* Sur la barre pleine, la capsule s'efface : un seul verre à la fois. */
-.top.is-solid .top__nav, .plain .top__nav { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* Plus bas dans la page, le verre s'épaissit pour rester lisible, même sur le soleil. */
+.top.is-solid .top__nav { background: oklch(0.16 0.045 262 / 0.66); }
+.plain .top__nav { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .top__nav a:not(.button) {
   color: var(--moon-300); text-decoration: none; padding: 0.6rem 0.95rem; border-radius: 999px; line-height: 1;
   transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart), box-shadow 200ms var(--ease-quart);
@@ -254,7 +259,7 @@ html { scroll-padding-top: 5rem; }
 .horizon canvas { opacity: 0; transition: opacity 1400ms var(--ease-quart); }
 .is-live .horizon canvas { opacity: 1; }
 /* Sans le dessin animé, l'image ne bouge pas : un voile garde les textes lisibles. */
-html:not(.is-live) :is(.release-film, .browser, .hood, .limits, .departure) { --veil: oklch(0.12 0.03 262 / 0.8); background: var(--veil); }
+html:not(.is-live) :is(.release-film, .browser, .hood, .limits, .departure, .foot) { --veil: oklch(0.12 0.03 262 / 0.8); background: var(--veil); }
 html:not(.is-live) .release-film { background: linear-gradient(to bottom, transparent, var(--veil) 10rem, var(--veil) calc(100% - 10rem), transparent); }
 html:not(.is-live) .browser { background: linear-gradient(to bottom, transparent, var(--veil) 10rem); }
 
@@ -472,13 +477,23 @@ html:not(.is-live) .sky__text::before { inset: -2.5rem -2rem; border-radius: 2re
 
 /* ---------- Le pied de page ---------- */
 
-.foot { padding: 2.25rem var(--gutter) 2.5rem; background: oklch(0.1 0.028 262); border-top: 1px solid var(--hair); font-size: var(--text-sm); }
+/* Le pied de page est posé sur le même ciel : ni bloc ni trait, une ombre qui
+   monte doucement du bas, et ses liens dans le même verre que le menu. */
+.foot { padding: 2.25rem var(--gutter) 2.5rem; font-size: var(--text-sm); }
+.foot::before { content: ""; position: absolute; inset: -9rem 0 0 0; z-index: -1; pointer-events: none; background: linear-gradient(to bottom, transparent, oklch(0.09 0.028 262 / 0.5) 45%, oklch(0.09 0.028 262 / 0.78)); }
+.plain .foot::before { content: none; }
 .foot__row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.75rem 2rem; }
 .foot__made { color: var(--moon-100); font-weight: 500; font-size: var(--text-base); }
-.foot nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.75rem; }
-.foot nav a { color: var(--moon-300); text-decoration: none; padding-block: 0.5rem; transition: color 200ms var(--ease-quart); }
-.foot nav a:hover { color: var(--moon-100); }
-.foot__small { margin-top: 1.25rem; color: var(--moon-500); font-size: var(--text-xs); max-width: 52rem; line-height: 1.6; }
+.foot nav {
+  display: flex; flex-wrap: wrap; gap: 0.15rem; padding: 0.3rem; border-radius: 1.6rem;
+  background: oklch(0.16 0.045 262 / 0.6);
+  box-shadow: 0 0 0 1px oklch(0.8 0.08 250 / 0.2) inset, 0 1px 0 oklch(0.95 0.03 245 / 0.22) inset;
+  -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
+}
+.foot nav a { color: var(--moon-300); text-decoration: none; padding: 0.6rem 0.95rem; border-radius: 999px; line-height: 1; transition: color 200ms var(--ease-quart), background-color 200ms var(--ease-quart); }
+.foot nav a:hover { color: var(--moon-100); background: oklch(0.7 0.1 255 / 0.16); }
+.foot__made, .foot__small { text-shadow: 0 1px 16px oklch(0.09 0.03 262 / 0.9); }
+.foot__small { margin-top: 1.25rem; color: var(--moon-300); font-size: var(--text-xs); max-width: 52rem; line-height: 1.6; }
 
 /* ---------- Les pages de texte (mentions légales, page introuvable) ---------- */
 
