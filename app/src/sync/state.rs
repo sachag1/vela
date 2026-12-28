@@ -2,7 +2,7 @@
 //! (`sync_state.json`) : la dernière version convenue de chaque document, ce
 //! que l'utilisateur a fermé ici et pas encore dit au compte, et les
 //! curseurs de l'historique. Tout est oublié à la déconnexion ou quand le
-//! compte change.
+//! compte change, sauf les adresses qu'on sait dépassées ici (`behind`).
 
 use std::{
     collections::HashMap,
@@ -41,6 +41,9 @@ pub struct SyncState {
     pub open: Doc<Entry>,
     /// Pour chaque onglet convenu, ce qui s'affiche ici (espace, adresse).
     pub shown: HashMap<String, (String, String)>,
+    /// Les pages d'ici restées sur une adresse que le compte avait déjà
+    /// remplacée, à la dernière déconnexion (onglet, adresse).
+    pub behind: HashMap<String, String>,
     pub bookmarks: Doc<Value>,
     pub extensions: Doc<Value>,
     /// Les extensions du compte refusées sur ce PC : la question ne revient pas.
@@ -106,14 +109,21 @@ fn path() -> std::path::PathBuf {
 }
 
 impl SyncState {
-    /// Ce qui est gardé pour `user` ; rien (état vide) si c'est un autre
-    /// compte ou si le fichier est illisible.
+    /// Ce qui est gardé pour `user`. Pour un autre compte, seules restent les
+    /// adresses dépassées ici (`behind`) ; rien si le fichier est illisible.
     pub fn load(user: &str) -> Self {
-        let saved = fs::read_to_string(path()).ok().and_then(|text| serde_json::from_str::<Self>(&text).ok());
-        match saved {
+        match Self::saved() {
             Some(state) if state.user == user => state,
-            _ => Self { user: user.to_string(), ..Self::default() },
+            Some(state) => Self { user: user.to_string(), behind: state.after_sign_out().behind, ..Self::default() },
+            None => Self { user: user.to_string(), ..Self::default() },
         }
+    }
+
+    /// Le dernier état écrit, quel que soit son compte.
+    pub fn saved() -> Option<Self> {
+        let last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let text = last.or_else(|| fs::read_to_string(path()).ok())?;
+        serde_json::from_str(&text).ok()
     }
 
     /// Confie l'état au fil d'écriture : rien n'est écrit si le texte n'a pas
@@ -129,8 +139,33 @@ impl SyncState {
         writer().send(Job::Write(text)).ok();
     }
 
+    /// Une page derrière a changé d'adresse d'elle-même : si le compte avait
+    /// déjà remplacé l'ancienne, la nouvelle n'est pas non plus un choix d'ici.
+    /// Vrai si l'affichage convenu a changé.
+    pub fn drifted(&mut self, uid: &str, old: &str, new: String) -> bool {
+        let replaced = self.open.base.iter().flatten().any(|entry| entry.uid == uid && entry.url != old);
+        let Some(place) = self.shown.get_mut(uid).filter(|place| replaced && place.1 == old) else { return false };
+        place.1 = new;
+        true
+    }
+
+    /// Ce qui reste après la déconnexion : les adresses d'ici que le compte
+    /// avait déjà remplacées. Sans cela, elles passeraient à la reconnexion
+    /// pour des choix d'ici et effaceraient celles de l'autre ordinateur.
+    pub fn after_sign_out(&self) -> Self {
+        let behind = match &self.open.base {
+            None => self.behind.clone(),
+            Some(base) => base
+                .iter()
+                .filter_map(|entry| self.shown.get(&entry.uid).filter(|place| place.1 != entry.url).map(|place| (entry.uid.clone(), place.1.clone())))
+                .collect(),
+        };
+        Self { behind, ..Self::default() }
+    }
+
     pub fn forget() {
-        *LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        // (texte vide : rien à relire, même avant que le fichier soit effacé)
+        *LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(String::new());
         writer().send(Job::Forget).ok();
     }
 }
@@ -215,6 +250,37 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "two");
         assert!(!dir.join("x.tsv.tmp").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_replaced_addresses_survive_signing_out() {
+        let entry = |uid: &str, url: &str| Entry { uid: uid.into(), space: "s1".into(), url: url.into(), title: String::new(), pinned: false, name: None, folder: None };
+        let mut state = SyncState { user: "u".into(), ..SyncState::default() };
+        state.open.base = Some(vec![entry("a", "https://new"), entry("b", "https://b")]);
+        state.shown.insert("a".into(), ("s1".into(), "https://old".into()));
+        state.shown.insert("b".into(), ("s1".into(), "https://b".into()));
+        let left = state.after_sign_out();
+        assert_eq!(left, SyncState { behind: HashMap::from([("a".to_string(), "https://old".to_string())]), ..SyncState::default() });
+        // Déconnecté encore avant d'avoir rien convenu : on s'en souvient toujours.
+        assert_eq!(left.after_sign_out(), left);
+    }
+
+    #[test]
+    fn a_page_drifting_by_itself_is_not_a_choice_made_here() {
+        let entry = |url: &str| Entry { uid: "a".into(), space: "s1".into(), url: url.into(), title: String::new(), pinned: false, name: None, folder: None };
+        let mut state = SyncState::default();
+        state.shown.insert("a".into(), ("s1".into(), "https://old".into()));
+        // Rien de plus récent sur le compte : le changement partira.
+        state.open.base = Some(vec![entry("https://old")]);
+        assert!(!state.drifted("a", "https://old", "https://login".into()));
+        assert_eq!(state.shown["a"].1, "https://old");
+        // Le compte a déjà une autre adresse : elle y reste.
+        state.open.base = Some(vec![entry("https://new")]);
+        assert!(state.drifted("a", "https://old", "https://login".into()));
+        assert_eq!(state.shown["a"].1, "https://login");
+        // Un choix fait ici avant, pas encore envoyé, reste un choix d'ici.
+        assert!(!state.drifted("a", "https://mine", "https://login2".into()));
+        assert_eq!(state.shown["a"].1, "https://login");
     }
 
     #[test]

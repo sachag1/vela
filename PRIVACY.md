@@ -29,8 +29,8 @@ Everything, in `%LOCALAPPDATA%\Vela`:
 | `*.bak`, `*.bad` | The previous version of the session, settings and pinned favorites files, and a damaged one set aside, if that ever happens |
 | `account.bin` | Only if you signed in: your session with the sync service, encrypted by Windows for your user account |
 | `sync.json` | The name of this computer as your other devices see it, a random identifier for it, and what you chose to sync |
-| `sync_state.json` | Only if you signed in: what this computer and your account last agreed on, so that changes can be merged. It holds the same things as what you chose to sync |
-| `vela.log` | A start-up log of the last launch (timings, errors); no addresses you visit |
+| `sync_state.json` | Only if you signed in: what this computer and your account last agreed on, so that changes can be merged. It holds the same things as what you chose to sync. After you sign out, only the addresses of open tabs that another computer had already moved on from are kept, so they don't overwrite the newer ones when you sign in again; nothing is kept if you delete the account |
+| `vela.log` | A log of the last launch (timings, errors, that a page was put to sleep or loaded again); no addresses you visit |
 
 If you ask Vela to become your default browser, it also adds its name and
 the path of its program to the Windows registry, for your user account only,

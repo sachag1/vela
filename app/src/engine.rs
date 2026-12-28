@@ -99,6 +99,10 @@ const CREATE_TRIES: u8 = 5;
 /// rechargée d'office : le moteur montre sa page d'erreur et son bouton.
 const CRASH_LOOP: Duration = Duration::from_secs(20);
 
+/// Au-delà, les rechargements ne sont plus notés : une page qui se recharge
+/// sans fin ne remplit pas le journal.
+const RELOADS_NOTED: u32 = 2000;
+
 /// Le script posé dans chaque page : il dit ce qu'elle joue (voir `media.js`).
 const MEDIA_SCRIPT: &str = include_str!("media.js");
 /// Le mode lecture, lancé à la demande (voir `reader.js`).
@@ -415,6 +419,16 @@ impl Drop for Opening {
     }
 }
 
+/// Ce qui se dit au journal d'une page qui se charge de nouveau : un
+/// rechargement, ou la même adresse ouverte encore. Rien pour une autre page.
+fn loads_again(reload: bool, here: &str, there: &str) -> Option<&'static str> {
+    let page = |url: &str| url.split('#').next().unwrap_or_default().to_owned();
+    if reload {
+        return Some("se recharge");
+    }
+    (!here.is_empty() && page(here) == page(there)).then_some("ouvre encore la même adresse")
+}
+
 /// Une page demandée au moteur et pas encore là.
 struct Pending {
     /// Quelle demande : une réponse à une demande remplacée ou annulée est jetée.
@@ -452,6 +466,8 @@ struct State {
     /// et l'heure du dernier rechargement de chacune.
     crashed: RefCell<HashSet<TabId>>,
     recovered: RefCell<HashMap<TabId, Instant>>,
+    /// Combien de rechargements déjà notés au journal (`RELOADS_NOTED` au plus).
+    reloads: Cell<u32>,
     tabs: RefCell<HashMap<TabId, Tab>>,
     /// Les pages qui ont commencé à dessiner : tant qu'une page n'a rien
     /// peint, son cadre natif est vide (noir, ou transparent) et le décor de
@@ -540,6 +556,7 @@ fn run(
         next_serial: Cell::new(0),
         crashed: RefCell::new(HashSet::new()),
         recovered: RefCell::new(HashMap::new()),
+        reloads: Cell::new(0),
         tabs: RefCell::new(HashMap::new()),
         painted: RefCell::new(HashSet::new()),
         finding: RefCell::new(HashSet::new()),
@@ -991,6 +1008,7 @@ impl State {
                 let _ = tab.webview.GoForward();
             }),
             Cmd::Reload { id, hard } => self.with(id, |tab| unsafe {
+                mark(&format!("moteur : page {id}, rechargement demandé dans Vela"));
                 if hard {
                     // Le rechargement sans cache passe par le protocole DevTools.
                     let _ = tab.webview.CallDevToolsProtocolMethod(
@@ -2146,7 +2164,7 @@ impl State {
 
         let state = self.clone();
         webview.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, arguments| {
+            &NavigationStartingEventHandler::create(Box::new(move |webview, arguments| {
                 // Le retour d'une connexion au compte Vela : cette adresse
                 // n'existe pas, on arrête là et on la donne à la fenêtre.
                 if let Some(arguments) = arguments {
@@ -2163,6 +2181,24 @@ impl State {
                     unsafe {
                         let _ = arguments.IsUserInitiated(&mut clicked);
                         let _ = arguments.IsRedirected(&mut redirected);
+                    }
+                    // Une page qui se recharge laisse une trace, sans son
+                    // adresse : de quoi savoir qui l'a demandé.
+                    if !redirected.as_bool() && state.reloads.get() < RELOADS_NOTED {
+                        let mut kind = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
+                        if let Ok(arguments) = arguments.cast::<ICoreWebView2NavigationStartingEventArgs3>() {
+                            let _ = unsafe { arguments.NavigationKind(&mut kind) };
+                        }
+                        let here = webview.map(|webview| pwstr(|value| unsafe { webview.Source(value) })).unwrap_or_default();
+                        if let Some(what) = loads_again(kind == COREWEBVIEW2_NAVIGATION_KIND_RELOAD, &here, &url) {
+                            let by = if clicked.as_bool() { "geste ou Vela" } else { "la page seule" };
+                            state.reloads.set(state.reloads.get() + 1);
+                            let seen = state.shown.get() == Some(id)
+                                || state.pair().is_some_and(|(beside, ..)| beside == id)
+                                || state.overlay.get().is_some_and(|(floating, ..)| floating == id);
+                            let place = if seen { "affichée" } else { "en arrière-plan" };
+                            mark(&format!("moteur : page {id} {what} ({by}, {place})"));
+                        }
                     }
                     let reusable = state.adopted.borrow().get(&id) == Some(&true);
                     if reusable && clicked.as_bool() && !redirected.as_bool() && state.shown.get() != Some(id) {
@@ -2858,5 +2894,18 @@ impl State {
                 let _ = PostThreadMessageW(thread, WM_EXTENSIONS, WPARAM(0), LPARAM(0));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loads_again;
+
+    #[test]
+    fn only_a_page_loading_again_is_noted() {
+        assert_eq!(loads_again(true, "https://a.example/", "https://a.example/"), Some("se recharge"));
+        assert_eq!(loads_again(false, "https://a.example/#top", "https://a.example/"), Some("ouvre encore la même adresse"));
+        assert_eq!(loads_again(false, "https://a.example/", "https://a.example/b"), None);
+        assert_eq!(loads_again(false, "", "https://a.example/"), None);
     }
 }

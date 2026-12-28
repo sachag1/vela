@@ -110,7 +110,7 @@ def account():
 
 def elsewhere(url):
     """A third computer adds a tab: both instances receive it, neither has opened it
-    (a tab looked at less than ten minutes ago keeps its page, on purpose)."""
+    (a page open here never changes because of another computer, on purpose)."""
     tabs = call("/mock/state")["documents"]["open"]["data"]
     tabs.append(dict(tabs[0], uid=f"elsewhere{len(tabs)}", url=url))
     call("/mock/document", {"kind": "open", "data": tabs})

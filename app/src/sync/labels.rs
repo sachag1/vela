@@ -135,6 +135,7 @@ mod tests {
                 spaces: &spaces,
                 fallback: "s",
                 shown: &HashMap::new(),
+                behind: &HashMap::new(),
                 keep: &empty,
                 mass: Mass::Ask,
                 suspect: false,
