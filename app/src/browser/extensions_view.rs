@@ -164,12 +164,15 @@ impl Browser {
             let mut controls = Vec::new();
             if let Some(loaded) = loaded {
                 let (on, off) = (loaded.id.clone(), loaded.id.clone());
-                controls.push(self.pill(("extension-on", index), t("Activée", "On"), loaded.enabled, cx, move |this, _, _| {
+                let turned_on = self.pill(("extension-on", index), t("Activée", "On"), loaded.enabled, cx, move |this, _, _| {
                     this.set_extension(on.clone(), true)
-                }));
-                controls.push(self.pill(("extension-off", index), t("Désactivée", "Off"), !loaded.enabled, cx, move |this, _, _| {
+                });
+                let turned_off = self.pill(("extension-off", index), t("Désactivée", "Off"), !loaded.enabled, cx, move |this, _, _| {
                     this.set_extension(off.clone(), false)
-                }));
+                });
+                // Seul ce choix-là est une capsule, et chaque extension a la sienne.
+                let name = SharedString::from(format!("extension-{index}"));
+                controls.push(super::look::group(gpui::div().flex().gap(gpui::px(6.)), name, true, vec![turned_on, turned_off]).into_any_element());
                 // Pas de barre d'outils d'extensions : leurs pages s'ouvrent dans un onglet.
                 for (kind, page, label) in [
                     ("extension-popup", &extension.popup, t("Ouvrir", "Open")),
@@ -185,7 +188,7 @@ impl Browser {
             controls.push(self.pill(("extension-remove", index), t("Retirer", "Remove"), false, cx, move |this, _, _| {
                 this.remove_extension(&folder)
             }));
-            rows.push(Self::setting(extension.name.clone(), detail, controls));
+            rows.push(Self::setting_apart(extension.name.clone(), detail, controls));
         }
         if rows.is_empty() {
             rows.push(Self::setting(

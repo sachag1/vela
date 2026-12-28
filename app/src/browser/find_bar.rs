@@ -202,7 +202,7 @@ impl Browser {
             .bg(rgb(th().panel))
             .border_1()
             .border_color(rgba(th().stroke))
-            .shadow_lg()
+            .map(super::look::raised)
             .overflow_hidden()
             .px(px(8.))
             .flex()

@@ -550,7 +550,7 @@ impl Browser {
 
         let footer = (count > 0).then(|| {
             let text = if count == total {
-                format!("{count} {}", t("favoris", "bookmarks"))
+                format!("{count} {}", if count == 1 { t("favori", "bookmark") } else { t("favoris", "bookmarks") })
             } else {
                 format!("{count} {} {total}", t("sur", "of"))
             };
@@ -577,7 +577,7 @@ impl Browser {
             .bg(rgb(th().panel))
             .border_1()
             .border_color(rgba(th().stroke))
-            .shadow_lg()
+            .map(super::look::raised)
             .overflow_hidden()
             .child(div().size_full().flex().flex_col().opacity(opacity).child(header).child(content).children(footer))
             .into_any_element()

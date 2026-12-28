@@ -1529,7 +1529,8 @@ impl Browser {
     fn overview_tools(&self, area: Rect, (left, top): (f32, f32), alpha: f32, empty: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.overview.as_ref() else { return div().into_any_element() };
         let here = self.overview_space_index();
-        let mut spaces = div().flex().flex_1().min_w_0().overflow_hidden().items_center().gap(px(4.));
+        // (la marge laisse sa place à la lueur du choix en cours)
+        let mut spaces = div().flex().flex_1().min_w_0().overflow_hidden().items_center().gap(px(4.)).when(th().night.is_some(), |row| row.p(px(16.)).mx(px(-16.)));
         for (index, space) in self.spaces.iter().enumerate() {
             let current = index == here;
             let ink = match space_color(&space.color) {
@@ -1548,7 +1549,7 @@ impl Browser {
                     .h(px(30.))
                     .px(px(if current { 12. } else { 9. }))
                     .rounded(px(15.))
-                    .when(current && self.spaces.len() > 1, |pill| pill.bg(rgba(0xffffff1a)))
+                    .when(current && self.spaces.len() > 1, |pill| super::look::chosen(pill, 0xffffff1a))
                     .when(!current, |pill| {
                         let tip = name.clone();
                         pill.cursor_pointer()

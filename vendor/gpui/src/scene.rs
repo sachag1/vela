@@ -653,6 +653,69 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+/// Vela: a planet's edge at sunrise, drawn by the graphics card (Windows only).
+///
+/// Lengths are in window heights, measured from the centre of the painted
+/// area, with `y` pointing up.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct Horizon {
+    /// Seconds, for the slow movements (stars, dust, swell).
+    pub time: f32,
+    /// The centre of the planet, then its radius.
+    pub planet: [f32; 3],
+    /// Where the sun touches the edge (radians from the top), the daylight
+    /// from 0 to 1, and the height of the sun above the edge.
+    pub sunrise: [f32; 3],
+    /// The mouse, then how present it is, from 0 to 1.
+    pub pointer: [f32; 3],
+    /// 0 hides the drawing, 1 shows it fully.
+    pub opacity: f32,
+}
+
+/// Vela: a piece of dark glass whose edge is a line of light, bright near a
+/// point and almost off away from it (Windows only).
+///
+/// Lengths are in pixels before scaling, from the top left corner of the
+/// glass. Colors are straight RGBA, from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct Glass {
+    /// The radius of the corners, at most half the height.
+    pub radius: f32,
+    /// The thickness of the line.
+    pub line: f32,
+    /// Where the light is.
+    pub light: [f32; 2],
+    /// How far it carries along the edge.
+    pub reach: f32,
+    /// A click: a small sunrise inside the glass, from 0 to 1 (0 is none).
+    pub dawn: f32,
+    /// The glass itself.
+    pub fill: [f32; 4],
+    /// The line next to the light, around it, and away from it.
+    pub hot: [f32; 4],
+    /// See `hot`.
+    pub rim: [f32; 4],
+    /// See `hot`.
+    pub far: [f32; 4],
+    /// The light inside the glass, around the point.
+    pub inner: [f32; 4],
+    /// The light rising from the bottom of the glass.
+    pub below: [f32; 4],
+    /// The light thrown outside, on the side of the point.
+    pub glow: [f32; 4],
+}
+
+/// Vela: what a surface shows on Windows.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SurfaceKind {
+    Horizon(Horizon),
+    /// The glass, and its bounds inside the painted area.
+    Glass(Bounds<ScaledPixels>, Glass),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PaintSurface {
     pub order: DrawOrder,
@@ -660,6 +723,9 @@ pub(crate) struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(target_os = "macos")]
     pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
+    // Vela: the only surfaces drawn on Windows.
+    #[cfg(target_os = "windows")]
+    pub kind: SurfaceKind,
 }
 
 impl From<PaintSurface> for Primitive {

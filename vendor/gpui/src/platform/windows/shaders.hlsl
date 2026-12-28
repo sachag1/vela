@@ -1180,3 +1180,238 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= sprite.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Horizon (Vela: the background of the empty window)
+**
+*/
+
+struct HorizonSprite {
+    Bounds bounds;
+    Bounds content_mask;
+    float time;
+    float3 planet;    // centre, radius
+    float3 sunrise;   // angle on the edge, daylight, height above the edge
+    float3 pointer;   // place, presence
+    float opacity;
+};
+
+struct HorizonVertexOutput {
+    nointerpolation uint sprite_id: TEXCOORD0;
+    float4 position: SV_Position;
+    float4 clip_distance: SV_ClipDistance;
+};
+
+struct HorizonFragmentInput {
+    nointerpolation uint sprite_id: TEXCOORD0;
+    float4 position: SV_Position;
+};
+
+StructuredBuffer<HorizonSprite> horizons: register(t1);
+
+HorizonVertexOutput horizon_vertex(uint vertex_id: SV_VertexID, uint sprite_id: SV_InstanceID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    HorizonSprite sprite = horizons[sprite_id];
+    HorizonVertexOutput output;
+    output.position = to_device_position(unit_vertex, sprite.bounds);
+    output.clip_distance = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.content_mask);
+    output.sprite_id = sprite_id;
+    return output;
+}
+
+float horizon_hash(float2 p) {
+    float3 q = frac(p.xyx * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return frac((q.x + q.y) * q.z);
+}
+
+float3 horizon_star_layer(float2 p, float time, float cell, float seed, float rarity, float sharpness, float strength, float rays) {
+    float2 g = p * cell;
+    float2 id = floor(g);
+    float2 f = frac(g) - 0.5;
+    float chosen = horizon_hash(id + seed);
+    float2 at = (float2(horizon_hash(id + 3.1), horizon_hash(id + 7.7)) - 0.5) * 0.7;
+    float2 d = (f - at) / cell;
+    float twinkle = 0.62 + 0.38 * sin(time * (0.7 + 2.0 * horizon_hash(id + 1.3)) + 40.0 * chosen);
+    float core = exp(-dot(d, d) * sharpness);
+    float2 a = abs(d);
+    float cross_rays = rays * (exp(-a.x * 2600.0 - a.y * 160.0) + exp(-a.y * 2600.0 - a.x * 160.0));
+    float3 tint = lerp(float3(0.75, 0.84, 1.0), float3(1.0, 0.9, 0.78), horizon_hash(id + 5.5));
+    return step(rarity, chosen) * twinkle * (core * strength + cross_rays) * tint;
+}
+
+float4 horizon_fragment(HorizonFragmentInput input): SV_Target {
+    HorizonSprite sprite = horizons[input.sprite_id];
+    float2 size = sprite.bounds.size;
+    // The drawing counts from the bottom left corner.
+    float2 pixel = float2(input.position.x - sprite.bounds.origin.x,
+                          sprite.bounds.origin.y + size.y - input.position.y);
+    float time = sprite.time;
+    float2 p = (pixel - 0.5 * size) / size.y;
+    float2 mouse = sprite.pointer.xy;
+    float presence = sprite.pointer.z;
+    float t = time * 0.05;
+    float day = clamp(sprite.sunrise.y, 0.0, 1.3);
+
+    // The mouse: everything shifts a little, and the light comes to it.
+    p += mouse * 0.02 * presence;
+    float2 reach = p - mouse;
+    float near_mouse = exp(-dot(reach, reach) * 11.0) * presence;
+
+    // The edge of the planet: a very large circle that barely swells.
+    float radius = sprite.planet.z;
+    float2 centre = sprite.planet.xy + float2(0.05 * sin(t * 1.3), 0.035 * sin(t * 1.7));
+    float2 ray = p - centre;
+    float d = length(ray) - radius;
+    float angle = atan2(ray.x, ray.y);
+    float along = angle * radius;
+    d += 0.02 * sin(along * 2.6 + t * 2.4) + 0.011 * sin(along * 5.2 - t * 1.8);
+    d -= 0.03 * near_mouse;
+
+    // The dust glitters: each grain moves gently from one value to the next.
+    float beat = time * 1.6;
+    float dust = lerp(horizon_hash(pixel + floor(beat) * 13.0),
+                      horizon_hash(pixel + (floor(beat) + 1.0) * 13.0),
+                      smoothstep(0.0, 1.0, frac(beat)));
+    float3 colour = float3(0.012, 0.016, 0.034) + float3(0.0, 0.006, 0.02) * (0.5 - p.y);
+    float sky = smoothstep(-0.0015, 0.0015, d);
+
+    float2 drift = p + float2(t * 0.03, 0.0);
+    float3 stars = horizon_star_layer(drift, time, 26.0, 0.0, 0.80, 900000.0, 0.75, 0.0)
+                 + horizon_star_layer(drift, time, 11.0, 19.0, 0.93, 260000.0, 1.4, 0.55);
+    colour += stars * sky * smoothstep(0.02, 0.3, d) * (1.0 + 2.5 * near_mouse) * (1.0 - 0.5 * min(day, 1.0));
+
+    // The sun: first a point of the edge lights up, then a disc comes out of it.
+    float sun_angle = sprite.sunrise.x + 0.05 * sin(t * 1.1);
+    float spread = (angle - sun_angle) * radius / (0.14 + 0.11 * day);
+    float sun = exp(-spread * spread);
+    float dawn = 0.35 + 0.65 * smoothstep(0.0, 0.8, day);
+
+    // The halo: dense at the edge, then an ever sparser dust.
+    float away_from_edge = max(d, 0.0);
+    float halo = exp(-away_from_edge * (5.5 - 2.4 * min(day, 1.0))) * (1.0 + 0.7 * sun * dawn + 0.9 * near_mouse);
+    float specks = smoothstep(0.0, 0.3, min(halo, 1.0) * 1.25 - dust);
+    float3 blue = lerp(float3(0.03, 0.12, 0.72), float3(0.20, 0.52, 1.0), exp(-away_from_edge * 13.0));
+    colour += sky * blue * (0.30 * halo + 0.95 * halo * specks);
+
+    // The edge itself: a white line, then a warm fringe inside.
+    colour += sky * float3(1.0, 0.97, 0.92) * exp(-away_from_edge * 420.0) * (1.2 + 2.6 * sun * dawn + 2.0 * near_mouse);
+    colour += sky * float3(0.55, 0.78, 1.0) * exp(-away_from_edge * 60.0) * (0.55 + 0.8 * sun * dawn);
+    float inner = max(-d, 0.0);
+    float side = 0.5 + 0.5 * sin(along * 1.7 + t * 1.5 + 0.6);
+    float3 warm = lerp(float3(1.0, 0.56, 0.16), float3(1.0, 0.26, 0.42), side);
+    float glow_in = exp(-inner * 16.0);
+    colour += (1.0 - sky) * warm
+        * (exp(-inner * 95.0) * 0.95 + glow_in * 0.22 * smoothstep(0.0, 0.3, glow_in * 1.2 - dust))
+        * (1.0 + 0.9 * sun * dawn + 1.2 * near_mouse);
+
+    // The glare: a warm core, a long horizontal streak, and the sky warming up around.
+    float height = sprite.sunrise.z;
+    float2 spot = p - (centre + (radius + height) * float2(sin(sun_angle), cos(sun_angle)));
+    float away = length(spot);
+    float core = exp(-away * away * 90.0) + 0.45 * exp(-away * 7.0);
+    float disc = (1.0 - smoothstep(0.028, 0.05, away)) * smoothstep(0.0, 0.04, height);
+    float streak = exp(-abs(spot.y) * 130.0) * exp(-abs(spot.x) * 3.2);
+    colour += float3(1.0, 0.86, 0.66) * (core * (0.1 + 0.9 * sky) + streak * 0.8 * (0.3 + 0.7 * sky)) * dawn * 0.75;
+    colour += sky * (float3(1.0, 0.95, 0.86) * disc * 1.2
+        + float3(1.0, 0.58, 0.28) * exp(-away * 3.4) * 0.3 * smoothstep(0.4, 1.0, day));
+
+    // A second arc, further away, barely visible.
+    float arc = abs(length(p - float2(-1.35, 1.25)) - 1.42 - 0.01 * sin(p.y * 3.0 + t * 2.0));
+    float mist = exp(-arc * 12.0);
+    colour += float3(0.45, 0.35, 1.0)
+        * (exp(-arc * 300.0) * 0.35 + mist * 0.10 * smoothstep(0.0, 0.3, mist - dust))
+        * smoothstep(0.0, 0.25, d);
+    colour += (horizon_hash(pixel) - 0.5) * 0.02;
+    return float4(saturate(colour), sprite.opacity);
+}
+
+/*
+**
+**              Glass (Vela: buttons and panels edged with light)
+**
+*/
+
+struct GlassSprite {
+    Bounds bounds;
+    Bounds content_mask;
+    Bounds inside;
+    float radius;
+    float edge;
+    float2 lamp;
+    float reach;
+    float dawn;
+    float4 fill;
+    float4 hot;
+    float4 rim;
+    float4 far;
+    float4 inner;
+    float4 below;
+    float4 glow;
+};
+
+StructuredBuffer<GlassSprite> glasses: register(t1);
+
+HorizonVertexOutput glass_vertex(uint vertex_id: SV_VertexID, uint sprite_id: SV_InstanceID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    GlassSprite sprite = glasses[sprite_id];
+    HorizonVertexOutput output;
+    output.position = to_device_position(unit_vertex, sprite.bounds);
+    output.clip_distance = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.content_mask);
+    output.sprite_id = sprite_id;
+    return output;
+}
+
+// Puts a color over what is already there (premultiplied).
+void glass_over(inout float4 under, float3 color, float alpha) {
+    under = float4(color * alpha, alpha) + under * (1.0 - alpha);
+}
+
+float4 glass_fragment(HorizonFragmentInput input): SV_Target {
+    GlassSprite sprite = glasses[input.sprite_id];
+    float2 size = sprite.inside.size;
+    float2 p = input.position.xy - sprite.inside.origin;
+    float radius = min(sprite.radius, min(size.x, size.y) * 0.5);
+    float d = quad_sdf_impl(abs(p - size * 0.5) - size * 0.5 + radius, radius);
+    float covered = saturate(0.5 - d);
+    float2 off = p - sprite.lamp;
+    // Lit from below: the far edge stays almost dark, however wide the shape is.
+    if (sprite.below.a > 0.0) off.y *= max(sprite.reach * 0.9 / max(size.y, 1.0), 1.0);
+    float t = length(off) / max(sprite.reach, 1.0);
+    float grain = (horizon_hash(input.position.xy) - 0.5) / 255.0;
+    float4 drawn = 0.0;
+
+    // Outside: only on the side of the light, never an even halo.
+    float side = saturate(1.0 - t * 0.8);
+    float spread = max(sprite.inside.origin.x - sprite.bounds.origin.x, 1.0);
+    float away = saturate(1.0 - max(d, 0.0) / spread);
+    glass_over(drawn, sprite.glow.rgb, sprite.glow.a * side * away * away * away * (1.0 - covered));
+
+    // Inside.
+    glass_over(drawn, sprite.fill.rgb, sprite.fill.a * covered);
+    float low = length((p - float2(size.x * 0.5, size.y * 1.2)) / (size * float2(0.72, 1.15)));
+    glass_over(drawn, sprite.below.rgb, saturate(sprite.below.a * smoothstep(1.0, 0.0, low) + grain) * covered);
+    float near = length((p - sprite.lamp) / (max(sprite.reach, 1.0) * float2(1.0, 0.6)));
+    float pool = saturate(1.0 - near);
+    glass_over(drawn, sprite.inner.rgb, saturate(sprite.inner.a * pool * pool + grain) * covered);
+
+    // The line of light.
+    float3 tint = lerp(sprite.hot.rgb, sprite.rim.rgb, saturate(t / 0.34));
+    float strength = lerp(sprite.hot.a, sprite.rim.a, saturate(t / 0.34));
+    float fade = smoothstep(0.34, 1.0, t);
+    tint = lerp(tint, sprite.far.rgb, fade);
+    strength = lerp(strength, sprite.far.a, fade);
+    float ring = covered * saturate(0.5 + d + sprite.edge) * step(0.01, sprite.edge);
+    glass_over(drawn, tint, strength * ring);
+
+    // A click: a small sunrise climbs from the bottom, then goes out.
+    if (sprite.dawn > 0.0) {
+        float up = saturate(sprite.dawn / 0.35);
+        up = 1.0 - (1.0 - up) * (1.0 - up);
+        float sun = length((p - float2(size.x * 0.5, size.y * (1.9 - 0.9 * up))) / (size * float2(0.75, 1.25)));
+        float light = smoothstep(1.0, 0.15, sun) * smoothstep(1.0, 0.4, sprite.dawn);
+        glass_over(drawn, lerp(float3(1.0, 0.55, 0.2), float3(1.0, 0.93, 0.74), light), light * 0.85 * covered);
+    }
+    return float4(drawn.rgb / max(drawn.a, 0.0001), drawn.a);
+}

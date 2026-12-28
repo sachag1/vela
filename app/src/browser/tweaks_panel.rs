@@ -524,8 +524,8 @@ impl Browser {
                 "Darkens sites that have no dark theme. Each site can be set separately in Tweaks (Ctrl+Shift+B).",
             ),
             vec![
-                self.pill("dark-all-off", t("Désactivé", "Off"), !all, cx, |this, _, cx| this.tweaks_set_dark_all(false, cx)),
-                self.pill("dark-all-on", t("Tous les sites clairs", "All light sites"), all, cx, |this, _, cx| {
+                self.choice("dark-all-off", t("Désactivé", "Off"), !all, cx, |this, _, cx| this.tweaks_set_dark_all(false, cx)),
+                self.choice("dark-all-on", t("Tous les sites clairs", "All light sites"), all, cx, |this, _, cx| {
                     this.tweaks_set_dark_all(true, cx)
                 }),
             ],
@@ -680,10 +680,8 @@ impl Browser {
                     .text_color(rgb(if changed { th().text } else { th().dim }))
                     .when(changed, |value| {
                         // (un clic sur la valeur la remet à zéro)
-                        value
-                            .bg(rgba(0xffffff12))
+                        super::look::soft(value, 0xffffff12, 0xffffff1f)
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgba(0xffffff1f)))
                             .on_click(cx.listener(move |this, _, _, cx| this.tweaks_edit(cx, |site| step(site, 0))))
                     })
                     .child(value),
@@ -897,10 +895,10 @@ impl Browser {
                         div()
                             .flex()
                             .gap(px(6.))
-                            .child(self.pill("tweaks-ext-off", t("Bloquer", "Block"), !allowed, cx, |this, _, cx| {
+                            .child(self.choice("tweaks-ext-off", t("Bloquer", "Block"), !allowed, cx, |this, _, cx| {
                                 this.tweaks_edit(cx, |site| site.external = false)
                             }))
-                            .child(self.pill("tweaks-ext-on", t("Autoriser", "Allow"), allowed, cx, |this, _, cx| {
+                            .child(self.choice("tweaks-ext-on", t("Autoriser", "Allow"), allowed, cx, |this, _, cx| {
                                 this.tweaks_edit(cx, |site| site.external = true)
                             })),
                     )
@@ -989,9 +987,8 @@ impl Browser {
                         .rounded(px(12.))
                         .text_size(px(11.5))
                         .cursor_pointer()
-                        .bg(rgba(if on { 0xffffff1c } else { 0xffffff0a }))
                         .text_color(rgb(if on { th().text } else { th().dim }))
-                        .hover(|style| style.bg(rgba(0xffffff26)))
+                        .map(|switch| super::look::soft(switch, if on { 0xffffff1c } else { 0xffffff0a }, 0xffffff26))
                         .on_click(cx.listener(move |this, _, _, cx| this.tweaks_edit(cx, |site| site.on = !on)))
                         .child(div().size(px(6.)).rounded(px(3.)).bg(rgba(if on { 0x6fd08cff } else { 0xffffff40 })))
                         .child(if on { t("Activées", "On") } else { t("En pause", "Paused") }),
@@ -1096,7 +1093,7 @@ impl Browser {
             .bg(rgb(th().panel))
             .border_1()
             .border_color(rgba(th().stroke))
-            .shadow_lg()
+            .map(super::look::raised)
             .overflow_hidden()
             .flex()
             .flex_col()

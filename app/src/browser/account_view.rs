@@ -736,12 +736,12 @@ impl Browser {
         let methods = self.account.methods;
         let mut providers = Vec::new();
         if methods.is_some_and(|methods| methods.google) {
-            providers.push(self.pill("sign-in-google", t("Continuer avec Google", "Continue with Google"), true, cx, |this, window, cx| {
+            providers.push(self.pill("sign-in-google", t("Continuer avec Google", "Continue with Google"), th().night.is_none(), cx, |this, window, cx| {
                 this.sign_in_with("google", window, cx)
             }));
         }
         if methods.is_some_and(|methods| methods.github) {
-            providers.push(self.pill("sign-in-github", t("Continuer avec GitHub", "Continue with GitHub"), true, cx, |this, window, cx| {
+            providers.push(self.pill("sign-in-github", t("Continuer avec GitHub", "Continue with GitHub"), th().night.is_none(), cx, |this, window, cx| {
                 this.sign_in_with("github", window, cx)
             }));
         }

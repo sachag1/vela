@@ -35,6 +35,8 @@ use crate::{
 
 /// La carte au centre (bienvenue, import, fin) et dans le coin (les gestes).
 const CENTRE_WIDTH: f32 = 440.0;
+/// Avec les choix en capsule, un peu plus larges.
+const CENTRE_WIDTH_NIGHT: f32 = 490.0;
 const ASIDE_WIDTH: f32 = 340.0;
 const MARGIN: f32 = 20.0;
 const PADDING: f32 = 22.0;
@@ -182,11 +184,10 @@ impl Browser {
                 .flex_none()
                 .items_center()
                 .rounded(px(17.))
-                .bg(rgba(0xffffff0a))
                 .text_size(px(13.))
                 .text_color(rgb(th().dim))
                 .cursor_pointer()
-                .hover(|style| style.bg(rgba(0xffffff17)).text_color(rgb(th().text)))
+                .map(|button| super::look::quiet(button, 0xffffff0a, 0xffffff17))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_whats_new(cx);
                     this.tour_start(None, window, cx);
@@ -671,7 +672,7 @@ impl Browser {
                 .bg(rgb(th().panel))
                 .border_1()
                 .border_color(rgba(th().stroke))
-                .shadow_lg()
+                .map(super::look::raised)
                 .overflow_hidden()
                 .occlude()
                 .flex()
@@ -711,7 +712,7 @@ impl Browser {
             window.request_animation_frame();
         }
 
-        let card = shell(if step.aside() { ASIDE_WIDTH } else { CENTRE_WIDTH })
+        let card = shell(if step.aside() { ASIDE_WIDTH } else if th().night.is_some() { CENTRE_WIDTH_NIGHT } else { CENTRE_WIDTH })
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -728,7 +729,7 @@ impl Browser {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(PADDING))
-                    .pb(px(4.))
+                    .pb(px(if th().night.is_some() { 14. } else { 4. }))
                     .flex()
                     .flex_col()
                     .opacity(fade)
@@ -782,20 +783,17 @@ impl Browser {
             .items_center()
             .rounded(px(17.))
             .border_2()
-            .border_color(if focused { ink(0.8) } else { gpui::transparent_black() })
+            .border_color(gpui::transparent_black())
             .text_size(px(if primary { 13. } else { 12. }))
             .cursor_pointer()
             .map(|button| match look {
-                Look::Primary => button
-                    .bg(rgba(0xffffff24))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|style| style.bg(rgba(0xffffff33))),
-                Look::Chosen => button.bg(rgba(0xffffff24)),
-                Look::Soft => button
-                    .bg(rgba(0xffffff12))
-                    .hover(|style| style.bg(rgba(0xffffff1f))),
+                Look::Primary => super::look::main(button, 0xffffff24, 0xffffff33).font_weight(FontWeight::MEDIUM),
+                Look::Chosen => super::look::chosen(button, 0xffffff24),
+                Look::Soft => super::look::soft(button, 0xffffff12, 0xffffff1f),
                 Look::Quiet => button.text_color(rgb(th().dim)).hover(|style| style.text_color(rgb(th().text))),
             })
+            // L'anneau du clavier passe devant le bord du bouton.
+            .when(focused, |button| button.border_2().border_color(ink(0.8)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 // À la souris, l'anneau du clavier n'a plus lieu d'être.
                 if let Some(run) = &mut this.tour.run {
@@ -1111,7 +1109,7 @@ impl Browser {
             .items_center()
             .gap(px(12.))
             .child(div().w(px(64.)).flex_none().text_size(px(12.)).text_color(rgb(th().dim)).child(label))
-            .child(div().flex().flex_wrap().items_center().gap(px(4.)).children(buttons))
+            .child(super::look::group(div().flex().flex_wrap().items_center().gap(px(if th().night.is_some() { 5. } else { 4. })), label, true, buttons))
     }
 
     /// Une ligne : un nom, une phrase, et à droite un bouton ou un état.

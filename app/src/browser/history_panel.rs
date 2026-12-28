@@ -617,7 +617,7 @@ impl Browser {
                 }))
             })
             .when(!private && total > 0, |header| {
-                header.child(self.pill("history-clear-menu", t("Effacer…", "Clear…"), menu != Menu::Closed, cx, |this, _, _| {
+                header.child(self.choice("history-clear-menu", t("Effacer…", "Clear…"), menu != Menu::Closed, cx, |this, _, _| {
                     this.history_panel.menu = if this.history_panel.menu == Menu::Closed { Menu::Choose } else { Menu::Closed };
                 }))
             })
@@ -760,7 +760,7 @@ impl Browser {
             .bg(rgb(th().panel))
             .border_1()
             .border_color(rgba(th().stroke))
-            .shadow_lg()
+            .map(super::look::raised)
             .overflow_hidden()
             .child(div().size_full().flex().flex_col().opacity(opacity).child(header).children(strip).child(content).children(footer))
             .into_any_element()

@@ -613,8 +613,10 @@ impl Browser {
             .cursor_pointer()
             .text_size(px(12.))
             .text_color(rgb(th().text))
-            .bg(rgba(if strong { 0xffffff2e } else { 0xffffff14 }))
-            .hover(|style| style.bg(rgba(0xffffff3d)))
+            .map(|chip| match strong {
+                true => super::look::main(chip, 0xffffff2e, 0xffffff3d),
+                false => super::look::soft(chip, 0xffffff14, 0xffffff3d),
+            })
             .on_click(cx.listener(move |this, _, _window, cx| {
                 cx.stop_propagation();
                 on(this, cx);
@@ -631,7 +633,7 @@ impl Browser {
             .flex_col()
             .gap(px(8.))
             .rounded(px(14.))
-            .bg(rgba(0xffffff0d))
+            .map(|card| super::look::card(card, 0xffffff0d))
             .text_size(px(12.))
             .children(children)
             .into_any_element()

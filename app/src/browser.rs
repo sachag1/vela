@@ -31,6 +31,8 @@ mod recall_view;
 mod open_view;
 mod extensions_view;
 mod glance;
+mod horizon;
+mod look;
 mod spaces;
 mod split;
 mod motion;
@@ -479,6 +481,8 @@ pub struct Browser {
     settings_scroll: gpui::ScrollHandle,
     /// La section qu'ils montraient à la dernière image : une autre repart du haut.
     settings_drawn: Option<settings_view::Section>,
+    /// Le fond de la fenêtre sans page.
+    horizon: horizon::Horizon,
     /// Les pages déjà montrées une fois dans le cadre.
     ready: HashSet<TabId>,
     /// Dernier onglet ouvert en arrière-plan, avec l'onglet qui l'a demandé.
@@ -888,6 +892,7 @@ impl Browser {
             row_under: None,
             settings_scroll: gpui::ScrollHandle::new(),
             settings_drawn: None,
+            horizon: horizon::Horizon::new(),
             ready: HashSet::new(),
             last_background: None,
             shown: None,
@@ -2823,7 +2828,7 @@ impl Browser {
         if let Some(bar) = &mut self.bar {
             bar.selected = bar.selected.min(rows.len().saturating_sub(1));
             bar.rows = rows;
-            bar.scroll.scroll_to_item(bar.selected);
+            bar.scroll.scroll_to_item(look::nth(bar.selected));
         }
     }
 
@@ -2958,12 +2963,12 @@ impl Browser {
                 "enter" => return self.submit(modifiers.control, window, cx),
                 "down" if count > 0 => {
                     bar.selected = (bar.selected + 1) % count;
-                    bar.scroll.scroll_to_item(bar.selected);
+                    bar.scroll.scroll_to_item(look::nth(bar.selected));
                     return cx.notify();
                 }
                 "up" if count > 0 => {
                     bar.selected = (bar.selected + count - 1) % count;
-                    bar.scroll.scroll_to_item(bar.selected);
+                    bar.scroll.scroll_to_item(look::nth(bar.selected));
                     return cx.notify();
                 }
                 "tab" if !modifiers.control => {
@@ -3867,7 +3872,8 @@ impl Browser {
                     .font_family(spaces::icon_font(self.space_icon(index)))
                     .text_size(px(13.))
                     .text_color(ink)
-                    .when(current, |icon| icon.bg(rgba(0xffffff1c)))
+                    .when(current && own_row, |icon| look::chosen(icon, 0xffffff1c))
+                    .when(current && !own_row, |icon| icon.bg(rgba(0xffffff1c)))
                     .when(!current, |icon| {
                         icon.hover(|style| style.bg(rgba(th().hover)).text_color(rgb(color.unwrap_or(th().text))))
                     })
@@ -4168,6 +4174,8 @@ impl Browser {
         let (alpha, drop) = self.motion.menu();
         let mut list = div()
             .id("tab-menu")
+            // (dessiné à part, il ne reçoit pas la police de la fenêtre)
+            .font_family("Geist")
             .absolute()
             .left(px(left))
             .top(px(top + drop))
@@ -4182,7 +4190,7 @@ impl Browser {
             .bg(rgb(th().panel))
             .border_1()
             .border_color(rgba(th().stroke))
-            .shadow_lg()
+            .map(look::raised)
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _window, cx| this.close_tab_menu(cx)));
         for (index, row) in rows.into_iter().enumerate() {
@@ -4244,7 +4252,7 @@ impl Browser {
 
     fn command_bar(&self, bar: &Bar, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
         let alpha = self.motion.bar_frame(bounds).1;
-        let mut list = div()
+        let list = div()
             .id("bar-rows")
             .flex()
             .flex_col()
@@ -4254,10 +4262,11 @@ impl Browser {
             .track_scroll(&bar.scroll)
             .px(px(8.))
             .pb(px(8.));
+        let mut rows = Vec::new();
         for (index, row) in bar.rows.iter().enumerate() {
             let selected = index == bar.selected;
             let (row_alpha, row_drop) = self.motion.bar_row(index);
-            list = list.child(
+            rows.push(
                 div()
                     .id(("row", index))
                     .relative()
@@ -4271,7 +4280,7 @@ impl Browser {
                     .gap(px(12.))
                     .rounded(px(10.))
                     .cursor_pointer()
-                    .when(selected, |line| line.bg(rgba(0xffffff14)))
+                    .when(selected, |line| look::chosen(line, 0xffffff14))
                     .when(!selected, |line| line.hover(|style| style.bg(rgba(0xffffff0a))))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(bar) = &mut this.bar {
@@ -4314,9 +4323,11 @@ impl Browser {
                                 .text_color(if selected { rgb(th().dim) } else { rgba(th().note) })
                                 .child(row.hint.clone()),
                         )
-                    }),
+                    })
+                    .into_any_element(),
             );
         }
+        let list = look::group(list, "bar-glow", false, rows);
 
         div()
             .absolute()
@@ -4328,7 +4339,7 @@ impl Browser {
             .bg(rgb(th().panel))
             .border_1()
             .border_color(rgba(th().stroke))
-            .shadow_lg()
+            .map(look::raised)
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -4498,11 +4509,15 @@ impl Render for Browser {
         let backdrop = {
             let layer = self.glass.clone();
             let needed = hole.is_none() || hole_left > 0.0 || hole_top > 0.0;
+            let horizon = self.horizon_frame(window);
             canvas(
                 |_bounds, _window, _cx| {},
-                move |_bounds, _state, window: &mut Window, _cx: &mut App| {
+                move |bounds, _state, window: &mut Window, _cx: &mut App| {
                     if needed {
                         layer.borrow_mut().paint_backdrop(hole, px(0.), window);
+                    }
+                    if let Some(look) = horizon {
+                        window.paint_horizon(bounds, look);
                     }
                 },
             )
@@ -4602,8 +4617,10 @@ impl Render for Browser {
                                 .h(px(TOP_HEIGHT))
                                 .flex()
                                 .items_center()
-                                .border_b_1()
-                                .border_color(rgba(th().stroke))
+                                // (le ciel de la fenêtre sans page n'est coupé par aucun trait)
+                                .when(self.active.is_some() || self.overview.is_some() || self.settings.backdrop != "horizon", |bar| {
+                                    bar.border_b_1().border_color(rgba(th().stroke))
+                                })
                                 .child(
                                     div()
                                         .flex_1()
@@ -4669,6 +4686,7 @@ impl Render for Browser {
                         .justify_center()
                         .text_size(px(15.))
                         .text_color(rgb(th().dim))
+                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.horizon_touch(event.position, window, cx)))
                         .child(message),
                 );
             }
@@ -4776,7 +4794,7 @@ impl Render for Browser {
                             .bg(rgb(th().panel))
                             .border_1()
                             .border_color(rgba(th().stroke))
-                            .shadow_lg()
+                            .map(look::raised)
                             .opacity(alpha)
                             .child(text.clone()),
                     ),

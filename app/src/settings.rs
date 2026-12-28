@@ -25,9 +25,39 @@ pub struct Theme {
     pub note: u32, // avec transparence
     pub hover: u32,  // avec transparence
     pub stroke: u32, // avec transparence
+    /// La matière des boutons et des panneaux, si elle n'est pas un simple voile.
+    pub night: Option<Night>,
 }
 
-pub static THEMES: [Theme; 4] = [
+/// Le verre de nuit du site (voir `browser/look.rs`), avec transparence sauf
+/// les deux textes. Un bord a trois teintes : au plus près de la lumière
+/// (`hot`), autour (`rim`), et à l'opposé (`far`).
+pub struct Night {
+    pub glass: u32,
+    pub glass_up: u32,
+    pub edge_hot: u32,
+    pub edge_rim: u32,
+    pub edge_far: u32,
+    pub edge_inner: u32,
+    pub edge_glow: u32,
+    pub choice_hot: u32,
+    pub choice_rim: u32,
+    pub choice_far: u32,
+    pub choice_below: u32,
+    pub choice_glow: u32,
+    pub panel_hot: u32,
+    pub panel_rim: u32,
+    pub panel_far: u32,
+    pub lamp_hot: u32,
+    pub lamp_rim: u32,
+    pub lamp_far: u32,
+    pub lamp_inner: u32,
+    pub lamp_glow: u32,
+    pub lamp_text: u32,
+    pub lamp_text_over: u32,
+}
+
+pub static THEMES: [Theme; 5] = [
     Theme {
         id: "graphite",
         french: "Graphite",
@@ -41,6 +71,7 @@ pub static THEMES: [Theme; 4] = [
         note: 0xffffff7a,
         hover: 0xffffff14,
         stroke: 0xffffff14,
+        night: None,
     },
     Theme {
         id: "noir",
@@ -55,6 +86,7 @@ pub static THEMES: [Theme; 4] = [
         note: 0xffffff7a,
         hover: 0xffffff12,
         stroke: 0xffffff12,
+        night: None,
     },
     Theme {
         id: "ardoise",
@@ -69,6 +101,7 @@ pub static THEMES: [Theme; 4] = [
         note: 0xffffff7a,
         hover: 0xffffff14,
         stroke: 0xffffff14,
+        night: None,
     },
     Theme {
         id: "moka",
@@ -83,6 +116,45 @@ pub static THEMES: [Theme; 4] = [
         note: 0xffffff7a,
         hover: 0xffffff14,
         stroke: 0xffffff14,
+        night: None,
+    },
+    Theme {
+        id: "horizon",
+        french: "Horizon",
+        english: "Horizon",
+        top: 0x090e1b,
+        bottom: 0x04070f,
+        panel: 0x0a1020,
+        text: 0xe9eff7,
+        dim: 0x9fadc2,
+        faint: 0xb4d2ff59,
+        note: 0xc8dcff85,
+        hover: 0x78a8ff1c,
+        stroke: 0x8cb8ff24,
+        night: Some(Night {
+            glass: 0x040a18b8,
+            glass_up: 0x0b1f3be6,
+            edge_hot: 0xdff1ff66,
+            edge_rim: 0x97c2f04d,
+            edge_far: 0x97c2f01f,
+            edge_inner: 0x73bdff38,
+            edge_glow: 0x65a7fa40,
+            choice_hot: 0xeaf6ffff,
+            choice_rim: 0x96d1ffcc,
+            choice_far: 0x96d1ff33,
+            choice_below: 0x73bdff70,
+            choice_glow: 0x65a7fa66,
+            panel_hot: 0xdff1ff8c,
+            panel_rim: 0x97c2f05c,
+            panel_far: 0x97c2f01f,
+            lamp_hot: 0xfff4c8ff,
+            lamp_rim: 0xfdb34cff,
+            lamp_far: 0xfdb34c38,
+            lamp_inner: 0xfdb34c4d,
+            lamp_glow: 0xf8962d73,
+            lamp_text: 0xffd068,
+            lamp_text_over: 0xffecb1,
+        }),
     },
 ];
 
@@ -207,6 +279,9 @@ pub static KEYWORDS: [(&str, &str, &str); 3] = [
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
+    /// Le fond quand aucune page n'est ouverte : "horizon", "nuit" (les
+    /// étoiles, sans soleil ni mouvement) ou "uni".
+    pub backdrop: String,
     /// Le verre liquide sur les pastilles ; sinon un aplat discret.
     pub glass: bool,
     /// « fr » ou « en » ; sans ce réglage, la langue de Windows.
@@ -252,7 +327,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "graphite".into(),
+            theme: "horizon".into(),
+            backdrop: "horizon".into(),
             glass: true,
             language: None,
             search: "google".into(),
@@ -277,7 +353,20 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        safe::read(&store::data_dir().join("settings.json")).0.unwrap_or_default()
+        let folder = store::data_dir();
+        let (kept, _) = safe::read(&folder.join("settings.json"));
+        let known = folder.join("session.json").exists() || folder.join("account.bin").exists();
+        kept.unwrap_or_else(|| Self::first(known))
+    }
+
+    /// Les réglages d'un profil qui n'en a pas. Horizon n'accueille que les
+    /// nouveaux : un profil déjà utilisé garde le thème qu'il a toujours vu.
+    fn first(known: bool) -> Self {
+        let mut settings = Self::default();
+        if known {
+            settings.theme = "graphite".into();
+        }
+        settings
     }
 
     pub fn save(&self) {
@@ -318,5 +407,19 @@ impl Settings {
         } else {
             ""
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_profile_starts_in_horizon() {
+        assert_eq!(Settings::first(false).theme, "horizon");
+        assert_eq!(Settings::first(true).theme, "graphite");
+        let kept: Settings = serde_json::from_str(r#"{ "theme": "moka" }"#).unwrap();
+        assert_eq!(kept.theme, "moka");
+        assert_eq!(kept.backdrop, "horizon");
     }
 }
