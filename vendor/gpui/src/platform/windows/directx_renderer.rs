@@ -615,7 +615,10 @@ impl DirectXRenderer {
 
     pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
         let desc = unsafe { self.devices.adapter.GetDesc1() }?;
-        let is_software_emulated = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+        // With a missing or disabled display driver, the Microsoft Basic Render
+        // Driver can be the primary adapter without carrying the software flag.
+        let is_software_emulated = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0
+            || (desc.VendorId, desc.DeviceId) == (0x1414, 0x8c);
         let device_name = String::from_utf16_lossy(&desc.Description)
             .trim_matches(char::from(0))
             .to_string();

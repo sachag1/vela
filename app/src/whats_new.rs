@@ -37,8 +37,8 @@ pub static RELEASES: [Release; 12] = [
             Note {
                 lead: ("Un nouveau style.", "A new look."),
                 text: (
-                    "Quand aucune page n'est ouverte, un lever de soleil vous accueille. Les boutons et les panneaux passent au verre sombre.",
-                    "When no page is open, a sunrise greets you. Buttons and panels turn to dark glass.",
+                    "Quand aucune page n'est ouverte, un lever de soleil vous accueille. Avec les couleurs assorties au fond, les boutons et les panneaux passent au verre sombre.",
+                    "When no page is open, a sunrise greets you. With colors that match the background, buttons and panels turn to dark glass.",
                 ),
                 action: None,
             },

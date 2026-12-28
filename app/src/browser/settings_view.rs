@@ -333,7 +333,11 @@ impl Browser {
                 vec![
                     Self::setting_tall(
                         t("Page d'accueil", "Home page"),
-                        t("Le fond quand aucun onglet n'est ouvert. Il s'anime quelques secondes, puis s'arrête.", "The background when no tab is open. It moves for a few seconds, then stops."),
+                        if self.horizon.by_hand == Some(true) {
+                            t("Sans carte graphique active, le fond reste uni.", "Without an active graphics card, the background stays plain.")
+                        } else {
+                            t("Le fond quand aucun onglet n'est ouvert. Il s'anime quelques secondes, puis s'arrête.", "The background when no tab is open. It moves for a few seconds, then stops.")
+                        },
                         div().grid().grid_cols(5).gap(px(10.)).children(backdrops),
                     ),
                     Self::setting_tall(

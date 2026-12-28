@@ -175,7 +175,7 @@ pub(super) struct Horizon {
     still: bool,
     /// Le processeur dessine à la place d'une carte graphique. Rien tant que la
     /// fenêtre n'a pas répondu.
-    by_hand: Option<bool>,
+    pub(super) by_hand: Option<bool>,
 }
 
 impl Horizon {
