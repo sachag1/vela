@@ -30,7 +30,44 @@ pub struct Release {
 }
 
 /// Les versions qui ont des notes, la plus récente en premier.
-pub static RELEASES: [Release; 11] = [
+pub static RELEASES: [Release; 12] = [
+    Release {
+        version: "1.2.0",
+        notes: &[
+            Note {
+                lead: ("Un nouveau style.", "A new look."),
+                text: (
+                    "Quand aucune page n'est ouverte, un lever de soleil vous accueille. Les boutons et les panneaux passent au verre sombre.",
+                    "When no page is open, a sunrise greets you. Buttons and panels turn to dark glass.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Huit fonds au choix.", "Eight backgrounds to choose from."),
+                text: (
+                    "Horizon, Crépuscule, Boréale, Mars, Argent, Éclipse, Chrome et Braise suivent votre souris, avec des couleurs assorties. Choisissez dans Réglages > Apparence.",
+                    "Horizon, Dusk, Aurora, Mars, Silver, Eclipse, Chrome and Ember follow your mouse, with colors to match. Choose in Settings > Appearance.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Le clavier répond au retour.", "The keyboard answers when you come back."),
+                text: (
+                    "Quand vous revenez sur Vela depuis un autre programme, vos touches vont de nouveau à la page.",
+                    "When you come back to Vela from another program, your keys go to the page again.",
+                ),
+                action: None,
+            },
+            Note {
+                lead: ("Une page ouverte reste en place.", "An open page stays put."),
+                text: (
+                    "Un autre ordinateur synchronisé ne recharge plus la page que vous avez ouverte.",
+                    "Another synced computer no longer reloads the page you have open.",
+                ),
+                action: None,
+            },
+        ],
+    },
     Release {
         version: "1.1.3",
         notes: &[
