@@ -4658,7 +4658,7 @@ impl Render for Browser {
                         .border_r_1()
                         .border_color(rgba(th().stroke))
                         // (Chrome et Braise montent jusqu'au blanc sous les titres)
-                        .when(self.active.is_none() && self.bright_sky(), |bar| bar.bg(rgba(th().bottom << 8 | 0xd9)))
+                        .when(self.active.is_none() && self.overview.is_none() && self.bright_sky(), |bar| bar.bg(rgba(th().bottom << 8 | 0xd9)))
                         .child(
                             div()
                                 .absolute()

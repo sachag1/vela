@@ -584,7 +584,12 @@ impl Settings {
 
     /// L'interface suit-elle les couleurs du fond ?
     pub fn matched(&self) -> bool {
-        skies().iter().any(|theme| theme.id == self.theme) && (self.theme == self.backdrop || self.calm())
+        skies().iter().any(|theme| theme.id == self.theme && match self.backdrop.as_str() {
+            "uni" => true,
+            // La nuit étoilée n'existe que pour une planète.
+            "nuit" => matches!(theme.sky, Some(Sky::Planet(_))),
+            id => theme.id == id,
+        })
     }
 
     /// Un fond sans couleurs à lui : celles d'un ciel y restent possibles.
@@ -608,6 +613,8 @@ impl Settings {
         self.backdrop = id.to_string();
         if matched && skies().iter().any(|theme| theme.id == id) {
             self.theme = id.to_string();
+        } else if matched && !self.matched() {
+            self.theme = "horizon".into();
         }
         set_theme(&self.theme);
     }
@@ -698,6 +705,22 @@ mod tests {
         settings.choose_backdrop("uni");
         settings.receive_theme("argent");
         assert_eq!(settings.backdrop, "uni");
+    }
+
+    #[test]
+    fn the_starry_night_takes_the_colors_of_a_planet() {
+        let mut settings = Settings::default();
+        settings.choose_backdrop("mars");
+        settings.choose_backdrop("nuit");
+        assert_eq!(settings.theme, "mars");
+        assert!(settings.matched());
+        settings.choose_backdrop("eclipse");
+        settings.choose_backdrop("nuit");
+        assert_eq!(settings.theme, "horizon");
+        settings.receive_theme("chrome");
+        assert!(!settings.matched());
+        settings.choose_theme(None);
+        assert_eq!(settings.theme, "horizon");
     }
 
     #[test]

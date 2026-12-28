@@ -16,7 +16,7 @@
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{
-    canvas, div, prelude::*, px, rgb, rgba, AnyElement, App, Bounds, Context, Div, FontWeight, Pixels, SharedString,
+    canvas, div, prelude::*, px, rgb, rgba, AnyElement, App, Bounds, Context, Div, FontWeight, Pixels, ScrollHandle, SharedString,
     Size, Window,
 };
 use vela_shell::frame::Cutout;
@@ -142,6 +142,8 @@ pub(super) struct Host {
     news: bool,
     /// Essais : montrer aussi les étapes dont la fonction n'est pas branchée.
     everything: bool,
+    /// Dans une fenêtre basse, la carte défile vers le choix du clavier.
+    scroll: ScrollHandle,
     /// La découpe demandée au cadre de la page.
     cut: Rc<Cell<Option<Cutout>>>,
 }
@@ -156,6 +158,7 @@ impl Host {
             offer: None,
             news: !private && tour::never_seen(),
             everything: dev::var("VELA_TOUR_ALL").is_some(),
+            scroll: ScrollHandle::new(),
             cut: Rc::default(),
         }
     }
@@ -469,6 +472,11 @@ impl Browser {
             run.focus = focus;
             run.ring = true;
         }
+        match focus {
+            Control::Language(_) | Control::Sky(0..=3) => self.tour.scroll.set_offset(Default::default()),
+            Control::Sky(_) | Control::Theme(_) => self.tour.scroll.scroll_to_bottom(),
+            _ => {}
+        }
         cx.notify();
         true
     }
@@ -743,6 +751,7 @@ impl Browser {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.tour.scroll)
                     .px(px(PADDING))
                     .pb(px(if th().night.is_some() { 14. } else { 4. }))
                     .flex()
