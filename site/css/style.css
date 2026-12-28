@@ -434,8 +434,8 @@ html:not(.is-live) .sky__text::before { inset: -2.5rem -2rem; border-radius: 2re
   display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: start;
   gap: clamp(2rem, 5vw, 6rem); margin-top: clamp(6rem, 18vh, 12rem);
 }
-.pair__item img {
-  width: 100%; height: auto; border-radius: 2.2% / 3.2%;
+.pair__item img, .pair__item video {
+  display: block; width: 100%; height: auto; border-radius: 2.2% / 3.2%;
   box-shadow: 0 0 0 1px var(--hair-strong), 0 50px 110px -34px oklch(0.06 0.03 262 / 0.95);
 }
 .pair__item--low { margin-top: clamp(4rem, 16vh, 11rem); }
@@ -447,8 +447,10 @@ html:not(.is-live) .sky__text::before { inset: -2.5rem -2rem; border-radius: 2re
 .tidy__text { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: clamp(2rem, 5vw, 6rem); align-items: end; margin-bottom: clamp(2.5rem, 6vh, 4rem); }
 .tidy__text .eyebrow { grid-column: 1 / -1; }
 .tidy__text h3 { font-size: clamp(1.9rem, 3.4vw, 3rem); line-height: 1.08; letter-spacing: -0.025em; max-width: 15ch; }
+/* Les boucles du film montrent la fenêtre seule : le site lui donne ses coins. */
+video.bar__shot--wide { border-radius: 1.6% / 2.85%; }
 .tidy__film {
-  width: 100%; max-width: 80rem; height: auto; margin-inline: auto;
+  width: 100%; max-width: 80rem; height: auto; margin-inline: auto; border-radius: 1.2% / 2.1%;
   box-shadow: 0 0 0 1px var(--hair-strong), 0 50px 110px -34px oklch(0.06 0.03 262 / 0.95), 0 0 90px -30px oklch(0.6 0.08 250 / 0.3);
 }
 .pair--page { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); }
