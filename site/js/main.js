@@ -1,5 +1,6 @@
 // Vela, le site : le ciel étoilé, la constellation qui se trace, l'horizon animé
-// de l'arrivée et son fondu, les apparitions et la démonstration du panneau latéral.
+// qui va de la nuit au jour avec la page, la carte du ciel, les boutons, les
+// apparitions et la démonstration du panneau latéral.
 (() => {
   "use strict";
 
@@ -245,7 +246,6 @@
 
     // L'arrivée : le texte s'efface, puis le voile qui le portait.
     const p = clamp(scrollY / Math.max(1, arrival.offsetHeight - view));
-    arrival.style.setProperty("--p", p.toFixed(4));
     arrival.style.setProperty("--text", (1 - smooth(clamp(p / 0.3))).toFixed(4));
     arrival.style.setProperty("--fade", (1 - smooth(clamp((p - 0.32) / 0.6))).toFixed(4));
     journey();
@@ -396,6 +396,7 @@ void main() {
   const STAGES = [
     { of: arrival, at: 0, look: [-0.387, 1.642, 1.58, 0.187, 0, 0] },
     { of: sky, at: 0.5, look: [-0.175, 2.011, 1.58, 0.225, 0.12, 0] },
+    { of: sky, at: 0.9, look: [-0.175, 2.011, 1.58, 0.225, 0.12, 0] },
     { of: document.getElementById("browser"), at: 0.04, look: [0, 3.74, 4.2, -0.14, 0.3, 0] },
     { of: document.getElementById("hood"), at: 0.5, look: [0, 3.74, 4.2, 0.06, 0.55, 0] },
     { of: document.getElementById("limits"), at: 0.5, look: [-0.026, 3.781, 4.2, 0.116, 0.75, 0] },
@@ -427,34 +428,41 @@ void main() {
   let flare = 0;   // l'éclat d'un clic sur un bouton, qui retombe
   function horizon() {
     const connection = navigator.connection;
-    if (calm.matches || narrow.matches || (connection && connection.saveData)) return;
+    if (connection && connection.saveData) return;
     const canvas = horizonBox.querySelector("canvas");
     const gl = canvas.getContext("webgl", { alpha: false, antialias: false });
     if (!gl) return;
-    const program = gl.createProgram();
-    for (const [kind, source] of [[gl.VERTEX_SHADER, "attribute vec2 at; void main() { gl_Position = vec4(at, 0.0, 1.0); }"], [gl.FRAGMENT_SHADER, HORIZON]]) {
-      const shader = gl.createShader(kind);
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      gl.attachShader(program, shader);
+    let place = null;
+    // Le programme du dessin : à refaire si la carte graphique reprend la main.
+    function setup() {
+      const program = gl.createProgram();
+      for (const [kind, source] of [[gl.VERTEX_SHADER, "attribute vec2 at; void main() { gl_Position = vec4(at, 0.0, 1.0); }"], [gl.FRAGMENT_SHADER, HORIZON]]) {
+        const shader = gl.createShader(kind);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(program, shader);
+      }
+      gl.bindAttribLocation(program, 0, "at");
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return false;
+      gl.useProgram(program);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      place = Object.fromEntries(["size", "time", "astre", "sunrise", "pointer", "travel"].map((name) => [name, gl.getUniformLocation(program, name)]));
+      return true;
     }
-    gl.bindAttribLocation(program, 0, "at");
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
-    gl.useProgram(program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    const place = Object.fromEntries(["size", "time", "astre", "sunrise", "pointer", "travel"].map((name) => [name, gl.getUniformLocation(program, name)]));
+    if (!setup()) return;
 
     const shown = aim.slice();        // ce que le dessin montre, en route vers « aim »
     const mouse = [0, 0, 0];          // où la lumière en est, en route vers la souris
     const wanted = [0, 0, 0];
-    let went = path, began = 0, last = 0, lost = false;
-    let scale = 1, slow = 0, counted = 0;   // un dessin moins fin si la machine peine
+    let went = path, began = 0, last = 0, lost = false, running = false;
+    let scale = 1, slow = 0, counted = 0, tired = 0, quit = false;   // un dessin moins fin si la machine peine
     function frame(now) {
-      if (lost || calm.matches) return;
+      if (lost || quit || calm.matches || narrow.matches) { running = false; last = 0; root.classList.remove("is-live"); return; }
       if (!began) began = now;
       const pause = last ? Math.min(now - last, 100) : 0;
       // Un point de l'écran suffit ; moins encore si les images tardent.
@@ -462,11 +470,15 @@ void main() {
         counted++;
         if (pause > 24) slow++;
         if (counted >= 50) {
-          if (slow > 30 && scale > 0.5) scale = Math.max(0.5, scale - 0.17);
+          // À la taille la plus petite, si la machine peine encore, l'image fixe revient.
+          if (slow > 30 && scale <= 0.5) { if (++tired >= 2) quit = true; } else tired = 0;
+          if (slow > 12 && scale > 0.5) scale = Math.max(0.5, scale - 0.17);
           counted = slow = 0;
         }
       }
-      const wide = Math.max(1, Math.round(canvas.clientWidth * scale)), high = Math.max(1, Math.round(canvas.clientHeight * scale));
+      // Jamais plus de deux millions de points, même sur un très grand écran.
+      const fit = scale * Math.min(1, Math.sqrt(2.1e6 / Math.max(1, canvas.clientWidth * canvas.clientHeight)));
+      const wide = Math.max(1, Math.round(canvas.clientWidth * fit)), high = Math.max(1, Math.round(canvas.clientHeight * fit));
       if (canvas.width !== wide || canvas.height !== high) { canvas.width = wide; canvas.height = high; gl.viewport(0, 0, wide, high); }
       // Le dessin suit le défilement et la souris avec un peu de retard, sans à-coup.
       const step = last ? 1 - Math.exp(-pause / 150) : 1;
@@ -486,8 +498,16 @@ void main() {
       root.classList.add("is-live");
       requestAnimationFrame(frame);
     }
+    // Le dessin ne tourne que s'il a lieu d'être : mouvement accepté, écran assez large.
+    function run() {
+      if (running || lost || quit || calm.matches || narrow.matches) return;
+      running = true;
+      requestAnimationFrame(frame);
+    }
     canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); lost = true; root.classList.remove("is-live"); });
-    calm.addEventListener("change", () => { if (calm.matches) root.classList.remove("is-live"); });
+    canvas.addEventListener("webglcontextrestored", () => { if (setup()) { lost = false; run(); } });
+    calm.addEventListener("change", run);
+    narrow.addEventListener("change", run);
     // La souris : sa place à l'écran, comme le dessin la compte.
     window.addEventListener("pointermove", (event) => {
       if (event.pointerType === "touch") return;
@@ -498,7 +518,7 @@ void main() {
       wanted[2] = 1;
     }, { passive: true });
     root.addEventListener("pointerleave", () => { wanted[2] = 0; });
-    requestAnimationFrame(frame);
+    run();
   }
 
   // ---------- les boutons ----------
@@ -576,10 +596,13 @@ void main() {
       const top = spot.section.getBoundingClientRect().top + window.scrollY;
       if (middle >= top) { here = index; along = clamp((middle - top) / Math.max(1, spot.section.offsetHeight)); }
     });
-    mapSpots.forEach((spot, index) => {
-      if (index === here) spot.link.setAttribute("aria-current", "true");
-      else spot.link.removeAttribute("aria-current");
-    });
+    if (here !== mapSpots.here) {
+      mapSpots.forEach((spot, index) => {
+        if (index === here) spot.link.setAttribute("aria-current", "true");
+        else spot.link.removeAttribute("aria-current");
+      });
+      mapSpots.here = here;
+    }
     const from = mapSpots[here], to = mapSpots[Math.min(here + 1, mapSpots.length - 1)];
     mapSpots.dot.setAttribute("cx", (from.x + (to.x - from.x) * along).toFixed(2));
     mapSpots.dot.setAttribute("cy", (from.y + (to.y - from.y) * along).toFixed(2));
