@@ -6,14 +6,14 @@ use gpui::{
     SharedString, Size, Window,
 };
 
-use super::{update_waits_restart, Browser, ICONS};
+use super::{horizon, update_waits_restart, Browser, ICONS};
 use crate::{
     blocker,
     dev::t,
     engine::Cmd,
     import::{self, Source},
     keys::Command,
-    settings::{self, th, ASSISTANTS, SEARCH_ENGINES, THEMES},
+    settings::{self, th, ASSISTANTS, SEARCH_ENGINES},
     store, update,
 };
 
@@ -57,9 +57,35 @@ impl Browser {
         )
     }
 
-    /// Un choix parmi plusieurs : une pastille, allumée si c'est le choix actuel.
+    /// Une pastille. Numérotée, c'est un choix parmi plusieurs, allumé si c'est
+    /// l'actuel ; sans numéro, une action, allumée si c'est la principale.
     pub(super) fn pill(
         &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: bool,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let id = id.into();
+        let action = matches!(id, ElementId::Name(_));
+        Self::pill_as(action, id, label, selected, cx, on)
+    }
+
+    /// Un choix ou une case, même sans numéro : jamais l'action principale.
+    pub(super) fn choice(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: bool,
+        cx: &mut Context<Self>,
+        on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        Self::pill_as(false, id, label, selected, cx, on)
+    }
+
+    fn pill_as(
+        action: bool,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         selected: bool,
@@ -76,12 +102,9 @@ impl Browser {
             .rounded(px(15.))
             .text_size(px(12.))
             .cursor_pointer()
-            .when(selected, |pill| pill.bg(rgba(0xffffff24)).text_color(rgb(th().text)))
-            .when(!selected, |pill| {
-                pill.bg(rgba(0xffffff0a))
-                    .text_color(rgb(th().dim))
-                    .hover(|style| style.bg(rgba(0xffffff17)))
-            })
+            .when(selected && action, |pill| super::look::main(pill.text_color(rgb(th().text)), 0xffffff24, 0xffffff24))
+            .when(selected && !action, |pill| super::look::chosen(pill, 0xffffff24).text_color(rgb(th().text)))
+            .when(!selected, |pill| super::look::soft(pill, 0xffffff0a, 0xffffff17).text_color(rgb(th().dim)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 on(this, window, cx);
                 cx.notify();
@@ -92,6 +115,39 @@ impl Browser {
 
     /// Une ligne de réglage : son nom, ce qu'il fait, et de quoi le changer.
     pub(super) fn setting(title: impl Into<SharedString>, detail: impl Into<SharedString>, controls: Vec<AnyElement>) -> AnyElement {
+        let title = title.into();
+        let controls = super::look::group(Self::controls(), title.clone(), true, controls);
+        Self::setting_row(title, detail.into(), controls)
+    }
+
+    /// La même ligne, quand ses boutons ne sont pas un choix parmi plusieurs :
+    /// des cases à cocher, ou un mélange.
+    pub(super) fn setting_apart(title: impl Into<SharedString>, detail: impl Into<SharedString>, controls: Vec<AnyElement>) -> AnyElement {
+        Self::setting_row(title.into(), detail.into(), Self::controls().children(controls))
+    }
+
+    /// Une ligne dont les choix prennent toute la largeur, sous le texte.
+    fn setting_tall(title: &'static str, detail: &'static str, choices: gpui::Div) -> AnyElement {
+        div()
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .border_b_1()
+            .border_color(rgba(th().stroke))
+            .child(title)
+            .child(div().text_size(px(12.)).text_color(rgb(th().dim)).child(detail))
+            .child(choices.mt(px(9.)))
+            .into_any_element()
+    }
+
+    fn controls() -> gpui::Div {
+        // (la capsule prend un peu plus de place)
+        let width = if th().night.is_some() { 372. } else { 350. };
+        div().flex().flex_none().flex_wrap().justify_end().gap(px(6.)).max_w(px(width))
+    }
+
+    fn setting_row(title: SharedString, detail: SharedString, controls: gpui::Div) -> AnyElement {
         div()
             .py(px(14.))
             .flex()
@@ -106,10 +162,10 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(div().text_size(px(13.)).child(title.into()))
-                    .child(div().text_size(px(12.)).text_color(rgb(th().dim)).child(detail.into())),
+                    .child(div().text_size(px(13.)).child(title))
+                    .child(div().text_size(px(12.)).text_color(rgb(th().dim)).child(detail)),
             )
-            .child(div().flex().flex_none().flex_wrap().justify_end().gap(px(6.)).max_w(px(330.)).children(controls))
+            .child(controls)
             .into_any_element()
     }
 
@@ -235,18 +291,32 @@ impl Browser {
     fn section_rows(&self, section: Section, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match section {
             Section::Appearance => {
-                let themes = THEMES
-                    .iter()
-                    .enumerate()
-                    .map(|(index, theme)| {
-                        let id = theme.id;
-                        self.pill(("theme", index), t(theme.french, theme.english), self.settings.theme == id, cx, move |this, _, _| {
-                            this.settings.theme = id.to_string();
-                            settings::set_theme(id);
-                            this.save_settings();
-                        })
+                let matched = self.settings.matched();
+                let mut themes = vec![self.pill(("theme", 0usize), t("Assorties au fond", "Matches the background"), matched, cx, |this, _, _| {
+                    this.settings.choose_theme(None);
+                    this.save_settings();
+                })];
+                themes.extend(settings::plain_themes().iter().enumerate().map(|(index, theme)| {
+                    let id = theme.id;
+                    self.pill(("theme", index + 1), t(theme.french, theme.english), self.settings.theme == id, cx, move |this, _, _| {
+                        this.settings.choose_theme(Some(id));
+                        this.save_settings();
                     })
-                    .collect();
+                }));
+                let night = settings::Settings { backdrop: "nuit".into(), ..self.settings.clone() }.sky();
+                let backdrops = horizon::choices()
+                    .chain([("nuit", t("Nuit étoilée", "Starry night"), night), ("uni", t("Uni", "Plain"), None)])
+                    .enumerate()
+                    .map(|(index, (id, label, sky))| {
+                        horizon::tile(label, sky, id == "nuit", self.settings.backdrop == id, false)
+                            .id(("backdrop", index))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.choose_backdrop(id);
+                                this.save_settings();
+                                cx.notify();
+                            }))
+                    })
+                    .collect::<Vec<_>>();
                 let language = self.settings.language.clone();
                 let languages = [(None, t("Celle de Windows", "Same as Windows")), (Some("fr"), "Français"), (Some("en"), "English")]
                     .into_iter()
@@ -261,7 +331,20 @@ impl Browser {
                     .collect();
                 let docked = self.docked;
                 vec![
-                    Self::setting(t("Thème", "Theme"), t("La teinte du fond. Tous restent sombres et sobres.", "The tint of the backdrop. All of them stay dark and quiet."), themes),
+                    Self::setting_tall(
+                        t("Page d'accueil", "Home page"),
+                        if self.horizon.by_hand == Some(true) {
+                            t("Sans carte graphique active, le fond reste uni.", "Without an active graphics card, the background stays plain.")
+                        } else {
+                            t("Le fond quand aucun onglet n'est ouvert. Il s'anime quelques secondes, puis s'arrête.", "The background when no tab is open. It moves for a few seconds, then stops.")
+                        },
+                        div().grid().grid_cols(5).gap(px(10.)).children(backdrops),
+                    ),
+                    Self::setting_tall(
+                        t("Couleurs", "Colors"),
+                        t("Celles des boutons et des panneaux. Toutes restent sombres.", "Those of the buttons and panels. All of them stay dark."),
+                        div().flex().child(super::look::group(div().flex().gap(px(6.)), "colors", true, themes)),
+                    ),
                     Self::setting(
                         t("Verre liquide", "Liquid glass"),
                         t("Un reflet discret sur la barre d'adresse et l'onglet actif.", "A discreet reflection on the address bar and the active tab."),
@@ -523,7 +606,7 @@ impl Browser {
                         )
                     },
                     if self.is_default {
-                        vec![self.pill("is-default", t("Vela est le navigateur par défaut", "Vela is the default browser"), true, cx, |_, _, _| {})]
+                        vec![self.choice("is-default", t("Vela est le navigateur par défaut", "Vela is the default browser"), true, cx, |_, _, _| {})]
                     } else {
                         vec![self.pill("make-default", t("Définir par défaut", "Make default"), false, cx, |this, _, cx| this.make_default(cx))]
                     },
@@ -590,12 +673,13 @@ impl Browser {
     }
 
     pub(super) fn settings_panel(&self, section: Section, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let mut navigation = div().w(px(190.)).flex_none().h_full().p(px(12.)).flex().flex_col().gap(px(2.)).child(
+        let mut sections = Vec::new();
+        let navigation = div().w(px(190.)).flex_none().h_full().p(px(12.)).flex().flex_col().gap(px(2.)).child(
             div().px(px(10.)).pt(px(6.)).pb(px(12.)).text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child(t("Réglages", "Settings")),
         );
         for (index, (item, glyph, french, english)) in SECTIONS.into_iter().enumerate() {
             let selected = item == section;
-            navigation = navigation.child(
+            sections.push(
                 div()
                     .id(("section", index))
                     .h(px(34.))
@@ -606,16 +690,18 @@ impl Browser {
                     .rounded(px(9.))
                     .cursor_pointer()
                     .text_color(if selected { rgb(th().text) } else { rgb(th().dim) })
-                    .when(selected, |row| row.bg(rgba(0xffffff17)))
+                    .when(selected, |row| super::look::chosen(row, 0xffffff17))
                     .when(!selected, |row| row.hover(|style| style.bg(rgba(th().hover))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.panel = Some(item);
                         cx.notify();
                     }))
                     .child(div().w(px(16.)).font_family(ICONS).text_size(px(13.)).child(glyph))
-                    .child(t(french, english)),
+                    .child(t(french, english))
+                    .into_any_element(),
             );
         }
+        let navigation = super::look::group(navigation, "sections-glow", false, sections);
 
         let title = SECTIONS
             .iter()
@@ -678,7 +764,7 @@ impl Browser {
             .bg(rgb(th().panel))
             .border_1()
             .border_color(rgba(th().stroke))
-            .shadow_lg()
+            .map(super::look::raised)
             .overflow_hidden()
             .flex()
             .child(navigation)

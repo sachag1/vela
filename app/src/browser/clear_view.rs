@@ -58,19 +58,19 @@ impl Browser {
     pub(super) fn clear_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let choice = &self.clearing;
         let toggle = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>, set: fn(&mut Clearing, bool)| {
-            self.pill(id, label, on, cx, move |this, _, _| {
+            self.choice(id, label, on, cx, move |this, _, _| {
                 set(&mut this.clearing, !on);
                 this.clearing.confirm = false;
             })
         };
         let period = |id: &'static str, label: &'static str, value: Period, cx: &mut Context<Self>| {
-            self.pill(id, label, choice.period == value, cx, move |this, _, _| {
+            self.choice(id, label, choice.period == value, cx, move |this, _, _| {
                 this.clearing.period = value;
                 this.clearing.confirm = false;
             })
         };
         let mut rows = vec![
-            Self::setting(
+            Self::setting_apart(
                 t("Effacer les données", "Clear data"),
                 t(
                     "Choisissez ce qui part. Les cookies vous déconnectent des sites.",
@@ -92,7 +92,7 @@ impl Browser {
                     period("clear-all", t("Tout", "All time"), Period::All, cx),
                 ],
             ),
-            Self::setting(
+            Self::setting_apart(
                 t("Mots de passe enregistrés", "Saved passwords"),
                 t(
                     "À part, décoché par défaut : ils sont perdus pour de bon.",
@@ -102,7 +102,7 @@ impl Browser {
             ),
         ];
         let action = if choice.busy {
-            vec![self.pill("clear-busy", t("Effacement en cours…", "Clearing…"), true, cx, |_, _, _| {})]
+            vec![self.choice("clear-busy", t("Effacement en cours…", "Clearing…"), true, cx, |_, _, _| {})]
         } else if choice.confirm {
             vec![
                 self.pill("clear-confirm", t("Confirmer l'effacement", "Confirm"), true, cx, |this, _, _| this.clear_now()),

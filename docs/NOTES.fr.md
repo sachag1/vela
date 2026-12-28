@@ -487,6 +487,26 @@ ouvertures, photographie, page seule), `app/src/click.js` (script injecté),
 - Essais : `overview`, `overview-type:`, `overview-key:`, `overview-space:`,
   `overview-open:`, `overview-close:`, `overview-scroll:`.
 
+## Fenêtre sans page et style Horizon
+
+- `app/src/browser/horizon.rs` : le fond quand aucune page n'est ouverte, et
+  ses miniatures dans les réglages et l'accueil. Huit fonds, listés dans
+  `settings::skies` : la planète en cinq couleurs, Éclipse, Chrome, Braise. Il joue quelques secondes, suit la souris, puis ne redessine plus
+  rien. Il s'arrête si la fenêtre est réduite, si Windows coupe les animations
+  ou si la carte graphique ne suit pas. Le dessin est dans
+  `vendor/gpui/src/platform/windows/shaders.hlsl` (`horizon_fragment`).
+- Ajouter un fond : une ligne `night_theme` dans `settings.rs` (trois couleurs
+  suffisent pour les boutons et les panneaux). Une planète ne demande que ses
+  neuf couleurs ; un autre dessin, un `Sky` et sa fonction dans le shader.
+- Le fond et les couleurs vont ensemble tant que le thème est « assorti » ; un
+  thème uni choisi par la personne ne bouge plus (`Settings::choose_backdrop`).
+- `app/src/browser/look.rs` : les boutons et les panneaux de ces thèmes
+  (`Theme::night`). Un groupe de choix est une seule capsule, avec une lueur
+  qui glisse. Les autres thèmes gardent leur voile blanc.
+- Mine : la lueur est le premier enfant du groupe. Pour faire défiler une liste
+  jusqu'à un choix, passer par `look::nth`.
+- Horizon n'est le thème de départ que d'un profil neuf (`Settings::first`).
+
 ## Remonter le temps
 
 - `app/src/browser/past.rs` : une copie de la session par jour dans `past/`,

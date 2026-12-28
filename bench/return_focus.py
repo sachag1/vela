@@ -29,9 +29,11 @@ sys.argv = sys.argv[:1] + sys.argv[2:]
 import fullscreen_keys as fk  # noqa: E402  (lit sys.argv à l'import)
 
 CASES = sys.argv[1:] or ["page", "champ", "vite", "reduite", "plein", "barre", "deux", "cadre", "cadre-plein",
-                         "recherche", "retouches", "menu", "champ-recherche"]
-PORT = 8378
-DATA = fk.HERE / "out" / "data-return"
+                         "recherche", "retouches", "menu", "champ-recherche",
+                         "accueil", "accueil-reglages", "reglages", "historique"]
+# (un autre port par essai lancé en même temps : le dossier de données suit)
+PORT = int(os.environ.get("PORT", "8378"))
+DATA = fk.HERE / "out" / f"data-return-{PORT}"
 DESKTOP = f"VelaRetour{os.getpid()}"
 TRIES = int(os.environ.get("TRIES", "4"))
 user32, kernel32, note = fk.user32, fk.kernel32, fk.note
@@ -146,6 +148,22 @@ class Vela:
         until(lambda: any("touche" in line for line in LOG[before:]), wait)
         return next((line for line in LOG[before:] if "touche" in line), "")
 
+    def shortcut(self, vk, scan):
+        """Ctrl + une touche, envoyée là où est le clavier."""
+        state = (ctypes.c_ubyte * 256)()
+        state[0x11] = state[0xA2] = 0x80
+        user32.SetKeyboardState(state)
+        user32.PostMessageW(fk.focus_of(self.window), 0x0100, vk, 1 | (scan << 16))
+        nap(0.2)
+        user32.SetKeyboardState((ctypes.c_ubyte * 256)())
+        nap(0.6)
+
+    def write(self, text):
+        for letter in text:
+            user32.PostMessageW(fk.focus_of(self.window), 0x0102, ord(letter), 1)
+            nap(0.01)
+        nap(0.4)
+
     def pages(self):
         """Les pages à l'écran."""
         found = []
@@ -188,6 +206,43 @@ def away_and_back(vela, other, how, pause):
     return left
 
 
+PANELS = {"reglages": "settings:appearance", "historique": "history", "accueil-reglages": "settings:appearance"}
+
+
+def play_interface(case, vela, other):
+    """L'accueil sans page, ou un panneau ouvert : au retour, le clavier est à
+    l'interface, et il sert. Sur une page, Échap ferme le panneau et lui rend le
+    clavier. Sur l'accueil, Ctrl+T puis une adresse ouvrent une page ; que le
+    panneau y soit bien ouvert puis fermé n'est pas vérifié."""
+    home, good = case.startswith("accueil"), 0
+    for index in range(TRIES):
+        if home:
+            vela.do("close")
+        if case in PANELS:
+            vela.do(PANELS[case])
+        left = away_and_back(vela, other, "reduite" if index % 2 else case, 1.0)
+        nap(0.7)
+        holder = vela.holder()
+        stray = "" if home else vela.key(0x4B, 0x25)
+        if case in PANELS:
+            vela.key(0x1B, 0x01)
+            nap(0.8)
+        if home:
+            LOG.clear()
+            vela.shortcut(0x54, 0x14)
+            vela.write(f"http://127.0.0.1:{PORT}/b")
+            vela.key(0x0D, 0x1C)
+            answer = "ouverte" if until(lambda: "b prete" in LOG, 6) else ""
+            nap(1)
+        else:
+            answer = vela.key(0x4B, 0x25)
+        ok = left and holder == "interface" and not stray and bool(answer)
+        good += ok
+        note(f"[{case}] retour {index + 1} : partie={left} clavier={holder} échappée={stray or 'non'} "
+             f"ensuite={answer or 'RIEN'} -> {'bon' if ok else 'PERDU'}")
+    return good == TRIES
+
+
 def play(case, other):
     LOG.clear()
     vela = Vela(f"http://127.0.0.1:{PORT}/{'cadre' if case.startswith('cadre') else 'a'}")
@@ -197,6 +252,8 @@ def play(case, other):
         nap(1)
         fk.click(vela.window, 300, 300)
         nap(0.5)
+        if case in PANELS or case == "accueil":
+            return play_interface(case, vela, other)
         if case == "champ":
             vela.key(0x49, 0x17)
             expected = "INPUT"

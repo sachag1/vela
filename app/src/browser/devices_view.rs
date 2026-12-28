@@ -487,7 +487,7 @@ impl Browser {
             controls.push(self.pill(SharedString::from(format!("remove-no-{id}")), t("Annuler", "Cancel"), false, cx, |this, _, _| this.live.removing = None));
         } else {
             if count > 0 {
-                controls.push(self.pill(SharedString::from(format!("tabs-{id}")), t("Onglets", "Tabs"), expanded, cx, {
+                controls.push(self.choice(SharedString::from(format!("tabs-{id}")), t("Onglets", "Tabs"), expanded, cx, {
                     let id = id.clone();
                     move |this, _, _| this.live.expanded = if this.live.expanded.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) }
                 }));
@@ -498,7 +498,7 @@ impl Browser {
             }));
         }
         let name = if device.name.is_empty() { t("Appareil sans nom", "Unnamed device").to_string() } else { device.name.clone() };
-        let mut rows = vec![Self::setting(name, detail, controls)];
+        let mut rows = vec![Self::setting_apart(name, detail, controls)];
         if let Some(remote) = remote.filter(|_| expanded && count > 0) {
             rows.push(
                 div()

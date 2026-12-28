@@ -295,6 +295,10 @@ mod windows {
             "underline",
             "monochrome_sprite",
             "polychrome_sprite",
+            // Vela: the background of the empty window.
+            "horizon",
+            // Vela: the glass of the buttons and panels.
+            "glass",
         ];
 
         let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);

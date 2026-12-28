@@ -958,7 +958,7 @@ impl Browser {
                 .bg(rgb(th().panel))
                 .border_1()
                 .border_color(rgba(th().stroke))
-                .shadow_lg()
+                .map(super::look::raised)
                 .opacity((slide * 1.5).min(1.0))
                 .child(
                     div()

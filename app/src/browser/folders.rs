@@ -568,9 +568,8 @@ impl Browser {
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .bg(rgba(0xffffff1a))
                     .text_color(rgb(th().text))
-                    .hover(|style| style.bg(rgba(0xffffff2e)))
+                    .map(|button| super::look::soft(button, 0xffffff1a, 0xffffff2e))
                     .child(text)
             };
             row = row

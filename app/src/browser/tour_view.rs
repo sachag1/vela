@@ -16,7 +16,7 @@
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::{
-    canvas, div, prelude::*, px, rgb, rgba, AnyElement, App, Bounds, Context, Div, FontWeight, Pixels, SharedString,
+    canvas, div, prelude::*, px, rgb, rgba, AnyElement, App, Bounds, Context, Div, FontWeight, Pixels, ScrollHandle, SharedString,
     Size, Window,
 };
 use vela_shell::frame::Cutout;
@@ -29,12 +29,14 @@ use crate::{
     engine::Cmd,
     import::{self, Source},
     keys::Command,
-    settings::{self, th, THEMES},
+    settings::{self, th},
     tour::{self, Feature, Link, Saved, Start, Step},
 };
 
 /// La carte au centre (bienvenue, import, fin) et dans le coin (les gestes).
 const CENTRE_WIDTH: f32 = 440.0;
+/// Avec les choix en capsule, un peu plus larges.
+const CENTRE_WIDTH_NIGHT: f32 = 490.0;
 const ASIDE_WIDTH: f32 = 340.0;
 const MARGIN: f32 = 20.0;
 const PADDING: f32 = 22.0;
@@ -50,6 +52,7 @@ const FADE: f32 = 0.22;
 enum Control {
     Language(bool),
     Theme(usize),
+    Sky(usize),
     Import(usize),
     Blocker,
     Default,
@@ -67,6 +70,7 @@ impl Control {
         match self {
             Control::Language(french) => 1 + french as usize,
             Control::Theme(index) => 10 + index,
+            Control::Sky(index) => 70 + index,
             Control::Import(index) => 30 + index,
             Control::Blocker => 50,
             Control::Default => 51,
@@ -138,6 +142,8 @@ pub(super) struct Host {
     news: bool,
     /// Essais : montrer aussi les étapes dont la fonction n'est pas branchée.
     everything: bool,
+    /// Dans une fenêtre basse, la carte défile vers le choix du clavier.
+    scroll: ScrollHandle,
     /// La découpe demandée au cadre de la page.
     cut: Rc<Cell<Option<Cutout>>>,
 }
@@ -152,6 +158,7 @@ impl Host {
             offer: None,
             news: !private && tour::never_seen(),
             everything: dev::var("VELA_TOUR_ALL").is_some(),
+            scroll: ScrollHandle::new(),
             cut: Rc::default(),
         }
     }
@@ -182,11 +189,10 @@ impl Browser {
                 .flex_none()
                 .items_center()
                 .rounded(px(17.))
-                .bg(rgba(0xffffff0a))
                 .text_size(px(13.))
                 .text_color(rgb(th().dim))
                 .cursor_pointer()
-                .hover(|style| style.bg(rgba(0xffffff17)).text_color(rgb(th().text)))
+                .map(|button| super::look::quiet(button, 0xffffff0a, 0xffffff17))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_whats_new(cx);
                     this.tour_start(None, window, cx);
@@ -272,6 +278,8 @@ impl Browser {
             run.rise.go(1.0, motion::spec(RISE));
         }
         Saved::save(tour::RUNNING, run.step().id());
+        // (chaque étape se lit depuis son début, même si la précédente avait défilé)
+        self.tour.scroll.set_offset(Default::default());
         self.tour_focus(window, cx);
     }
 
@@ -395,7 +403,8 @@ impl Browser {
         match run.step() {
             Step::Welcome => {
                 controls.extend([Control::Language(true), Control::Language(false)]);
-                controls.extend((0..THEMES.len()).map(Control::Theme));
+                controls.extend((0..settings::skies().len()).map(Control::Sky));
+                controls.extend((0..=settings::plain_themes().len()).map(Control::Theme));
             }
             Step::Import => {
                 for (index, source) in run.sources.iter().enumerate() {
@@ -436,20 +445,25 @@ impl Browser {
         if !run.keyboard() {
             return false;
         }
-        let step = match key {
-            "tab" if shift => -1,
-            "tab" | "right" | "down" => 1,
-            "left" | "up" => -1,
-            "escape" => {
-                self.tour_close(tour::SKIPPED, window, cx);
-                return true;
-            }
-            "enter" | "space" => {
-                let focus = run.focus;
-                self.tour_press(focus, window, cx);
-                return true;
-            }
-            _ => return false,
+        let step = match (key, run.focus) {
+            // (les fonds sont rangés par quatre)
+            ("down", Control::Sky(index)) if run.ring => if index < 4 { 4 } else { 8 - index as i32 },
+            ("up", Control::Sky(index)) if run.ring => if index < 4 { -1 - index as i32 } else { -4 },
+            _ => match key {
+                "tab" if shift => -1,
+                "tab" | "right" | "down" => 1,
+                "left" | "up" => -1,
+                "escape" => {
+                    self.tour_close(tour::SKIPPED, window, cx);
+                    return true;
+                }
+                "enter" | "space" => {
+                    let focus = run.focus;
+                    self.tour_press(focus, window, cx);
+                    return true;
+                }
+                _ => return false,
+            },
         };
         let controls = self.tour_controls(run);
         let at = controls.iter().position(|control| *control == run.focus).unwrap_or(0) as i32;
@@ -459,6 +473,11 @@ impl Browser {
         if let Some(run) = &mut self.tour.run {
             run.focus = focus;
             run.ring = true;
+        }
+        match focus {
+            Control::Language(_) | Control::Sky(0..=3) => self.tour.scroll.set_offset(Default::default()),
+            Control::Sky(_) | Control::Theme(_) => self.tour.scroll.scroll_to_bottom(),
+            _ => {}
         }
         cx.notify();
         true
@@ -474,10 +493,16 @@ impl Browser {
                 self.settings.save();
             }
             Control::Theme(index) => {
-                let id = THEMES[index.min(THEMES.len() - 1)].id;
-                self.settings.theme = id.to_string();
-                settings::set_theme(id);
+                // Le premier choix : les couleurs du fond.
+                let plain = index.checked_sub(1).and_then(|index| settings::plain_themes().get(index));
+                self.settings.choose_theme(plain.map(|theme| theme.id));
                 self.settings.save();
+            }
+            Control::Sky(index) => {
+                if let Some(theme) = settings::skies().get(index) {
+                    self.choose_backdrop(theme.id);
+                    self.settings.save();
+                }
             }
             Control::Import(index) => self.tour_import(index, cx),
             Control::Blocker => self.install_blocker(cx),
@@ -594,6 +619,7 @@ impl Browser {
                 self.tour_key(key, shift, window, cx);
             }
             "lang" => self.tour_press(Control::Language(value == "fr"), window, cx),
+            "sky" => self.tour_press(Control::Sky(value.parse().unwrap_or(0)), window, cx),
             "theme" => self.tour_press(Control::Theme(value.parse().unwrap_or(0)), window, cx),
             "offer" => self.tour.offer = Some((value.to_string(), Instant::now())),
             // le raccourci de l'étape, comme s'il venait du clavier
@@ -671,7 +697,7 @@ impl Browser {
                 .bg(rgb(th().panel))
                 .border_1()
                 .border_color(rgba(th().stroke))
-                .shadow_lg()
+                .map(super::look::raised)
                 .overflow_hidden()
                 .occlude()
                 .flex()
@@ -711,7 +737,7 @@ impl Browser {
             window.request_animation_frame();
         }
 
-        let card = shell(if step.aside() { ASIDE_WIDTH } else { CENTRE_WIDTH })
+        let card = shell(if step.aside() { ASIDE_WIDTH } else if th().night.is_some() { CENTRE_WIDTH_NIGHT } else { CENTRE_WIDTH })
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -727,8 +753,9 @@ impl Browser {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.tour.scroll)
                     .px(px(PADDING))
-                    .pb(px(4.))
+                    .pb(px(if th().night.is_some() { 14. } else { 4. }))
                     .flex()
                     .flex_col()
                     .opacity(fade)
@@ -782,20 +809,17 @@ impl Browser {
             .items_center()
             .rounded(px(17.))
             .border_2()
-            .border_color(if focused { ink(0.8) } else { gpui::transparent_black() })
+            .border_color(gpui::transparent_black())
             .text_size(px(if primary { 13. } else { 12. }))
             .cursor_pointer()
             .map(|button| match look {
-                Look::Primary => button
-                    .bg(rgba(0xffffff24))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|style| style.bg(rgba(0xffffff33))),
-                Look::Chosen => button.bg(rgba(0xffffff24)),
-                Look::Soft => button
-                    .bg(rgba(0xffffff12))
-                    .hover(|style| style.bg(rgba(0xffffff1f))),
+                Look::Primary => super::look::main(button, 0xffffff24, 0xffffff33).font_weight(FontWeight::MEDIUM),
+                Look::Chosen => super::look::chosen(button, 0xffffff24),
+                Look::Soft => super::look::soft(button, 0xffffff12, 0xffffff1f),
                 Look::Quiet => button.text_color(rgb(th().dim)).hover(|style| style.text_color(rgb(th().text))),
             })
+            // L'anneau du clavier passe devant le bord du bouton.
+            .when(focused, |button| button.border_2().border_color(ink(0.8)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 // À la souris, l'anneau du clavier n'a plus lieu d'être.
                 if let Some(run) = &mut this.tour.run {
@@ -884,8 +908,8 @@ impl Browser {
             Step::Welcome => (
                 t("Bienvenue dans Vela", "Welcome to Vela"),
                 t(
-                    "Un tour d'une minute, à faire dans le vrai navigateur. Choisissez d'abord votre langue et votre thème.",
-                    "A one-minute tour, right in the real browser. First pick your language and theme.",
+                    "Un tour d'une minute, à faire dans le vrai navigateur. Choisissez d'abord votre langue et votre page d'accueil.",
+                    "A one-minute tour, right in the real browser. First pick your language and home page.",
                 ),
             ),
             Step::Import => (
@@ -995,18 +1019,28 @@ impl Browser {
                     self.tour_button(Control::Language(true), "Français", look(french), focused(Control::Language(true)), cx),
                     self.tour_button(Control::Language(false), "English", look(!french), focused(Control::Language(false)), cx),
                 ];
-                let themes = THEMES
-                    .iter()
-                    .enumerate()
-                    .map(|(index, theme)| {
-                        let control = Control::Theme(index);
-                        let chosen = self.settings.theme == theme.id;
-                        self.tour_button(control, t(theme.french, theme.english), look(chosen), focused(control), cx)
-                    })
-                    .collect();
+                let skies = super::horizon::choices().enumerate().map(|(index, (id, label, sky))| {
+                    let control = Control::Sky(index);
+                    super::horizon::tile(label, sky, false, self.settings.backdrop == id, focused(control))
+                        .id(("tour-control", control.code()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(run) = &mut this.tour.run {
+                                run.ring = false;
+                            }
+                            this.tour_press(control, window, cx)
+                        }))
+                });
+                let skies = div().mt(px(14.)).grid().grid_cols(4).gap(px(10.)).children(skies.collect::<Vec<_>>());
+                let matched = Control::Theme(0);
+                let mut themes = vec![self.tour_button(matched, t("Assorties", "Matching"), look(self.settings.matched()), focused(matched), cx)];
+                themes.extend(settings::plain_themes().iter().enumerate().map(|(index, theme)| {
+                    let control = Control::Theme(index + 1);
+                    self.tour_button(control, t(theme.french, theme.english), look(self.settings.theme == theme.id), focused(control), cx)
+                }));
                 body = body
                     .child(Self::tour_choice(t("Langue", "Language"), languages).mt(px(18.)))
-                    .child(Self::tour_choice(t("Thème", "Theme"), themes).mt(px(6.)));
+                    .child(skies)
+                    .child(Self::tour_choice(t("Couleurs", "Colors"), themes).mt(px(10.)));
             }
             Step::Import => {
                 let mut list = div().mt(px(14.)).flex().flex_col();
@@ -1111,7 +1145,7 @@ impl Browser {
             .items_center()
             .gap(px(12.))
             .child(div().w(px(64.)).flex_none().text_size(px(12.)).text_color(rgb(th().dim)).child(label))
-            .child(div().flex().flex_wrap().items_center().gap(px(4.)).children(buttons))
+            .child(super::look::group(div().flex().flex_wrap().items_center().gap(px(if th().night.is_some() { 5. } else { 4. })), label, true, buttons))
     }
 
     /// Une ligne : un nom, une phrase, et à droite un bouton ou un état.

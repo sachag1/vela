@@ -13,7 +13,7 @@ use crate::{
     account::{self, Account, Methods, Outcome},
     dev::t,
     engine::TabId,
-    settings::{self, th},
+    settings::th,
     safe,
     store::{Kind, SavedSpace},
     sync::model,
@@ -281,8 +281,7 @@ impl Browser {
 
         let values = &document["settings"];
         if let Some(theme) = values["theme"].as_str().filter(|theme| *theme != self.settings.theme) {
-            self.settings.theme = theme.to_string();
-            settings::set_theme(theme);
+            self.settings.receive_theme(theme);
         }
         if let Some(glass) = values["glass"].as_bool() {
             self.settings.glass = glass;
@@ -738,12 +737,12 @@ impl Browser {
         let methods = self.account.methods;
         let mut providers = Vec::new();
         if methods.is_some_and(|methods| methods.google) {
-            providers.push(self.pill("sign-in-google", t("Continuer avec Google", "Continue with Google"), true, cx, |this, window, cx| {
+            providers.push(self.pill("sign-in-google", t("Continuer avec Google", "Continue with Google"), th().night.is_none(), cx, |this, window, cx| {
                 this.sign_in_with("google", window, cx)
             }));
         }
         if methods.is_some_and(|methods| methods.github) {
-            providers.push(self.pill("sign-in-github", t("Continuer avec GitHub", "Continue with GitHub"), true, cx, |this, window, cx| {
+            providers.push(self.pill("sign-in-github", t("Continuer avec GitHub", "Continue with GitHub"), th().night.is_none(), cx, |this, window, cx| {
                 this.sign_in_with("github", window, cx)
             }));
         }

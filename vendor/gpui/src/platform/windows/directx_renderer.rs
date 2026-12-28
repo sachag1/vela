@@ -83,6 +83,9 @@ struct DirectXRenderPipelines {
     underline_pipeline: PipelineState<Underline>,
     mono_sprites: PipelineState<MonochromeSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    // Vela: created the first time it is needed, so that it costs nothing at startup.
+    horizon: Option<PipelineState<HorizonSprite>>,
+    glass: Option<PipelineState<GlassSprite>>,
 }
 
 struct DirectXGlobalElements {
@@ -573,12 +576,49 @@ impl DirectXRenderer {
         if surfaces.is_empty() {
             return Ok(());
         }
-        Ok(())
+        // Vela: the only surfaces on Windows are the skies (behind the empty
+        // window, or small in the settings) and the glass of the buttons.
+        let mut horizons = Vec::new();
+        let mut glasses = Vec::new();
+        for surface in surfaces {
+            match surface.kind {
+                SurfaceKind::Horizon(horizon) => horizons.push(HorizonSprite {
+                    bounds: surface.bounds,
+                    content_mask: surface.content_mask.bounds,
+                    horizon,
+                }),
+                SurfaceKind::Glass(inside, glass) => glasses.push(GlassSprite {
+                    bounds: surface.bounds,
+                    content_mask: surface.content_mask.bounds,
+                    inside,
+                    glass,
+                }),
+            }
+        }
+        draw_vela_sprites(
+            &mut self.pipelines.horizon,
+            ("horizon_pipeline", ShaderModule::Horizon),
+            &horizons,
+            &self.devices,
+            &self.resources.viewport,
+            &self.globals.global_params_buffer,
+        )?;
+        draw_vela_sprites(
+            &mut self.pipelines.glass,
+            ("glass_pipeline", ShaderModule::Glass),
+            &glasses,
+            &self.devices,
+            &self.resources.viewport,
+            &self.globals.global_params_buffer,
+        )
     }
 
     pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
         let desc = unsafe { self.devices.adapter.GetDesc1() }?;
-        let is_software_emulated = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+        // With a missing or disabled display driver, the Microsoft Basic Render
+        // Driver can be the primary adapter without carrying the software flag.
+        let is_software_emulated = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0
+            || (desc.VendorId, desc.DeviceId) == (0x1414, 0x8c);
         let device_name = String::from_utf16_lossy(&desc.Description)
             .trim_matches(char::from(0))
             .to_string();
@@ -783,6 +823,8 @@ impl DirectXRenderPipelines {
             underline_pipeline,
             mono_sprites,
             poly_sprites,
+            horizon: None,
+            glass: None,
         })
     }
 }
@@ -992,6 +1034,60 @@ struct PathRasterizationSprite {
 #[repr(C)]
 struct PathSprite {
     bounds: Bounds<ScaledPixels>,
+}
+
+// Vela: mirrors `HorizonSprite` in shaders.hlsl.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct HorizonSprite {
+    bounds: Bounds<ScaledPixels>,
+    content_mask: Bounds<ScaledPixels>,
+    horizon: Horizon,
+}
+
+// Vela: mirrors `GlassSprite` in shaders.hlsl.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct GlassSprite {
+    bounds: Bounds<ScaledPixels>,
+    content_mask: Bounds<ScaledPixels>,
+    inside: Bounds<ScaledPixels>,
+    glass: Glass,
+}
+
+// Vela: draws Vela's own shapes, creating their pipeline the first time.
+fn draw_vela_sprites<T>(
+    pipeline: &mut Option<PipelineState<T>>,
+    (label, module): (&'static str, ShaderModule),
+    sprites: &[T],
+    devices: &DirectXRendererDevices,
+    viewport: &[D3D11_VIEWPORT],
+    global_params: &[Option<ID3D11Buffer>],
+) -> Result<()> {
+    if sprites.is_empty() {
+        return Ok(());
+    }
+    if pipeline.is_none() {
+        *pipeline = Some(PipelineState::new(
+            &devices.device,
+            label,
+            module,
+            1,
+            create_blend_state(&devices.device)?,
+        )?);
+    }
+    let Some(pipeline) = pipeline.as_mut() else {
+        return Ok(());
+    };
+    pipeline.update_buffer(&devices.device, &devices.device_context, sprites)?;
+    pipeline.draw(
+        &devices.device_context,
+        viewport,
+        global_params,
+        D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+        4,
+        sprites.len() as u32,
+    )
 }
 
 impl Drop for DirectXRenderer {
@@ -1410,6 +1506,8 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         PolychromeSprite,
         EmojiRasterization,
+        Horizon,
+        Glass,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1482,6 +1580,14 @@ pub(crate) mod shader_resources {
                 ShaderModule::EmojiRasterization => match target {
                     ShaderTarget::Vertex => EMOJI_RASTERIZATION_VERTEX_BYTES,
                     ShaderTarget::Fragment => EMOJI_RASTERIZATION_FRAGMENT_BYTES,
+                },
+                ShaderModule::Horizon => match target {
+                    ShaderTarget::Vertex => HORIZON_VERTEX_BYTES,
+                    ShaderTarget::Fragment => HORIZON_FRAGMENT_BYTES,
+                },
+                ShaderModule::Glass => match target {
+                    ShaderTarget::Vertex => GLASS_VERTEX_BYTES,
+                    ShaderTarget::Fragment => GLASS_FRAGMENT_BYTES,
                 },
             };
             Self { inner: bytes }
@@ -1569,6 +1675,8 @@ pub(crate) mod shader_resources {
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
                 ShaderModule::EmojiRasterization => "emoji_rasterization",
+                ShaderModule::Horizon => "horizon",
+                ShaderModule::Glass => "glass",
             }
         }
     }

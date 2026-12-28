@@ -441,6 +441,8 @@ html:not(.is-live) .sky { overflow-x: clip; }
   box-shadow: 0 0 0 1px var(--hair-strong), 0 50px 110px -34px oklch(0.06 0.03 262 / 0.95);
 }
 .pair__item--low { margin-top: clamp(4rem, 16vh, 11rem); }
+/* L'en-tête reste fixe : le bloc visé par un lien s'arrête en dessous. */
+#look { scroll-margin-top: 3rem; }
 .pair__item figcaption { margin-top: clamp(1.4rem, 3vh, 2.2rem); max-width: 27rem; }
 .pair__item h3 { margin-bottom: 0.75rem; }
 

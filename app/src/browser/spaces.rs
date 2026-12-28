@@ -307,9 +307,9 @@ impl Browser {
             .flex_col()
             .gap(px(10.))
             .rounded(px(14.))
-            .bg(rgb(th().panel))
             .border_1()
             .border_color(rgba(th().stroke))
+            .map(|panel| super::look::card(panel, th().panel << 8 | 0xff))
             .text_size(px(12.))
             .text_color(rgb(th().text))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
@@ -361,11 +361,11 @@ impl Browser {
 
         // Un dossier peut garder l'icône d'un dossier.
         let folder = index.is_none().then_some("\u{E8B7}");
-        let mut grid = div().flex().flex_wrap().gap(px(3.));
+        let mut icons = Vec::new();
         for (rank, glyph) in folder.into_iter().chain(SPACE_ICONS.iter().copied()).enumerate() {
             let selected = chosen == glyph;
             let id = id.clone();
-            grid = grid.child(
+            icons.push(
                 div()
                     .id(("space-glyph", rank))
                     .size(px(26.))
@@ -377,15 +377,17 @@ impl Browser {
                     .font_family(ICONS)
                     .text_size(px(13.))
                     .text_color(if selected { rgb(th().text) } else { rgb(th().dim) })
-                    .when(selected, |cell| cell.bg(rgba(0xffffff1c)))
+                    .when(selected, |cell| super::look::chosen(cell, 0xffffff1c))
                     .when(!selected, |cell| cell.hover(|style| style.bg(rgba(th().hover)).text_color(rgb(th().text))))
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.set_space_icon(&id, glyph.to_string());
                         cx.notify();
                     }))
-                    .child(glyph),
+                    .child(glyph)
+                    .into_any_element(),
             );
         }
+        let grid = super::look::group(div().flex().flex_wrap().gap(px(3.)), "space-glyph-glow", false, icons);
 
         // Seul, un espace ne se range pas et ne se supprime pas.
         let count = self.spaces.len();
@@ -480,8 +482,10 @@ impl Browser {
                 .items_center()
                 .rounded(px(9.))
                 .cursor_pointer()
-                .bg(rgba(if strong { 0xffffff1c } else { 0xffffff0a }))
-                .hover(|style| style.bg(rgba(0xffffff2e)))
+                .map(|choice| match strong {
+                    true => super::look::main(choice, 0xffffff1c, 0xffffff2e),
+                    false => super::look::soft(choice, 0xffffff0a, 0xffffff2e),
+                })
                 .child(div().flex_1().min_w_0().overflow_hidden().child(one_line(text)))
         };
         let (keep, all) = (id.to_string(), id.to_string());

@@ -3194,6 +3194,60 @@ impl Window {
         });
     }
 
+    /// Vela: paint a sunrise seen from space into the scene for the next frame.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(target_os = "windows")]
+    pub fn paint_horizon(&mut self, bounds: Bounds<Pixels>, mut horizon: crate::Horizon) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        horizon.corner *= scale_factor;
+        horizon.opacity *= self.element_opacity();
+        let bounds = bounds.scale(scale_factor);
+        let content_mask = self.content_mask().scale(scale_factor);
+        self.next_frame.scene.insert_primitive(crate::PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            kind: crate::scene::SurfaceKind::Horizon(horizon),
+        });
+    }
+
+    /// Vela: paint a piece of glass edged with light. `margin` is the room left
+    /// around it for the light it throws outside.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(target_os = "windows")]
+    pub fn paint_glass(&mut self, bounds: Bounds<Pixels>, margin: Pixels, mut glass: crate::Glass) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let opacity = self.element_opacity();
+        for length in [&mut glass.radius, &mut glass.line, &mut glass.reach] {
+            *length *= scale_factor;
+        }
+        glass.light = glass.light.map(|place| place * scale_factor);
+        for color in [
+            &mut glass.fill,
+            &mut glass.hot,
+            &mut glass.rim,
+            &mut glass.far,
+            &mut glass.inner,
+            &mut glass.below,
+            &mut glass.glow,
+        ] {
+            color[3] *= opacity;
+        }
+        let content_mask = self.content_mask().scale(scale_factor);
+        self.next_frame.scene.insert_primitive(crate::PaintSurface {
+            order: 0,
+            bounds: bounds.dilate(margin).scale(scale_factor),
+            content_mask,
+            kind: crate::scene::SurfaceKind::Glass(bounds.scale(scale_factor), glass),
+        });
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {
