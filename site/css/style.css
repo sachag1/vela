@@ -234,7 +234,9 @@ html { scroll-padding-top: 5rem; }
   transition: opacity 500ms var(--ease-quart);
 }
 .top.is-solid::before { opacity: 1; }
-.brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--moon-100); text-decoration: none; font-weight: 500; font-size: 1.125rem; letter-spacing: -0.01em; padding-block: 0.35rem; text-shadow: 0 1px 18px oklch(0.1 0.03 262 / 0.9); }
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; color: var(--moon-100); text-decoration: none; font-weight: 500; font-size: 1.125rem; letter-spacing: -0.01em; padding-block: 0.35rem; text-shadow: 0 1px 18px oklch(0.1 0.03 262 / 0.9); border-radius: 999px; transition: background-color 400ms var(--ease-quart), box-shadow 400ms var(--ease-quart); }
+/* Plus bas, le nom prend le même verre que le menu : une page claire peut passer dessous. */
+.top.is-solid .brand { padding-inline: 0.85rem 1rem; margin-inline-start: -0.85rem; background: oklch(0.16 0.045 262 / 0.66); box-shadow: var(--glass-edge); -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3); }
 .brand__mark { width: 1.35rem; height: auto; fill: currentColor; }
 /* Le menu : une capsule de verre posée sur le ciel, chaque lien une pastille. */
 .top__nav {
@@ -270,7 +272,6 @@ html { scroll-padding-top: 5rem; }
 /* La section où l'on se trouve : une petite étoile sous son nom, comme sur la carte du ciel. */
 .top__nav a[aria-current] { color: var(--moon-100); }
 .top__nav a[aria-current]::after { content: ""; position: absolute; left: 50%; bottom: 0.12rem; width: 0.22rem; height: 0.22rem; translate: -50% 0; border-radius: 50%; background: var(--star); box-shadow: 0 0 8px 2px oklch(0.72 0.14 255 / 0.85); }
-.top__nav a[aria-current] { position: relative; }
 .top__nav a:not(.button):active, .foot nav a:active { background: oklch(0.7 0.1 255 / 0.26); }
 .top__nav .button { margin-inline-start: 0.35rem; }
 
@@ -352,7 +353,8 @@ html:not(.is-live) .browser { background: linear-gradient(to bottom, transparent
 .js .sky__text { --in: 0; }
 .sky__text::before { content: ""; position: absolute; inset: -4rem -5rem; z-index: -1; pointer-events: none; background: radial-gradient(closest-side, oklch(0.1 0.03 262 / 0.82), oklch(0.1 0.03 262 / 0.6) 55%, transparent); }
 /* Sur l'image fixe, l'arête de lumière passe derrière ce texte : un fond plein le porte. */
-html:not(.is-live) .sky__text::before { inset: -2.5rem -2rem; border-radius: 2rem; background: oklch(0.1 0.03 262 / 0.9); box-shadow: 0 0 2.5rem 2.5rem oklch(0.1 0.03 262 / 0.9); }
+html:not(.is-live) .sky__text::before { inset: -2.5rem calc(-1 * min(2rem, var(--gutter))); border-radius: 2rem; background: oklch(0.1 0.03 262 / 0.9); box-shadow: 0 0 2.5rem 2.5rem oklch(0.1 0.03 262 / 0.9); }
+html:not(.is-live) .sky { overflow-x: clip; }
 .sky__text h2 { margin-bottom: clamp(1.5rem, 3.5vh, 2.5rem); }
 .sky__text p + p { margin-top: 1.1rem; }
 .sky__text p:not(.eyebrow) { font-size: var(--text-lg); line-height: 1.55; }
@@ -447,6 +449,8 @@ html:not(.is-live) .sky__text::before { inset: -2.5rem -2rem; border-radius: 2re
 .tidy__text { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: clamp(2rem, 5vw, 6rem); align-items: end; margin-bottom: clamp(2.5rem, 6vh, 4rem); }
 .tidy__text .eyebrow { grid-column: 1 / -1; }
 .tidy__text h3 { font-size: clamp(1.9rem, 3.4vw, 3rem); line-height: 1.08; letter-spacing: -0.025em; max-width: 15ch; }
+/* Une boucle se met en pause ou repart d'un clic. */
+.js .bar__clip { cursor: pointer; }
 /* Les boucles du film montrent la fenêtre seule : le site lui donne ses coins. */
 video.bar__shot--wide { border-radius: 1.6% / 2.85%; }
 .tidy__film {
@@ -711,3 +715,6 @@ html:not(.js) .sky__chart { display: none; }
   .is-translated .top__nav a[href^="/"]:not(.button),
   .is-long .top__nav a[href*="github.com"]:not(.button) { display: none; }
 }
+
+/* Très petits écrans : le menu des pages annexes tient dans la largeur. */
+@media (max-width: 24rem) { .plain .top__nav a:not(.button) { padding-inline: 0.5rem; } .plain .top { gap: 0.5rem; } }

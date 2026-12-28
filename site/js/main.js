@@ -540,7 +540,12 @@ void main() {
         if (nav.classList.contains("is-still")) { void glow.offsetWidth; nav.classList.remove("is-still"); }
         nav.classList.add("is-lit");
       };
-      const away = () => { if (!nav.matches(":focus-within") || !nav.querySelector("a:not(.button):focus-visible")) nav.classList.remove("is-lit"); };
+      const away = (event) => {
+        // Au clavier, la lueur glisse vers le lien suivant au lieu de s'éteindre.
+        if (event && links.includes(event.relatedTarget)) return;
+        const held = nav.querySelector("a:not(.button):hover") || nav.querySelector("a:not(.button):focus-visible");
+        if (held && held !== (event && event.target)) to(held); else nav.classList.remove("is-lit");
+      };
       for (const link of links) {
         link.addEventListener("pointerenter", (event) => { if (event.pointerType !== "touch") to(link); });
         link.addEventListener("focus", () => { if (link.matches(":focus-visible")) to(link); });
@@ -550,6 +555,7 @@ void main() {
         const held = nav.querySelector("a:not(.button):focus-visible");
         if (held) to(held); else nav.classList.remove("is-lit");
       });
+      window.addEventListener("resize", () => nav.classList.remove("is-lit"), { passive: true });
       nav.classList.add("has-glow");
     }
   }
@@ -661,13 +667,28 @@ void main() {
             clip.dataset.loaded = "1";
             clip.src = clip.dataset.src;
           }
-          clip.play().catch(() => {});
+          clip.turns = 0;
+          if (!clip.held) clip.play().catch(() => {});
         } else if (clip.dataset.loaded) {
           clip.pause();
         }
       }
     }, { rootMargin: "20% 0px" });
-    document.querySelectorAll(".bar__clip").forEach((clip) => watcher.observe(clip));
+    document.querySelectorAll(".bar__clip").forEach((clip) => {
+      watcher.observe(clip);
+      // Une boucle s'arrête d'elle-même après trois tours, et un clic la met
+      // en pause ou la relance : rien ne bouge sans fin.
+      let before = 0;
+      clip.addEventListener("timeupdate", () => {
+        if (clip.currentTime < before && ++clip.turns >= 3) clip.pause();
+        before = clip.currentTime;
+      });
+      clip.addEventListener("click", () => {
+        if (clip.paused) { clip.held = false; clip.turns = 0; clip.play().catch(() => {}); }
+        else { clip.held = true; clip.pause(); }
+      });
+    });
+    calm.addEventListener("change", () => { if (calm.matches) document.querySelectorAll(".bar__clip").forEach((clip) => clip.pause()); });
   }
 
   // ---------- le film de la 1.0 ----------

@@ -50,5 +50,5 @@ no superlatives, and an open list of what the browser does not do yet.
 ## Accessibility & Inclusion
 
 WCAG AA contrast on all text. Full keyboard access with visible focus.
-`prefers-reduced-motion` gets still images and simple fades. Films are
+`prefers-reduced-motion` gets still images and simple fades. Loops are
 decorative, muted, and never carry information on their own.

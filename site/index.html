@@ -69,7 +69,7 @@
       <div class="arrival__stage">
         <div class="arrival__shade" aria-hidden="true"></div>
         <div class="arrival__text">
-          <p class="arrival__release"><a href="#film">Vela 1.1: go back to yesterday's tabs. Watch the 1.0 film</a></p>
+          <p class="arrival__release"><a href="#film">Vela 1.1: go back to yesterday's tabs. Watch the film</a></p>
           <h1 class="arrival__name"><span>Vela</span></h1>
           <p class="arrival__line">A quiet browser for Windows. The page takes the whole window, and everything else stays out of sight until you reach for it.</p>
           <div class="arrival__actions">
@@ -93,11 +93,11 @@
         <header class="head" data-reveal>
           <p class="eyebrow">Vela 1.0</p>
           <h2 id="film-title">The first official version.</h2>
-          <p class="lead">Tabs that sort themselves, every tab at a glance, video that follows you, search inside what you have read. One minute to see it all.</p>
+          <p class="lead">Tabs that sort themselves, every tab at a glance, video that follows you, search inside what you have read. Less than a minute to see it all.</p>
         </header>
         <figure class="release-film__frame" data-reveal>
-          <video controls playsinline preload="none" poster="img/film-poster.jpg" width="1920" height="1080">
-            <source src="video/vela-1.0.webm" type='video/webm; codecs="av01.0.09M.08"'>
+          <video controls playsinline preload="none" aria-label="The film: Vela in less than a minute" poster="img/film-poster.jpg" width="1920" height="1080">
+            <source src="video/vela-1.0.webm" type='video/webm; codecs="av01.0.09M.08, opus"'>
             <source src="video/vela-1.0.mp4" type="video/mp4">
           </video>
           <button class="player__toggle" type="button" aria-label="Play the film" hidden>
@@ -153,7 +153,7 @@
           </figcaption>
         </figure>
 
-        <!-- Vela 1.0. Images refaites par out/v10/site/shots.py -->
+        <!-- Les scènes du film, en boucle -->
         <div class="tidy" data-reveal>
           <div class="tidy__text">
             <p class="eyebrow">New in 1.0</p>
@@ -172,7 +172,7 @@
           </div>
           <video class="bar__shot bar__shot--wide bar__clip" width="1280" height="720" muted loop playsinline preload="none"
                  poster="video/chapters/overview.webp" data-src="video/chapters/overview.mp4"
-                 aria-label="The overview of a space: thirteen tabs shown as small pictures of their pages, grouped by folder."></video>
+                 aria-label="The overview shows five open tabs as small pictures. Under Yesterday, one click brings back eight tabs that had been closed."></video>
         </div>
 
         <div class="pair">
@@ -188,7 +188,7 @@
           <figure class="pair__item pair__item--low" data-reveal>
             <video class="bar__clip" width="1280" height="720" muted loop playsinline preload="none"
                    poster="video/chapters/search.webp" data-src="video/chapters/search.mp4"
-                   aria-label="The history panel. The words orbit around the earth find three pages, each with the sentence that matches."></video>
+                   aria-label="The command bar over a Wikipedia article. Typing tram 28 finds two pages already read, Trams in Lisbon and the Lisbon travel guide, each with the words that match."></video>
             <figcaption>
               <h3>Find a page by what it said.</h3>
               <p>Forgot the title? Type what you remember of the text, in the history or the command bar. The index is encrypted and stays on your computer. Private windows and the banking, mail and health sites Vela knows are left out.</p>
